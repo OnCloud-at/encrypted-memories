@@ -23,6 +23,23 @@ final class ViewerTitleMetadataCoordinatorTests: XCTestCase {
     }
 }
 
+final class ViewerTitleFormatterTests: XCTestCase {
+    func testMobileTitleKeepsItsPlaceAndMinuteWhileVoiceOverGetsThePosition() {
+        let date = Date(timeIntervalSince1970: 1_767_225_610)
+        let locale = Locale(identifier: "en_US")
+        let first = ViewerTitleFormatter.make(
+            captureDate: date, index: 0, total: 25, locationName: "Vienna", layout: .dateAndPlace, locale: locale)
+        let second = ViewerTitleFormatter.make(
+            captureDate: date.addingTimeInterval(20), index: 1, total: 25, locationName: "Vienna",
+            layout: .dateAndPlace, locale: locale)
+        XCTAssertEqual(first.line1, "Vienna")
+        XCTAssertFalse(first.line2.isEmpty)
+        XCTAssertEqual(first.line2, second.line2)
+        XCTAssertFalse(second.line2.contains("2 of 25"))
+        XCTAssertEqual(second.accessibilityPosition, "2 of 25")
+    }
+}
+
 private actor MetadataProvider: PhotoMetadataProvider {
     private var requested = Set<String>()
 

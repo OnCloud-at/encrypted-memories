@@ -40,7 +40,9 @@ enum MobileTimelineSurface: Equatable {
 /// use the same Metal grid, projection pipeline, selection contract and viewer router.
 struct MobileTimelineScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.tabBarPlacement) private var tabBarPlacement
     @Environment(\.verticalBarEdge) private var verticalBarEdge
     @Environment(\.scenePhase) private var scenePhase
     @Environment(MobileLibraryModel.self) private var model
@@ -86,6 +88,7 @@ struct MobileTimelineScreen: View {
     @State private var refinement: TimelineRefinement = .all
     @State private var displayMode: TileContentDisplayMode = .initial
     @State private var gridProxy = GridProxy<PhotoUID>()
+    @State private var dateNavigation = UIKitTimelineDateNavigation()
     @State private var searchReturnAnchor: GridScrollAnchor<PhotoUID>?
     @State private var projectionRestoreAnchor: GridScrollAnchor<PhotoUID>?
     @State private var projectionRestoreSignal = 0
@@ -132,9 +135,6 @@ struct MobileTimelineScreen: View {
         self.clearSearchPerson = clearSearchPerson
     }
 
-    /// Indicates that a selection action is running, so the other toolbar buttons disable together.
-    private var selectionBusy: Bool { selection.isBusy }
-
     private var canSelect: Bool { model.loadState.isContentReady && !model.items.isEmpty }
     private var connectivityBannerState: LibraryConnectivityBannerState {
         .resolve(
@@ -170,9 +170,14 @@ struct MobileTimelineScreen: View {
         NavigationStack {
             content
                 .mobileGridContextMenu(contextMenu, model: model, shown: { deletionMembership })
-                .mobileNavigationTitle(
-                    selection.barTitle(default: surface.title),
-                    isVisible: launchChromeVisible
+                .modifier(
+                    MobileTimelineDateTitle(
+                        navigation: surface == .library && !selection.isSelecting && !visibleItems.isEmpty
+                            ? dateNavigation : nil,
+                        fallback: selection.barTitle(default: surface.title),
+                        showsFallback: surface != .library || selection.isSelecting || tabBarPlacement != .topBar,
+                        placesTitleAboveGrid: surface == .library && UIDevice.current.userInterfaceIdiom == .phone,
+                        chromeIsVisible: launchChromeVisible)
                 )
                 .toolbar { toolbarContent }
                 .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)
@@ -271,6 +276,7 @@ struct MobileTimelineScreen: View {
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
         if surface == .library {
+            let keepsLeadingGroup = horizontalSizeClass == .compact || !selection.isSelecting
             ToolbarItem(placement: .topBarLeading) {
                 Button {
                     sceneContext.settingsPresented = true
@@ -284,14 +290,11 @@ struct MobileTimelineScreen: View {
                 .accessibilityIdentifier("library.settings")
                 .accessibilityHidden(!launchChromeVisible || selection.isSelecting)
             }
-            .sharedBackgroundVisibility(launchChromeVisible && !selection.isSelecting ? .automatic : .hidden)
+            .sharedBackgroundVisibility(launchChromeVisible && keepsLeadingGroup ? .automatic : .hidden)
             // Also reachable through the Settings command (⌘,), so it may leave a compressed bar first.
             .mobileVisibilityPriority(.low)
         }
-        // Keep every trailing slot present from the first rendered frame. Adding either control after the
-        // library becomes ready makes SwiftUI recompute the semantic `.title` placement and visibly jump it.
-        // The calendar leaves the bar in selection mode, like the library options: a hidden item would still take the
-        // room of the selection title.
+        // The calendar leaves the bar in selection mode so the selection title has room.
         if surface == .library, !selection.isSelecting {
             ToolbarItem(placement: .topBarTrailing) {
                 OnThisDayCalendarButton(
@@ -307,61 +310,30 @@ struct MobileTimelineScreen: View {
                 .accessibilityHidden(!launchChromeVisible)
                 .accessibilityIdentifier("library.onThisDay")
             }
-            // Default priority: a narrow bar moves the library options (low) into the overflow menu first, so the
-            // calendar and its dot stay in the bar longer. Select (high) stays longest.
             .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
+            .mobileVisibilityPriority(horizontalSizeClass == .regular ? .high : .low)
         }
-        if surface == .library {
-            if #available(iOS 27.0, *) {
-                // iOS 27: the display options own the slot outside selection. In selection mode the slot leaves the
-                // bar and the bulk actions join the system overflow menu (HIG: reserve the ellipsis for overflow).
-                // Neither menu is mounted invisibly or empty: a compressed bar could surface a hidden menu, an
-                // empty item still paints glass, and UIKit shows the overflow button for any mounted overflow
-                // content, which truncated the library title.
-                if selection.isSelecting {
-                    ToolbarOverflowMenu {
-                        selectionOverflowActions
-                    }
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        libraryOptionsMenu
-                            .disabled(!canSelect)
-                            .opacity(launchChromeVisible ? 1 : 0)
-                            .allowsHitTesting(launchChromeVisible)
-                            .accessibilityHidden(!launchChromeVisible)
-                    }
-                    .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
-                    // Display options refine the grid; Select/Done outranks them in a compressed bar.
-                    .mobileVisibilityPriority(.low)
-                }
-            } else {
-                // iOS 26 has no system overflow menu for these actions, so the slot holds one menu at a time: the
-                // display options outside selection and the app-owned bulk-action menu inside it. Keeping both
-                // mounted behind opacity reported the hidden menu's label for the bar item and did not stop the
-                // 2 pt title shift that the longer selection title causes on iOS 26.5.
-                ToolbarItem(placement: .topBarTrailing) {
-                    Group {
-                        if selection.isSelecting {
-                            selectionOptionsMenu
-                        } else {
-                            libraryOptionsMenu
-                        }
-                    }
-                    .disabled(!canSelect)
-                    .opacity(launchChromeVisible ? 1 : 0)
-                    .allowsHitTesting(launchChromeVisible)
-                    .accessibilityHidden(!launchChromeVisible)
-                }
-                .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
+        if surface == .library, !selection.isSelecting {
+            ToolbarItem(placement: horizontalSizeClass == .compact ? .topBarLeading : .topBarTrailing) {
+                libraryOptionsMenu
+                    .disabled(!canSelect || !launchChromeVisible)
+                    .mobileControlVisibility(launchChromeVisible)
             }
-            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
+            .mobileVisibilityPriority(horizontalSizeClass == .compact ? .highest : .high)
+            if horizontalSizeClass != .compact {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
         }
         if !showsSearchLanding || selection.isSelecting {
-            ProminentToolbarItem(placement: .topBarTrailing, isProminent: selection.isSelecting) {
+            ProminentToolbarItem(placement: selectionPlacement, isProminent: selection.isSelecting) {
                 Button {
                     selection.toggleMode(reduceMotion: reduceMotion)
                 } label: {
-                    MobileSelectionModeLabel(isSelecting: selection.isSelecting)
+                    MobileSelectionModeLabel(
+                        isSelecting: selection.isSelecting,
+                        usesSymbol: surface == .library && horizontalSizeClass == .compact && !selection.isSelecting
+                    )
                 }
                 .disabled(!canSelect)
                 .opacity(launchChromeVisible ? 1 : 0)
@@ -370,7 +342,7 @@ struct MobileTimelineScreen: View {
             }
             .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
             // Select/Done must stay in the bar on every bar axis: it is the only way to leave selection mode.
-            .mobileVisibilityPriority(.high)
+            .mobileVisibilityPriority(.highest)
         }
         // Keep all item identities mounted. The system can then morph the bar as one native transition.
         MobileSelectionToolbarItems(
@@ -378,9 +350,17 @@ struct MobileTimelineScreen: View {
             canAddToAlbum: model.albumActions?.canAddPhotos == true,
             showAlbumPicker: $showAlbumPicker,
             onShare: startShare,
+            favoriteAction: surface == .library ? (selectedAllFavorited, toggleSelectedFavorites) : nil,
             onTrash: { selection.requestTrash(in: model) },
             albumPicker: albumPicker
         )
+    }
+
+    private var selectionPlacement: ToolbarItemPlacement {
+        if #available(iOS 27.0, *), surface == .library, horizontalSizeClass == .compact {
+            return .topBarPinnedTrailing
+        }
+        return .topBarTrailing
     }
 
     @ViewBuilder private func albumPicker(regularPresentation: Bool) -> some View {
@@ -397,19 +377,11 @@ struct MobileTimelineScreen: View {
 
     private var libraryOptionsMenu: some View {
         Menu {
-            Menu {
-                LibraryRefinementMenuContent(
-                    refinement: refinementBinding,
-                    favoritesAvailable: model.favoriteFilterAvailability == .available
-                )
-            } label: {
-                Label(
-                    refinement.isActive ? refinement.localizedSummary : L10n.string("library.filter"),
-                    systemImage: "line.3.horizontal.decrease"
-                )
-            }
-
-            Menu {
+            LibraryRefinementMenuContent(
+                refinement: refinementBinding,
+                favoritesAvailable: model.favoriteFilterAvailability == .available
+            )
+            Section {
                 let availability =
                     gridProxy.zoomAvailability?()
                     ?? (canZoomIn: false, canZoomOut: false)
@@ -433,40 +405,15 @@ struct MobileTimelineScreen: View {
                     Label(String(localized: "library.display_aspect_grid"), systemImage: "aspectratio")
                 }
                 .disabled(gridProxy.contentModeState?().toggleAvailable == false)
-            } label: {
-                Label(String(localized: "library.display_options"), systemImage: "rectangle.grid.3x2")
             }
         } label: {
             Label(String(localized: "library.options"), systemImage: "line.3.horizontal.decrease")
+                .labelStyle(.iconOnly)
                 .foregroundStyle(refinement.isActive ? ProtonColor.primary : ProtonColor.textNorm)
         }
         .accessibilityLabel(String(localized: "library.options"))
+        .accessibilityIdentifier("library.options")
         .accessibilityValue(refinement.localizedSummary)
-    }
-
-    /// Bulk actions on the selection. iOS 27 places them in the system overflow menu; iOS 26 shows them in the
-    /// app-owned ellipsis menu below.
-    private var selectionOverflowActions: some View {
-        Button {
-            toggleSelectedFavorites()
-        } label: {
-            Label(
-                selectedAllFavorited
-                    ? String(localized: "viewer.remove_favorite_action")
-                    : String(localized: "viewer.favorite_action"),
-                systemImage: selectedAllFavorited ? "heart.slash" : "heart"
-            )
-        }
-        .disabled(selection.selected.isEmpty || selectionBusy)
-    }
-
-    private var selectionOptionsMenu: some View {
-        Menu {
-            selectionOverflowActions
-        } label: {
-            Label(String(localized: "selection.more_a11y"), systemImage: "ellipsis")
-        }
-        .accessibilityLabel(String(localized: "selection.more_a11y"))
     }
 
     /// Every change goes through `updateRefinement`, which also places the filtered grid at its first result.
@@ -506,8 +453,8 @@ struct MobileTimelineScreen: View {
     }
 
     private var selectedAllFavorited: Bool {
-        let favorites = model.displayedFavoriteUIDs
-        return !selection.selected.isEmpty && selection.selected.allSatisfy(favorites.contains)
+        guard !selection.selected.isEmpty else { return false }
+        return FavoriteMutationPolicy.target(for: selection.selected, current: model.displayedFavoriteUIDs) == false
     }
 
     /// The grid keeps the last authoritative projection mounted while a newer query resolves. The expensive
@@ -590,6 +537,7 @@ struct MobileTimelineScreen: View {
                         hasFailure: model.loadState.failure != nil,
                         hasProjectionCriteria: hasProjectionCriteria,
                         resolvedProjection: resolvedSearchProjection),
+                    dateNavigation: surface == .library ? dateNavigation : nil,
                     allowsPhotoActions: !model.isProvisionalPresentation,
                     isProvisionalPresentation: model.isProvisionalPresentation,
                     allowsPlaceholderContentReady: model.loadState.allowsPlaceholderContentReady,
@@ -975,6 +923,72 @@ struct MobileTimelineScreen: View {
     private func toggleSelectedFavorites() {
         selection.performFavorite { uids in
             await model.toggleFavorite(uids)
+        }
+    }
+}
+
+private struct MobileTimelineDateTitle: ViewModifier {
+    let navigation: UIKitTimelineDateNavigation?
+    let fallback: String
+    let showsFallback: Bool
+    let placesTitleAboveGrid: Bool
+    let chromeIsVisible: Bool
+
+    func body(content: Content) -> some View {
+        let period = navigation?.period
+        let title = period?.month ?? fallback
+        let isVisible = chromeIsVisible && (period != nil || showsFallback)
+        VStack(spacing: 0) {
+            if placesTitleAboveGrid && isVisible {
+                heading(title, period: period)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
+            content
+        }
+        .mobileNavigationTitle(title, isVisible: isVisible && !placesTitleAboveGrid)
+        .toolbar {
+            if !placesTitleAboveGrid, chromeIsVisible, let navigation, let period {
+                ToolbarTitleMenu { yearActions(period.years, navigation: navigation) }
+            }
+        }
+    }
+
+    @ViewBuilder private func heading(
+        _ title: String, period: TimelineScrollDateLabelController.Navigation?
+    ) -> some View {
+        if let navigation, let period {
+            Menu {
+                yearActions(period.years, navigation: navigation)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    headingText(title)
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(ProtonColor.textNorm)
+            }
+            .accessibilityAddTraits(.isHeader)
+        } else {
+            headingText(title)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private func headingText(_ title: String) -> some View {
+        Text(title)
+            .font(.title2.weight(.semibold))
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func yearActions(
+        _ years: [TimelineScrollDateIndex.Year], navigation: UIKitTimelineDateNavigation
+    ) -> some View {
+        ForEach(years, id: \.start) { year in
+            Button(year.title) { navigation.jump(to: year.start) }
         }
     }
 }

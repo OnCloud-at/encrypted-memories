@@ -9,12 +9,45 @@
     import MetalGridTextureCore
     import MetalGridTextureUIKitAdapter
     import MetalRenderingCore
+    import Observation
     import os
     import PhotosCore
     import SwiftUI
     import TimelineCore
     import TimelineUIKitAdapter
     import UIKit
+
+    /// The library title observes the visible month without invalidating the rest of the screen.
+    @MainActor @Observable
+    public final class UIKitTimelineDateNavigation {
+        public private(set) var period: TimelineScrollDateLabelController.Navigation?
+        @ObservationIgnored private weak var host: UIKitTimelineGridHostView?
+
+        public init() {}
+
+        public func jump(to yearStart: Date) {
+            host?.scrollToYear(starting: yearStart)
+        }
+
+        fileprivate func attach(to host: UIKitTimelineGridHostView) {
+            self.host = host
+            publish(nil, from: host)
+            host.scrollDateLabel.controller.onDateNavigationChange = { [weak self, weak host] period in
+                guard let host else { return }
+                self?.publish(period, from: host)
+            }
+        }
+
+        private func publish(
+            _ period: TimelineScrollDateLabelController.Navigation?, from host: UIKitTimelineGridHostView
+        ) {
+            // A content replacement can publish while UIKit is applying a SwiftUI update.
+            DispatchQueue.main.async { [weak self, weak host] in
+                guard let self, let host, self.host === host, self.period != period else { return }
+                self.period = period
+            }
+        }
+    }
 
     /// SwiftUI bridge for the first real iOS/iPadOS timeline grid host.
     ///
@@ -70,6 +103,7 @@
         private let prefersReducedMotion: Bool
         /// Shows the transient month and year label while the user scrolls briskly. Only for surfaces in date order.
         private let showsScrollDateLabel: Bool
+        private let dateNavigation: UIKitTimelineDateNavigation?
         private let allowsPhotoActions: Bool
         private let isProvisionalPresentation: Bool
         private let allowsPlaceholderContentReady: Bool
@@ -114,6 +148,7 @@
             contentTransitionSignal: Int = 0,
             prefersReducedMotion: Bool = false,
             showsScrollDateLabel: Bool = false,
+            dateNavigation: UIKitTimelineDateNavigation? = nil,
             allowsPhotoActions: Bool = true,
             isProvisionalPresentation: Bool = false,
             allowsPlaceholderContentReady: Bool = false,
@@ -154,6 +189,7 @@
             self.contentTransitionSignal = contentTransitionSignal
             self.prefersReducedMotion = prefersReducedMotion
             self.showsScrollDateLabel = showsScrollDateLabel
+            self.dateNavigation = dateNavigation
             self.allowsPhotoActions = allowsPhotoActions
             self.isProvisionalPresentation = isProvisionalPresentation
             self.allowsPlaceholderContentReady = allowsPlaceholderContentReady
@@ -216,6 +252,7 @@
         @MainActor
         public func makeUIView(context: Context) -> UIKitTimelineGridHostView {
             let view = UIKitTimelineGridHostView()
+            dateNavigation?.attach(to: view)
             view.setPlaceholderReduceMotion(prefersReducedMotion || accessibilityReduceMotion)
             view.onFirstContentReady = onFirstContentReady
             view.allowsPlaceholderContentReady = allowsPlaceholderContentReady
@@ -348,6 +385,7 @@
         private var topAccessoryClearance: CGFloat = 0
         /// The top padding of the engine's layout origin: the scope picker's clearance plus the host area.
         private var engineTopInset: CGFloat { scopeBarClearance + topAccessoryClearance }
+        private var visibleGridTop: CGFloat { safeAreaInsets.top + topAccessoryClearance }
         #if DEBUG
             var insetFollowUpCount = 0
             var insetFollowUpPending: Bool { insetFollowUpScheduled }
@@ -592,6 +630,7 @@
         private var sceneIsBackgrounded = false
         /// The transient month and year label beside the scroll indicator (#777).
         let scrollDateLabel = UIKitTimelineScrollDateLabelPresenter()
+        private var dateJumpAnchor: (uid: PhotoUID, offsetY: CGFloat)?
         /// Layout passes and the host's own animated scrolls move the offset without the user (#777).
         var scrollDateLabelLayoutDepth = 0
         var hostAnimatedScrollActive = false
@@ -792,8 +831,9 @@
                 thumbnailOverlayResolver.update(items: items)
                 // Another feed (account), the first content or a projection replacement shows another list; every
                 // other change refreshes the same list, which keeps the label stable while the library updates.
-                scrollDateLabel.contentChanged(
-                    items, replacesList: feedChanged || !wasConfigured || pendingScrollDateListReplacement)
+                let replacesDateList = feedChanged || !wasConfigured || pendingScrollDateListReplacement
+                if replacesDateList { dateJumpAnchor = nil }
+                scrollDateLabel.contentChanged(items, replacesList: replacesDateList)
                 pendingScrollDateListReplacement = false
             } else if contentRevision == nil {
                 // Do not let a later revision-bearing caller match an identity from an earlier surface by accident.
@@ -1570,20 +1610,38 @@
             requestRender()
         }
 
+        fileprivate func scrollToYear(starting start: Date) {
+            guard scrollDateLabel.isEnabled, window != nil, framePump.isActive, bounds.height > 0 else { return }
+            scrollDateLabel.controller.jump(toYearStarting: start) { [weak self] uid in
+                guard let self, window != nil, bounds.height > 0, itemIndexByUID[uid] != nil else { return }
+                scrollToItem(uid, atTop: true)
+                // The chosen photo may share a row with an earlier year or an offset with another destination.
+                dateJumpAnchor = (uid, scrollView.contentOffset.y)
+                requestRender()
+            }
+        }
+
         /// Centres a photo, found by its stable identity, between the top bar and the bottom bars. It is an explicit
         /// timeline jump: one offset change without animation through the photos in between, so the density, the
-        /// selection and the item set stay as they are. A photo that is not in the grid leaves the position untouched.
-        public func scrollToItem(_ uid: PhotoUID) {
+        /// selection and the item set stay as they are. Date jumps can align the photo to the top instead.
+        public func scrollToItem(_ uid: PhotoUID, atTop: Bool = false) {
             finishTopAccessoryMotion()
             guard window != nil, bounds.height > 0,
-                let index = itemIndexByUID[uid],
-                let context = currentGridContext(),
+                let index = itemIndexByUID[uid]
+            else { return }
+            if atTop, index == 0 {
+                scrollToTop()
+                userHasScrolledTimeline = true
+                return
+            }
+            guard let context = currentGridContext(),
                 let rect = context.engine.slotRect(
                     flatIndex: index, level: context.level, width: bounds.width, columnPhase: committedPhase)
             else { return }
-            let visibleTop = safeAreaInsets.top
+            let visibleTop = visibleGridTop
             let visibleBottom = bounds.height - scrollView.contentInset.bottom
-            let target = min(max(rect.midY - (visibleTop + visibleBottom) / 2, -safeAreaInsets.top), maxContentOffsetY)
+            let offset = atTop ? rect.minY - visibleTop : rect.midY - (visibleTop + visibleBottom) / 2
+            let target = min(max(offset, -safeAreaInsets.top), maxContentOffsetY)
             // The person chose this place; the next resize anchors on the photo below the top bar again.
             resizeAnchor = nil
             placeholderScroll.began(visibleIDs: visiblePlaceholderUIDs())
@@ -2371,6 +2429,9 @@
         }
 
         public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if let dateJumpAnchor, abs(scrollView.contentOffset.y - dateJumpAnchor.offsetY) > 0.5 {
+                self.dateJumpAnchor = nil
+            }
             // UIKit maps a held native thumb onto the whole content and stretches the mapped offset past an end. In a
             // long library a finger a few points past the end of the short track lifted the last row toward the top,
             // above an empty area. A held thumb stops at the ends; an ordinary pan keeps its elastic stretch. The
@@ -2515,10 +2576,12 @@
         /// anchor rule). Reads the plan this frame draws anyway and allocates nothing.
         func updateScrollDateLabelAnchor(plan: GridFramePlan) {
             guard scrollDateLabel.isEnabled else { return }
-            let top = scrollView.contentOffset.y + safeAreaInsets.top
+            let top = scrollView.contentOffset.y + visibleGridTop
+            let preferredIndex = dateJumpAnchor.flatMap { itemIndexByUID[$0.uid] }
             let anchor = GridScrollAnchorPolicy.anchor(
                 among: plan.visibleSlots, visibleTop: top,
-                visibleBottom: scrollView.contentOffset.y + bounds.height - safeAreaInsets.bottom, frame: \.slotRect)
+                visibleBottom: scrollView.contentOffset.y + bounds.height - safeAreaInsets.bottom,
+                isKept: { $0.index == preferredIndex }, frame: \.slotRect)
             scrollDateLabel.setAnchor(flatIndex: anchor?.index)
         }
 

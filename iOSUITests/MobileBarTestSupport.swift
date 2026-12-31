@@ -242,7 +242,7 @@ extension XCUIApplication {
 
     /// Metal photo elements do not report hittability. Select a complete tile below horizontal navigation,
     /// clear of the vertical controls, so its centre cannot tap the status bar or a bar action.
-    func visiblePhoto(beside column: CGRect?) throws -> XCUIElement {
+    func visiblePhoto(beside column: CGRect?, narrowerThan width: CGFloat = .infinity) throws -> XCUIElement {
         let photos = descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH 'Photo, ' OR label BEGINSWITH 'Foto, '"))
         XCTAssertTrue(photos.firstMatch.waitForHostedExistence(), "The library shows no photo")
@@ -257,7 +257,9 @@ extension XCUIApplication {
         let top = max(navigationBottom, statusBottom)
         let isClear: (XCUIElement) -> Bool = { photo in
             let frame = photo.frame
-            guard frame.width > 0, frame.height > 0, window.contains(frame), frame.minY >= top else { return false }
+            guard frame.width > 0, frame.width < width, frame.height > 0,
+                window.contains(frame), frame.minY >= top
+            else { return false }
             guard let column else { return true }
             return column.midX > window.midX ? frame.maxX <= column.minX : frame.minX >= column.maxX
         }

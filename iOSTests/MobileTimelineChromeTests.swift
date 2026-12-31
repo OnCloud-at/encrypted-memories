@@ -10,10 +10,7 @@ import XCTest
 
 /// The library's native top bar through the production `MobileTimelineScreen`.
 ///
-/// Outside selection the trailing bar holds the display-options menu and Select. Selection mode swaps the menu
-/// slot for the bulk actions: iOS 26 shows the app-owned "More actions" menu in that slot, iOS 27 hands them to
-/// the system overflow menu and leaves no invisible menu behind. The leading title must keep its position while
-/// the slot content changes, and the bar must not carry the app ellipsis or an overflow entry outside selection.
+/// The options menu leaves the native top bar in selection mode while the title and Select/Done keep their places.
 final class MobileTimelineChromeTests: XCTestCase {
     private var report: [String] = []
 
@@ -316,7 +313,7 @@ final class MobileTimelineChromeTests: XCTestCase {
         add(attachment)
     }
 
-    @MainActor func testSelectionModeSwapsTheTrailingMenuWithoutMovingTheTitle() async throws {
+    @MainActor func testSelectionModeRemovesLibraryOptionsWithoutMovingTheTitle() async throws {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
         let fixture = try await MobileSignedInFixture(itemsPerSection: 6)
@@ -344,74 +341,61 @@ final class MobileTimelineChromeTests: XCTestCase {
         let selectLabel = L10n.string("action.select")
         let doneLabel = L10n.string("action.done")
         let optionsLabel = String(localized: "library.options")
-        let appMoreLabel = String(localized: "selection.more_a11y")
         try await waitUntil("the production grid and its navigation bar appear") {
             !descendants(window).compactMap({ $0 as? UIKitTimelineGridHostView }).filter { !$0.itemUIDs.isEmpty }
                 .isEmpty && barItem(labelled: selectLabel, in: window) != nil
         }
-        try await Task.sleep(for: .milliseconds(800))
+        let grid = try XCTUnwrap(
+            descendants(window).compactMap { $0 as? UIKitTimelineGridHostView }.first {
+                !$0.itemUIDs.isEmpty
+            })
+        let uid = try XCTUnwrap(grid.currentScrollAnchor()?.itemID)
+        let date = try XCTUnwrap(fixture.items.first { $0.uid == uid }).captureTime
+        let dateFormatter = DateFormatter()
+        dateFormatter.setLocalizedDateFormatFromTemplate("MMMM yyyy")
+        let title = dateFormatter.string(from: date)
+        // The iPhone's separate month row is exercised through the year-jump journey. The navigation bar
+        // title stays in this check on iPad.
+        let titleIsInBar = window.traitCollection.userInterfaceIdiom != .phone
+        if titleIsInBar {
+            try await waitUntil("the bar has the visible month's title") { titleFrame(title, in: window) != nil }
+        }
 
         let browsingLabels = barItemLabels(in: window)
-        // A narrow bar has no room for the title next to its items, and iOS then leaves the title out (for example
-        // German on iPhone 17); the selected Library tab still names the screen. A title that shows is never cut off.
-        let browsingTitle = titleFrame(L10n.string("library.title"), in: window)
-        assertTitleIsWhole(L10n.string("library.title"), in: window)
-        // Only a compact width can lack the room; a regular width, like iPad, always shows the title.
-        XCTAssertTrue(
-            browsingTitle != nil || window.traitCollection.horizontalSizeClass == .compact,
-            "a bar of regular width left the library title out")
-        report.append("browsing: items=\(browsingLabels) title=\(browsingTitle.map { "\($0)" } ?? "left out")")
+        let browsingTitle = titleFrame(title, in: window)
+        assertTitleIsWhole(title, in: window)
+        report.append("browsing: items=\(browsingLabels) title=\(title)")
         XCTAssertNotNil(barItem(labelled: optionsLabel, in: window), "the options menu is a bar item while browsing")
-        XCTAssertNil(barItem(labelled: appMoreLabel, in: window), "the bulk-action menu stays out of the browsing bar")
         report.append("browsing: systemOverflow=\(systemOverflowIsMounted(in: window))")
-        XCTAssertFalse(
-            systemOverflowIsMounted(in: window),
-            "no system overflow button while browsing: an empty overflow menu still shows the ellipsis")
         snapshot(window, "timeline-chrome-browsing")
         XCTAssertTrue(isTrailingBarItem(labelled: selectLabel, in: window), "Select is not a trailing bar item")
 
         // Enter selection mode through the native Select item.
         try await activate(label: selectLabel, in: window)
-        try await waitUntil("Done replaces Select") { barItem(labelled: doneLabel, in: window) != nil }
+        let selectionTitle = L10n.selectionCenterText(selectedCount: 0)
+        try await waitUntil("Done and the selection title appear") {
+            barItem(labelled: doneLabel, in: window) != nil
+                && (!titleIsInBar || titleFrame(selectionTitle, in: window) != nil)
+        }
         try await Task.sleep(for: .milliseconds(800))
         let selectingLabels = barItemLabels(in: window)
-        let selectingTitle = titleFrame(L10n.selectionCenterText(selectedCount: 0), in: window)
-        assertTitleIsWhole(L10n.selectionCenterText(selectedCount: 0), in: window)
-        report.append("selecting: items=\(selectingLabels) title=\(selectingTitle.map { "\($0)" } ?? "left out")")
+        assertTitleIsWhole(selectionTitle, in: window)
+        report.append("selecting: items=\(selectingLabels) title=\(selectionTitle)")
         XCTAssertNil(
             visibleAccessibilityElement(labelled: optionsLabel, in: window),
-            "the options menu leaves the bar in selection mode instead of hiding behind opacity")
-        if #available(iOS 27.0, *) {
-            XCTAssertNil(
-                barItem(labelled: appMoreLabel, in: window),
-                "iOS 27 moves the bulk actions into the system overflow menu; no app ellipsis remains")
-            report.append("selecting: systemOverflow=\(systemOverflowIsMounted(in: window))")
-            XCTAssertTrue(
-                systemOverflowIsMounted(in: window),
-                "iOS 27 shows the system overflow button once the bulk actions join it")
-        } else {
-            XCTAssertNotNil(
-                barItem(labelled: appMoreLabel, in: window),
-                "iOS 26 keeps the app-owned bulk-action menu in the trailing slot")
-        }
-        // The selection count replaces the route title. iOS 26.5 lays the longer title out 2 pt further right
-        // (measured on iPhone 17 Pro Max; the shift stayed at 2 pt with both trailing menus mounted, so the slot swap
-        // is not the cause). iOS 27 keeps it in place. A larger shift is a real title jump.
+            "the options menu is inaccessible in selection mode")
+        XCTAssertFalse(systemOverflowIsMounted(in: window), "selection actions belong in the bottom bar")
         let titleTolerance: CGFloat
         if #available(iOS 27.0, *) {
             titleTolerance = 1
         } else {
             titleTolerance = 2.5
         }
-        // With or without a title, Done is a trailing bar item like Select, so the way out of selection mode is on the
-        // side where the way in was.
+        // The way out of selection mode stays on the side where the way in was.
         XCTAssertTrue(isTrailingBarItem(labelled: doneLabel, in: window), "Done is not a trailing bar item")
-        // Selection mode never takes a title away: the calendar leaves the bar then, so a narrow bar that had no room
-        // for the library title can show the selection title.
-        if browsingTitle != nil {
-            XCTAssertNotNil(selectingTitle, "the selection title is left out although the library title showed")
-        }
-        if let selectingTitle, let browsingTitle {
+        if titleIsInBar {
+            let browsingTitle = try XCTUnwrap(browsingTitle)
+            let selectingTitle = try XCTUnwrap(titleFrame(selectionTitle, in: window))
             XCTAssertEqual(
                 selectingTitle.minX, browsingTitle.minX, accuracy: titleTolerance, "the leading title must not jump")
             XCTAssertEqual(selectingTitle.midY, browsingTitle.midY, accuracy: 1, "the leading title must not jump")
@@ -420,17 +404,19 @@ final class MobileTimelineChromeTests: XCTestCase {
 
         // Leave selection mode; the options menu returns to its slot.
         try await activate(label: doneLabel, in: window)
-        try await waitUntil("Select replaces Done") { barItem(labelled: selectLabel, in: window) != nil }
-        try await Task.sleep(for: .milliseconds(800))
-        XCTAssertNotNil(barItem(labelled: optionsLabel, in: window), "the options menu returns after Done")
-        // Leaving selection mode restores the same bar: the title shows where it showed, or stays left out.
-        let restoredTitle = titleFrame(L10n.string("library.title"), in: window)
-        XCTAssertEqual(restoredTitle == nil, browsingTitle == nil, "the title must come back as it was")
-        if let restoredTitle, let browsingTitle {
-            XCTAssertEqual(restoredTitle.minX, browsingTitle.minX, accuracy: 1)
+        try await waitUntil("Select and the options menu return after Done") {
+            barItem(labelled: selectLabel, in: window) != nil
+                && barItem(labelled: optionsLabel, in: window) != nil
+                && (!titleIsInBar || titleFrame(title, in: window) != nil)
         }
-        report.append(
-            "restored: items=\(barItemLabels(in: window)) title=\(restoredTitle.map { "\($0)" } ?? "left out")")
+        assertTitleIsWhole(title, in: window)
+        if titleIsInBar {
+            let browsingTitle = try XCTUnwrap(browsingTitle)
+            let restoredTitle = try XCTUnwrap(titleFrame(title, in: window))
+            XCTAssertEqual(
+                restoredTitle.minX, browsingTitle.minX, accuracy: 1, "the title must return to the same place")
+        }
+        report.append("restored: items=\(barItemLabels(in: window)) title=\(title)")
     }
 
     // MARK: - Helpers

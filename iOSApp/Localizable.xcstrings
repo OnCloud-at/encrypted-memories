@@ -337,23 +337,6 @@
         }
       }
     },
-    "selection.more_a11y": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Weitere Aktionen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "More actions"
-          }
-        }
-      }
-    },
     "selection.share_a11y": {
       "extractionState": "manual",
       "localizations": {
@@ -663,23 +646,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aspect Ratio Grid"
-          }
-        }
-      }
-    },
-    "library.display_options": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Darstellungsoptionen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View Options"
           }
         }
       }

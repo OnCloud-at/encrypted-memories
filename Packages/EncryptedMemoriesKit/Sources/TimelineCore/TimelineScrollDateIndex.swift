@@ -15,11 +15,21 @@ public struct TimelineScrollDateIndex: Equatable, Sendable {
     /// Number of photos in the list.
     let itemCount: Int
 
-    init(revision: UInt64, markers: [TimelineDateMarker], itemCount: Int) {
+    /// The year menu uses the first photo of each year as a stable jump destination.
+    public struct Year: Equatable, Sendable {
+        public let start: Date
+        public let photo: PhotoUID
+        public let title: String
+    }
+
+    public let years: [Year]
+
+    private init(revision: UInt64, markers: [TimelineDateMarker], itemCount: Int, years: [Year]) {
         self.revision = revision
         starts = markers.map(\.index)
         texts = markers.map(\.text)
         self.itemCount = itemCount
+        self.years = years
     }
 
     /// Builds the index in one pass over `items`. Returns nil for an empty list, for a list without a usable date,
@@ -31,7 +41,20 @@ public struct TimelineScrollDateIndex: Equatable, Sendable {
         let markers = TimelineDateMarkers.markers(
             items: items, granularity: .month, monthStyle: .wide, calendar: calendar, locale: locale)
         guard !markers.isEmpty, !Task.isCancelled else { return nil }
-        return TimelineScrollDateIndex(revision: revision, markers: markers, itemCount: items.count)
+        var years = TimelineDateMarkers.years(in: markers, calendar: calendar, locale: locale)
+            .compactMap { marker in
+                calendar.dateInterval(of: .year, for: marker.date).map {
+                    Year(start: $0.start, photo: items[marker.index].uid, title: marker.text)
+                }
+            }
+        // The whole library is oldest first and date-ordered projections may be newest first.
+        if let first = years.first, let last = years.last, first.start < last.start { years.reverse() }
+        guard !Task.isCancelled else { return nil }
+        return TimelineScrollDateIndex(revision: revision, markers: markers, itemCount: items.count, years: years)
+    }
+
+    public func firstPhoto(inYearStarting start: Date) -> PhotoUID? {
+        years.first { $0.start == start }?.photo
     }
 
     /// One month of the list: the flat index range it covers and its text.

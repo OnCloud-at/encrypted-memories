@@ -57,6 +57,16 @@ public final class TimelineScrollDateLabelController {
         public static let hidden = Presentation(isVisible: false, text: nil, fadeDuration: nil)
     }
 
+    /// The period in view and the available year destinations for a library toolbar.
+    public struct Navigation: Equatable, Sendable {
+        public let month: String
+        public let years: [TimelineScrollDateIndex.Year]
+    }
+
+    /// Called only when the month or the year destinations change, even while the scroll label is hidden.
+    public var onDateNavigationChange: ((Navigation?) -> Void)?
+    private var navigation: Navigation?
+
     /// Called with the new presentation whenever it changes.
     public var onChange: ((Presentation) -> Void)?
     /// Called when a newly built index is installed, so a host can prepare its text layout outside a scroll.
@@ -78,6 +88,8 @@ public final class TimelineScrollDateLabelController {
     private var classifier = TimelineScrollDateLabelInputClassifier()
     private var anchorFlatIndex: Int?
     private var month: TimelineScrollDateIndex.Month?
+    private var lastMonthText: String?
+    private var pendingYearJump: (start: Date, perform: (PhotoUID) -> Void)?
     private var hideTask: Task<Void, Never>?
 
     public init(
@@ -87,10 +99,14 @@ public final class TimelineScrollDateLabelController {
         self.clock = clock
         policy = TimelineScrollDateLabelPolicy(tuning: tuning)
         scheduler = TimelineScrollDateIndexScheduler(build: build)
-        scheduler.onIndex = { [weak self] index in
-            guard let self, !isRetired else { return }
+        scheduler.onIndex = { [weak self] index, revision in
+            guard let self, !isRetired, revision == scheduler.revision else { return }
             setIndex(index)
             if let index { onIndexInstalled?(index) }
+            if revision == scheduler.revision, let jump = pendingYearJump {
+                pendingYearJump = nil
+                if let uid = index?.firstPhoto(inYearStarting: jump.start) { jump.perform(uid) }
+            }
         }
     }
 
@@ -105,16 +121,26 @@ public final class TimelineScrollDateLabelController {
         guard !isRetired else { return }
         if replacesList {
             // The running build is for the old list; it must not install its markers for the new one.
-            scheduler.cancel()
-            setIndex(nil)
+            clearContent()
         }
         scheduler.update(items: items)
     }
 
     /// The surface stopped showing dates (disabled, loading or failed): no markers and no label.
     public func clearContent() {
+        pendingYearJump = nil
         scheduler.cancel()
         setIndex(nil)
+    }
+
+    /// Resolves the latest tap once the displayed list has its index. The earlier index can still supply the label.
+    public func jump(toYearStarting start: Date, perform: @escaping (PhotoUID) -> Void) {
+        guard !isRetired, let index else { return }
+        guard index.revision == scheduler.revision else {
+            pendingYearJump = (start, perform)
+            return
+        }
+        if let uid = index.firstPhoto(inYearStarting: start) { perform(uid) }
     }
 
     /// Installs the markers of the current content, or nil while they are not ready. A missing index hides the label,
@@ -123,16 +149,21 @@ public final class TimelineScrollDateLabelController {
         guard newIndex != index else { return }
         index = newIndex
         month = nil
-        if newIndex == nil { policy.hide() }
+        if newIndex == nil {
+            lastMonthText = nil
+            policy.hide()
+        }
+        if onDateNavigationChange != nil { resolveAnchorMonth() }
         publish(animated: newIndex != nil)
     }
 
     /// The flat index of the photo that anchors the visible area: the first photo row below the top bar.
     public func setAnchor(flatIndex: Int?) {
         anchorFlatIndex = flatIndex
-        guard policy.isVisible else { return }  // The text is resolved when the label shows.
+        guard policy.isVisible || onDateNavigationChange != nil else { return }
         if let flatIndex, let month, month.range.contains(flatIndex) { return }
-        publish()
+        resolveAnchorMonth()
+        if policy.isVisible { publish() }
     }
 
     /// One viewport movement as the host observed it. The shared classifier decides whether it counts as user
@@ -149,6 +180,7 @@ public final class TimelineScrollDateLabelController {
     /// Applies the host state: a suppressing state hides the label at once, the others let it show again on the next
     /// brisk scroll.
     public func updateHost(_ state: TimelineScrollDateLabelHostState) {
+        if !state.hasWindow || !state.isActive || state.isBackgrounded { pendingYearJump = nil }
         if state.suppressesLabel { suppress() } else { resume() }
     }
 
@@ -233,6 +265,7 @@ public final class TimelineScrollDateLabelController {
 
     /// Hides the label at once, for example when a photo opens over the grid. A new brisk scroll can show it again.
     public func hide() {
+        pendingYearJump = nil
         cancelHide()
         policy.hide()
         publish(animated: false)
@@ -254,26 +287,22 @@ public final class TimelineScrollDateLabelController {
     /// Ends this label for good: the host is gone. No later callback reaches the host.
     public func retire() {
         isRetired = true
+        pendingYearJump = nil
         scheduler.cancel()
         policy.suppress()
         cancelHide()
         onChange = nil
         onIndexInstalled = nil
+        onDateNavigationChange = nil
         presentation = .hidden
     }
 
     private func publish(animated: Bool = true) {
         let visible = policy.isVisible && !policy.isSuppressed
         var text = presentation.text
-        if visible {
-            if let anchorFlatIndex, let resolved = index?.month(containing: anchorFlatIndex) {
-                month = resolved
-                text = resolved.text
-            } else {
-                // The anchor lies outside the current markers, for example while the markers of a replaced list
-                // build. The last month stays, so the label neither flickers nor disappears.
-                month = nil
-            }
+        if visible, let anchorFlatIndex {
+            if month?.range.contains(anchorFlatIndex) != true { resolveAnchorMonth() }
+            text = lastMonthText
         }
         if index == nil { text = nil }
         let next = Presentation(
@@ -285,6 +314,22 @@ public final class TimelineScrollDateLabelController {
         guard next != presentation || (!animated && !next.isVisible) else { return }
         presentation = next
         onChange?(next)
+    }
+
+    private func resolveAnchorMonth() {
+        month = anchorFlatIndex.flatMap { index?.month(containing: $0) }
+        // Both surfaces keep the last resolved date while a same-list refresh has an unresolved anchor.
+        if let month { lastMonthText = month.text }
+        guard let onDateNavigationChange else { return }
+        let next: Navigation? =
+            if let lastMonthText, let index {
+                Navigation(month: lastMonthText, years: index.years)
+            } else {
+                nil
+            }
+        guard next != navigation else { return }
+        navigation = next
+        onDateNavigationChange(next)
     }
 
     private func scheduleHideIfNeeded() {

@@ -559,7 +559,7 @@ final class LocalizationTests: XCTestCase {
     func testSharedSelectionAndFileSizePresentation() {
         XCTAssertEqual(L10n.selectionCenterText(selectedCount: -1), L10n.string("selection.select_items"))
         XCTAssertEqual(L10n.selectionCenterText(selectedCount: 0), L10n.string("selection.select_items"))
-        XCTAssertEqual(L10n.selectionCenterText(selectedCount: 1), L10n.string("selection.one_selected"))
+        XCTAssertEqual(L10n.selectionCenterText(selectedCount: 1), L10n.string("selection.count_selected \(1)"))
         XCTAssertEqual(L10n.selectionCenterText(selectedCount: 3), L10n.string("selection.count_selected \(3)"))
         XCTAssertFalse(L10n.fileSize(1_024).isEmpty)
     }

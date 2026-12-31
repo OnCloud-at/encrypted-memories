@@ -346,13 +346,45 @@ final class MobileLibraryUITests: XCTestCase {
 
     private func zoomOut() throws {
         let width = try app.visiblePhoto(beside: app.verticalTabColumn()).frame.width
-        for title in ["Library Options", "View Options", "Zoom Out"] {
-            let button = app.buttons[title].firstMatch
-            XCTAssertTrue(button.waitForHostedExistence())
-            button.tap()
+        var options = app.buttons["library.options"].firstMatch
+        let more = app.navigationBars.buttons["More"].firstMatch
+        let optionsNeedOverflow = !options.exists || options.frame.isEmpty
+        if optionsNeedOverflow, more.exists {
+            more.tap()
+            // The native overflow menu exposes the toolbar item's title without its identifier.
+            let title = NSPredicate(format: "label BEGINSWITH 'Library Options'")
+            options = app.collectionViews.buttons.matching(title).firstMatch
         }
-        let smaller = try app.visiblePhoto(beside: app.verticalTabColumn())
+        XCTAssertTrue(options.waitForHostedExistence(), "The library options must be reachable")
+        options.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let zoomOut = app.buttons["Zoom Out"].firstMatch
+        XCTAssertTrue(zoomOut.waitForHostedExistence(), "Zoom Out must be in the same options menu")
+        XCTAssertTrue(zoomOut.isEnabled)
+        zoomOut.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(zoomOut.waitForHostedDisappearance(), "The zoom action must close the menu")
+        let smaller = try app.visiblePhoto(beside: app.verticalTabColumn(), narrowerThan: width)
         XCTAssertLessThan(smaller.frame.width, width)
+    }
+
+    func testLibraryFilterOpensDirectlyAndCanBeCleared() {
+        launch()
+        XCTAssertTrue(firstVideo.waitForHostedExistence(), "The whole library shows the fixture video")
+        let options = app.buttons["library.options"]
+        XCTAssertTrue(
+            options.waitForHostedExistence(), "The filter must be directly reachable from the bar")
+        options.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let photos = app.buttons["Photos"].firstMatch
+        XCTAssertTrue(photos.waitForHostedExistence(), "Photos must be in the first menu")
+        photos.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(photos.waitForHostedDisappearance())
+        XCTAssertTrue(firstVideo.waitForHostedDisappearance(), "The photo filter must hide the video")
+
+        options.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let clear = app.buttons["Remove Filters"].firstMatch
+        XCTAssertTrue(clear.waitForHostedExistence())
+        clear.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(clear.waitForHostedDisappearance())
+        XCTAssertTrue(firstVideo.waitForHostedExistence(), "Clearing must bring the video back")
     }
 
     func testAPhotoOpensInTheViewerAndClosesAgain() throws {
@@ -512,7 +544,8 @@ final class MobileLibraryUITests: XCTestCase {
     func testANetworkFailureOfTheVideoIsAskedAgainSilentlyBeforeItShows() {
         launch("-EncryptedMemoriesVideoNetworkScenario")
         XCTAssertTrue(firstVideo.waitForHostedExistence(), "the library grid shows no video")
-        firstVideo.tap()
+        app.scrollIntoView(firstVideo)
+        app.tapOnScreen(firstVideo)
 
         XCTAssertTrue(
             app.buttons["Try again"].waitForHostedExistence(), "the video shows no failure after the repeat")
@@ -726,11 +759,14 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
         try zoomOut()
         let column = try app.verticalTabColumn()
-        app.buttons["Select"].tap()
+        let select = app.buttons["Select"]
+        XCTAssertTrue(select.waitForHostedExistence(), "Select must stay visible after zooming")
+        select.tap()
         let selectedPhoto = try app.visiblePhoto(beside: column)
         selectedPhoto.tap()
 
         XCTAssertTrue(wait(for: selectedPhoto, "isSelected == true"), "the tapped photo is not selected")
+        XCTAssertTrue(app.buttons["selection.favorite"].isEnabled)
         XCTAssertTrue(app.buttons["Share selected items"].waitForHostedExistence())
         XCTAssertTrue(app.buttons["selection.delete"].isEnabled)
 
@@ -775,10 +811,10 @@ final class MobileLibraryUITests: XCTestCase {
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForHostedExistence(), "Search field must open")
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForHostedExistence(), "Search must show the keyboard")
         if UIDevice.current.userInterfaceIdiom == .pad {
-            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.6)).tap()
-            XCTAssertTrue(keyboard.waitForHostedDisappearance(), "Keyboard must close")
+            XCTAssertFalse(keyboard.exists, "Search suggestions must appear before the keyboard")
+        } else {
+            XCTAssertTrue(keyboard.waitForHostedExistence(), "Search must show the keyboard")
         }
 
         XCTAssertTrue(app.staticTexts["For You"].waitForHostedExistence(), "Suggestions must be visible")
@@ -827,6 +863,29 @@ final class MobileLibraryUITests: XCTestCase {
         capture("library")
     }
 
+    func testTheLibraryTitleJumpsToAnEarlierYear() {
+        launch("-EncryptedMemoriesOnThisDayFixture", "-EncryptedMemoriesFixtureToday", "2026-11-28")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        openOnThisDayArea(in: app)
+        let calendar = app.onThisDayCard(yearsAgo: 1)
+        XCTAssertTrue(calendar.waitForHostedExistence())
+        let visiblePeriod = app.buttons.matching(NSPredicate(format: "label ENDSWITH '2026'")).firstMatch
+        XCTAssertTrue(visiblePeriod.waitForHostedExistence(), "The library title must show its visible month")
+        visiblePeriod.tap()
+        let year = app.buttons["2025"]
+        XCTAssertTrue(year.waitForHostedExistence(), "The year menu must list earlier years")
+        year.tap()
+        let destination = app.buttons["November 2025"]
+        XCTAssertTrue(destination.waitForHostedExistence(), "The mixed row must show the chosen year")
+        let photo = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH 'Photo, ' AND label CONTAINS '2025'")).firstMatch
+        XCTAssertTrue(photo.waitForHostedExistence(), "The first photo of the chosen year must be visible")
+        XCTAssertTrue(calendar.exists, "The calendar must remain open after the jump")
+        XCTAssertGreaterThan(photo.frame.midY, calendar.frame.maxY, "The calendar must not cover the target photo")
+        app.tapOnScreen(photo)
+        XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "The target photo must open")
+    }
+
     func testTabsSwitchToCollectionsBackToTheLibraryAndToSearch() {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
@@ -846,15 +905,9 @@ final class MobileLibraryUITests: XCTestCase {
     func testSearchTabActivatesAndReturnsToLibrary() {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
-        app.tab(titled: "Search").tap()
         let field = app.searchFields.firstMatch
-        let fieldExists = field.waitForHostedExistence()
-        XCTAssertTrue(fieldExists, "Search tab must show a search field")
-        guard fieldExists else { return }
         let keyboard = app.keyboards.firstMatch
-        let keyboardExists = keyboard.waitForHostedExistence()
-        XCTAssertTrue(keyboardExists, "Search tab must focus the keyboard")
-        guard keyboardExists else { return }
+        openSearch(field: field, keyboard: keyboard)
         if UIDevice.current.userInterfaceIdiom == .phone {
             XCTAssertTrue(field.typeHostedText("alpha"))
             // Alpha is the January fixture section. The previous library grid stays mounted while search resolves.
@@ -920,9 +973,18 @@ final class MobileLibraryUITests: XCTestCase {
         }
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "Library did not return")
         XCTAssertTrue(field.waitForHostedDisappearance(), "Search field remains")
+        openSearch(field: field, keyboard: keyboard)
+    }
+
+    private func openSearch(field: XCUIElement, keyboard: XCUIElement) {
         app.tab(titled: "Search").tap()
-        XCTAssertTrue(app.searchFields.firstMatch.waitForHostedExistence(), "Search must reactivate")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForHostedExistence(), "Search must refocus the keyboard")
+        XCTAssertTrue(field.waitForHostedExistence(), "Search tab must show a search field")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(app.tab(titled: "Library").exists, "The tab bar must stay visible when Search opens")
+            XCTAssertFalse(keyboard.exists, "Search must show suggestions before opening the keyboard")
+            field.tap()
+        }
+        XCTAssertTrue(keyboard.waitForHostedExistence(), "The search field must open the keyboard")
     }
 
     private func tapSearchClose(_ field: XCUIElement, keyboard: XCUIElement) {

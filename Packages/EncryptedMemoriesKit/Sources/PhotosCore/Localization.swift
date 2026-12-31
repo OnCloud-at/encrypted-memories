@@ -45,7 +45,6 @@ public enum L10n {
     public static func selectionCenterText(selectedCount: Int) -> String {
         switch max(0, selectedCount) {
         case 0: string("selection.select_items")
-        case 1: string("selection.one_selected")
         case let count: string("selection.count_selected \(count)")
         }
     }

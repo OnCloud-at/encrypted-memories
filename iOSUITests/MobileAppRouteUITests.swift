@@ -110,7 +110,8 @@ final class MobileAppRouteUITests: XCTestCase {
         closeSettingsFromThePrivacyPage()
         XCTAssertFalse(app.navigationBars["Privacy"].waitForExistence(timeout: 3), "Settings came back")
         XCTAssertFalse(app.buttons["Done"].exists, "Settings came back")
-        XCTAssertTrue(app.navigationBars["Library"].waitForHostedExistence(), "the library shows again")
+        XCTAssertTrue(app.tab(titled: "Library").isSelected, "the library shows again")
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "the library grid shows again")
     }
 
     /// The same link starts the app when it is not running and still opens the privacy settings once the saved
