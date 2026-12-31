@@ -325,6 +325,45 @@ final class MobileGridChromeTests: XCTestCase {
         loadRows(13)
         showBar(false, safeBottom: 122)
         XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.last?.column, column)
+
+        func resizeLibrary(to height: CGFloat) {
+            grid.frame = CGRect(x: 0, y: 0, width: 896, height: height)
+            grid.setNeedsLayout()
+            grid.layoutIfNeeded()
+        }
+        showBar(false, safeBottom: 0)
+        loadRows(0)
+        resizeLibrary(to: 440)
+        loadRows(12)
+        grid.scrollToLatest(animated: false)
+        XCTAssertGreaterThan(grid.scrollView.contentOffset.y, 0)
+        resizeLibrary(to: 840)
+        let fittedRange = grid.scrollView.verticalOffsetRange
+        XCTAssertEqual(fittedRange.lowerBound, fittedRange.upperBound, accuracy: 1)
+        resizeLibrary(to: 440)
+        XCTAssertEqual(
+            grid.scrollView.contentOffset.y, grid.scrollView.verticalOffsetRange.upperBound, accuracy: 1,
+            "The newest row returns after the entire library briefly fits")
+        XCTAssertTrue(grid.accessibilityFramePlan()?.visibleSlots.contains { $0.index == 11 } == true)
+
+        loadRows(0)
+        resizeLibrary(to: 540)
+        loadRows(5)
+        let fittedSlots = try XCTUnwrap(grid.accessibilityFramePlan()).visibleSlots
+        XCTAssertEqual(fittedSlots.count, 5)
+        XCTAssertEqual(fittedSlots.first?.column, 0)
+        let fittedFrames = fittedSlots.map(\.viewportRect)
+        loadRows(9)
+        XCTAssertGreaterThan(grid.scrollView.verticalOffsetRange.upperBound, 0)
+        XCTAssertEqual(
+            grid.accessibilityFramePlan()?.visibleSlots.prefix(5).map(\.viewportRect), fittedFrames,
+            "A new batch leaves the visible photos in place when the grid starts to scroll")
+        loadRows(5)
+        let remainingRange = grid.scrollView.verticalOffsetRange
+        XCTAssertEqual(remainingRange.lowerBound, remainingRange.upperBound, accuracy: 1)
+        XCTAssertEqual(
+            grid.accessibilityFramePlan()?.visibleSlots.map(\.viewportRect), fittedFrames,
+            "Deleting the new photos leaves the remaining photos in place when the grid fits again")
     }
 
     @MainActor func testSelectionChromePreservesGridAndFloatingNavigation() async throws {

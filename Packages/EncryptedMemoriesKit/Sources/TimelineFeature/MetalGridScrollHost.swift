@@ -1097,8 +1097,13 @@ final class MetalGridScrollHost: NSView {
             }
         }
         coordinator.setUserInteractionActive(false, owner: interactionOwner)
-        // Rebuild before the size callback.
-        coordinator.setDataSource(source, preservingColumnPhase: preservingColumnPhase)
+        let keepsLibraryPlacement =
+            initialViewport == .preserve && fillOrder == .library
+            && coordinator.totalItems > 0 && !source.flatUIDs.isEmpty
+        if keepsLibraryPlacement, coordinator.isFitted, source.flatUIDs.count > coordinator.totalItems {
+            detachBottomPin()
+        }
+        coordinator.setDataSource(source, preservingColumnPhase: preservingColumnPhase || keepsLibraryPlacement)
         reportedFeedInteractionActive = false
         updateFeedInteractionState()
         applyContentSize(coordinator.contentSize())  // pins to bottom when sticky / consumes a pending policy

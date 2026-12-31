@@ -120,6 +120,14 @@ package enum GridPlacement: Equatable, Sendable {
         }
     }
 
+    package mutating func updateContent(preservingPhase: Bool) {
+        if !preservingPhase {
+            self = .automatic
+        } else if self == .fitted {
+            self = .zoom(0)
+        }
+    }
+
     /// Resolve only when the viewport, level or content changes. The final gap alone never causes overflow.
     package mutating func height(
         in engine: SquareTileGridEngine, level: Int, width: CGFloat, viewport: CGFloat
@@ -127,17 +135,15 @@ package enum GridPlacement: Equatable, Sendable {
         guard engine.fillOrder == .library, engine.sectionCounts.count == 1, engine.totalItems > 0 else {
             return engine.contentSize(level: level, width: width, columnPhase: phase).height
         }
-        let metrics = engine.metrics(level: level)
-        let geometry = GridColumnGeometry(columns: metrics.nominalColumns, gap: metrics.gap, width: width)
-        let top = engine.topInset + metrics.headerHeight
-        let natural = top + CGFloat(geometry.rows(for: engine.totalItems)) * geometry.pitch
-        if natural - geometry.gap <= viewport {
+        let natural = engine.contentSize(level: level, width: width, columnPhase: 0).height
+        let fitted = natural - max(0, engine.metrics(level: level).gap)
+        if fitted <= viewport {
             self = .fitted
-            return natural - geometry.gap
+            return fitted
         }
         if self == .fitted { self = .automatic }
-        guard case .zoom(let column) = self else { return natural }
-        return top + CGFloat(geometry.rows(for: engine.totalItems, phase: column)) * geometry.pitch
+        guard case .zoom(let column) = self, column != 0 else { return natural }
+        return engine.contentSize(level: level, width: width, columnPhase: column).height
     }
 }
 

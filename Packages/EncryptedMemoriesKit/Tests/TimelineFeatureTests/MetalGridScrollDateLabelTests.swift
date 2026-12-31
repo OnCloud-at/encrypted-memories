@@ -573,6 +573,23 @@ struct MetalGridScrollDateLabelTests {
         try #require(offset > 0 && offset < large.maxScrollY)
         large.host.setDataSource(StubMetalGridDataSource(count: 42, volumeID: Fixture.volume))
         #expect(large.clipView.bounds.minY == offset)
+
+        let fitting = try Fixture(
+            count: 5, fillOrder: .library, level: 0, windowSize: CGSize(width: 896, height: 720))
+        func firstFiveFrames() -> [CGRect?] {
+            (0..<5).map { fitting.host.coordinator.cellContentRect(forFlatIndex: $0) }
+        }
+        let fittedFrames = firstFiveFrames()
+        #expect(fittedFrames.allSatisfy { $0 != nil })
+        #expect(fitting.maxScrollY == 0)
+        fitting.host.setDataSource(StubMetalGridDataSource(count: 7, volumeID: Fixture.volume))
+        #expect(fitting.maxScrollY > 0)
+        #expect(fitting.clipView.bounds.minY == 0, "A new batch does not scroll the first two rows away")
+        #expect(firstFiveFrames() == fittedFrames)
+        fitting.host.setDataSource(StubMetalGridDataSource(count: 5, volumeID: Fixture.volume))
+        #expect(fitting.maxScrollY == 0)
+        #expect(fitting.clipView.bounds.minY == 0)
+        #expect(firstFiveFrames() == fittedFrames)
     }
 
     @Test func turningTheLabelOffHidesItAndStopsTheAnchorLookup() async throws {

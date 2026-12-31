@@ -470,10 +470,9 @@
         /// visible photo can be captured against the layout that actually produced that offset, then re-resolved at
         /// the new width. A raw offset is not layout-invariant when rotation changes the column count.
         private var lastLaidOutViewportSize: CGSize = .zero
-        /// The photo that anchored the previous live resize. While its top stays below the top bar, later resizes keep
-        /// anchoring it instead of choosing again in each intermediate layout. A real user scroll, an explicit
-        /// placement, or a new item set forgets it.
-        private var resizeAnchorItemID: PhotoUID?
+        /// The photo or newest edge held during a resize. A fitting grid shares both edges, so retain which one
+        /// was held before it fitted. An explicit placement, a user scroll or new items release the anchor.
+        private var resizeAnchor: ViewportResizePosition?
         private var lastLaidOutSafeAreaInsets: UIEdgeInsets = .zero
         /// Done can be delivered before the bottom bar actually changes.
         private var selectionBarApplied = false
@@ -786,6 +785,11 @@
             }
             let newUIDs = contentChanged ? items.map(\.uid) : itemUIDs
             let uidsChanged = contentChanged && itemUIDs != newUIDs
+            let keepsLibraryPlacement =
+                fillOrder == .library && self.fillOrder == .library && !feedChanged
+                && !pendingScrollDateListReplacement && !densityChanged
+                && initialViewportPlacement == self.initialViewportPlacement
+                && !self.items.isEmpty && !items.isEmpty
             if contentChanged || !revisedContent.isEmpty { invalidateFirstContentForSource() }
             if contentChanged {
                 self.items = items
@@ -803,7 +807,8 @@
                 configuredContentRevision = nil
             }
             let shouldPlaceInitialViewport =
-                uidsChanged && !isOrderCorrection && !itemUIDs.isEmpty && !userHasScrolledTimeline
+                uidsChanged && !keepsLibraryPlacement && !isOrderCorrection && !itemUIDs.isEmpty
+                && !userHasScrolledTimeline
             self.thumbnailFeed = thumbnailFeed
             self.metadataProvider = metadataProvider
             if requestedProfile != gridProfile {
@@ -852,8 +857,8 @@
             if uidsChanged {
                 // A range anchored in the previous item order cannot continue in the new one.
                 swipeSelection.cancel()
-                resizeAnchorItemID = nil
-                if !isOrderCorrection { placement = .automatic }
+                resizeAnchor = nil
+                placement.updateContent(preservingPhase: keepsLibraryPlacement || isOrderCorrection)
                 endZoom()
                 itemIndexByUID = Dictionary(
                     itemUIDs.enumerated().map { ($0.element, $0.offset) },
@@ -976,6 +981,9 @@
                 scheduleInsetFollowUp()
             }
             let resizePosition = captureViewportResizePositionIfNeeded()
+            let resizeStartedAtNewest =
+                fillOrder == .library && resizePosition != nil && placement != .fitted && !isSelectionBarSwap
+                && abs(scrollView.contentOffset.y - maxContentOffsetY) <= 2
             super.layoutSubviews()
             metalView.frame = bounds
             scrollView.frame = bounds
@@ -993,7 +1001,7 @@
             {
                 refreshContentSize()
             }
-            restoreViewportResizePosition(resizePosition)
+            restoreViewportResizePosition(placement == .fitted && resizeStartedAtNewest ? .newest : resizePosition)
             lastLaidOutViewportSize = bounds.size
             lastLaidOutSafeAreaInsets = safeAreaInsets
             reservedRegionLayout = currentReservedRegionLayout()
@@ -1297,7 +1305,6 @@
             addSubview(metalView)
 
             scrollView.translatesAutoresizingMaskIntoConstraints = true
-            scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             scrollView.backgroundColor = .clear
             scrollView.isOpaque = false
             scrollView.delegate = self
@@ -1523,7 +1530,7 @@
             scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
             isApplyingProgrammaticScroll = false
             needsInitialViewportPlacement = false
-            resizeAnchorItemID = nil
+            resizeAnchor = nil
         }
 
         private var initialViewportOpensAtNewest: Bool {
@@ -1559,7 +1566,7 @@
         public func scrollToTop(animated: Bool = false) {
             guard window != nil, bounds.height > 0, !itemUIDs.isEmpty else { return }
             // An explicit placement chooses a new place, like a scroll; the next resize anchors at the top.
-            resizeAnchorItemID = nil
+            resizeAnchor = nil
             let target = -safeAreaInsets.top
             guard abs(scrollView.contentOffset.y - target) > 0.5 else { return }
             placeholderScroll.began(visibleIDs: visiblePlaceholderUIDs())
@@ -1585,7 +1592,7 @@
             let visibleBottom = bounds.height - scrollView.contentInset.bottom
             let target = min(max(rect.midY - (visibleTop + visibleBottom) / 2, -safeAreaInsets.top), maxContentOffsetY)
             // The person chose this place; the next resize anchors on the photo below the top bar again.
-            resizeAnchorItemID = nil
+            resizeAnchor = nil
             placeholderScroll.began(visibleIDs: visiblePlaceholderUIDs())
             setHostContentOffsetY(target, animated: false)
             finishPlaceholderScroll()
@@ -1663,7 +1670,7 @@
         /// Re-resolves a captured photo through the current width, density and phase, then restores it to the
         /// same viewport position. If the item disappeared, the current position is left untouched.
         public func restoreScrollAnchor(_ anchor: GridScrollAnchor<PhotoUID>) {
-            resizeAnchorItemID = nil
+            resizeAnchor = nil
             restoreScrollAnchor(anchor, marksTimelineAsScrolled: true)
         }
 
@@ -1722,9 +1729,12 @@
                 scrollView.contentSize.height - lastLaidOutViewportSize.height
                     + lastLaidOutSafeAreaInsets.bottom
             )
-            if !isSelectionBarSwap, placement != .fitted, abs(scrollView.contentOffset.y - oldMaximumY) <= 2 {
-                resizeAnchorItemID = nil
-                return .newest
+            if !isSelectionBarSwap {
+                if placement == .fitted {
+                    if case .newest? = resizeAnchor { return .newest }
+                } else if abs(scrollView.contentOffset.y - oldMaximumY) <= 2 {
+                    return .newest
+                }
             }
 
             let level = activeLevel(profile: profile)
@@ -1742,7 +1752,7 @@
             let visibleTop = scrollView.contentOffset.y + lastLaidOutSafeAreaInsets.top
             let visibleBottom =
                 scrollView.contentOffset.y + lastLaidOutViewportSize.height - lastLaidOutSafeAreaInsets.bottom
-            let remembered = resizeAnchorItemID
+            let remembered: PhotoUID? = if case .anchor(let previous)? = resizeAnchor { previous.itemID } else { nil }
             guard
                 let anchorSlot = GridScrollAnchorPolicy.anchor(
                     among: plan.visibleSlots, visibleTop: visibleTop, visibleBottom: visibleBottom,
@@ -1750,7 +1760,6 @@
                     frame: \.slotRect),
                 itemUIDs.indices.contains(anchorSlot.index)
             else { return nil }
-            resizeAnchorItemID = itemUIDs[anchorSlot.index]
             // Keep the photo's distance to the bar, not to the viewport top: rotation changes the bar height.
             return .anchor(
                 GridScrollAnchor(
@@ -1776,6 +1785,7 @@
 
         private func restoreViewportResizePosition(_ position: ViewportResizePosition?) {
             guard let position else { return }
+            resizeAnchor = position
             switch position {
             case .newest:
                 isApplyingProgrammaticScroll = true
@@ -2413,7 +2423,7 @@
                 scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
             {
                 userHasScrolledTimeline = true
-                resizeAnchorItemID = nil
+                resizeAnchor = nil
                 // Learn the travel direction from real finger scrolls only (drives the settled ahead-warm).
                 let dy = scrollView.contentOffset.y - lastScrollY
                 if abs(dy) > 1 { scrollDirectionDown = dy > 0 }
