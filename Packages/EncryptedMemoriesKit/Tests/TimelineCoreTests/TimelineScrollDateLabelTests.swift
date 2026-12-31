@@ -169,6 +169,9 @@ private func flickScrollDateLabel(
         controller.onIndexInstalled = { index in
             if index.itemCount == items.count { installed.continuation.yield(index) }
         }
+        var navigation: TimelineScrollDateLabelController.Navigation?
+        controller.onDateNavigationChange = { navigation = $0 }
+        controller.setAnchor(flatIndex: 0)
         defer {
             controller.retire()
             gated.releaseAll()
@@ -180,11 +183,13 @@ private func flickScrollDateLabel(
         gated.releaseAll()
         let initialIndex = await completeIndexes.next()
         let year = try #require(initialIndex?.years.last?.start)
-        let intermediate = [items[0], items[1], items[3]]
-        let newFirst = item(4, 2025, 12, 31)
+        let older = item(5, 2024, 10, 15)
+        let intermediate = [items[0], items[1], older]
+        let newFirst = item(4, 2025, 11, 15)
         controller.updateContent(intermediate, replacesList: false)
         await buildStarts.next()
-        controller.updateContent([items[0], items[1], newFirst, items[3]], replacesList: false)
+        controller.updateContent([items[0], items[1], newFirst, older], replacesList: false)
+        controller.setAnchor(flatIndex: 2)
 
         var destinations: [PhotoUID] = []
         controller.jump(toYearStarting: year) { destinations.append($0) }
@@ -192,8 +197,12 @@ private func flickScrollDateLabel(
         gated.releaseAll()
         await buildStarts.next()
         #expect(destinations.isEmpty, "An intermediate refresh cannot decide the destination")
+        #expect(navigation?.month == "December 2025")
+        #expect(navigation?.years.map(\.title) == ["2026", "2025"])
         gated.releaseAll()
         await completeIndexes.next()
+        #expect(navigation?.month == "November 2025")
+        #expect(navigation?.years.map(\.title) == ["2026", "2025", "2024"])
         #expect(destinations == [newFirst.uid], "The tap lands on the first photo in the displayed year")
     }
 

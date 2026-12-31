@@ -100,7 +100,7 @@ public final class TimelineScrollDateLabelController {
         policy = TimelineScrollDateLabelPolicy(tuning: tuning)
         scheduler = TimelineScrollDateIndexScheduler(build: build)
         scheduler.onIndex = { [weak self] index, revision in
-            guard let self, !isRetired, index != nil || revision == scheduler.revision else { return }
+            guard let self, !isRetired, revision == scheduler.revision else { return }
             setIndex(index)
             if let index { onIndexInstalled?(index) }
             if revision == scheduler.revision, let jump = pendingYearJump {
