@@ -1068,8 +1068,9 @@ public actor UploadManager {
     private func upload(
         _ request: PhotoUploadRequest, reportingProgressFor id: UploadQueueItemID
     ) async throws -> PhotoUID {
-        // The item keeps its current state while it waits for a running backup transfer to end.
-        try await uploader.ensureRemoteCapacity(forBytes: request.fileSize, filename: request.name)
+        if !request.overrideExistingDraft {
+            try await uploader.ensureRemoteCapacity(forBytes: request.fileSize, filename: request.name)
+        }
         let reservation = try await uploader.reserveNetwork(allowsExpensiveNetwork: request.allowsExpensiveNetwork)
         defer { reservation.release() }
         if let job = jobs[id], job.generation > 0, !job.hasOriginal {

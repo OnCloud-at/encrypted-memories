@@ -443,23 +443,17 @@ final class FolderBackupController {
                 self?.applyResolution(.resolved(path: url.path, isStale: false), to: folder.id)
                 do {
                     _ = try await engine.scan(FolderBackupCatalog(folder: url, skippedFiles: skippedFiles))
+                    try Task.checkCancellation()
                     self?.recordScan(folder.id, failed: false)
-                } catch is CancellationError {
-                    self?.finishScanPhase(stopped: true)
-                    await self?.finishSync(runID: runID)
-                    return
-                } catch let error as FolderEnumerationError {
-                    guard !Task.isCancelled else {
+                } catch {
+                    guard !Task.isCancelled, !(error is CancellationError) else {
                         self?.finishScanPhase(stopped: true)
                         await self?.finishSync(runID: runID)
                         return
                     }
-                    self?.reportFolderEnumerationError(error, folder: folder, root: url)
-                } catch {
-                    guard !Task.isCancelled else {
-                        self?.finishScanPhase(stopped: true)
-                        await self?.finishSync(runID: runID)
-                        return
+                    if let error = error as? FolderEnumerationError {
+                        self?.reportFolderEnumerationError(error, folder: folder, root: url)
+                        continue
                     }
                     self?.recordFolderEnumerationFailure(
                         folder.id,

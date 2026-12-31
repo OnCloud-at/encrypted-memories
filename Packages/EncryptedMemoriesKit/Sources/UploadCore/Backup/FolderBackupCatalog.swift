@@ -41,7 +41,6 @@ public struct FolderBackupSkippedCount: Sendable, Equatable {
     private var unreadable = 0
 
     public mutating func beginScan() -> FolderBackupSkippedFiles {
-        incomplete.removeAll()
         unreadable = 0
         return FolderBackupSkippedFiles()
     }
@@ -50,7 +49,7 @@ public struct FolderBackupSkippedCount: Sendable, Equatable {
     public mutating func record(_ id: WatchedFolder.ID, in scan: FolderBackupSkippedFiles, failed: Bool) {
         let count = scan.unreadableCount
         defer { unreadable = count }
-        guard failed || count != unreadable else { return }
+        guard failed || count != unreadable else { return remove(id) }
         scan.markIncomplete()
         incomplete.insert(id)
     }
