@@ -88,7 +88,7 @@ struct MobileFilterGridScreen: View {
                 contextMenu, model: model, shown: { isShownForDeletion }, onRemoved: removeContextItems
             )
             .task(id: filter) {
-                if filter.personID != nil { return await load() }
+                if filter.personID != nil { return }
                 guard let id = filter.smartCollection else {
                     snapshotReconciler.reset()
                     return await load()

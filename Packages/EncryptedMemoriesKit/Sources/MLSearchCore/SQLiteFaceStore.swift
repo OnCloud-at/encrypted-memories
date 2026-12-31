@@ -532,32 +532,6 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return snapshot
     }
 
-    /// Stop at the first qualifying group without constructing the full directory.
-    func hasVisiblePerson(in library: Set<PhotoUID>) throws -> Bool {
-        guard !library.isEmpty else { return false }
-        let entered = try connection.withLock { try enteredPersons() }
-        var current: FacePersonID?
-        var count = Set<PhotoUID>()
-        struct FoundPerson: Error {}
-        do {
-            try pages(of: nil) { rows in
-                for row in rows where library.contains(row.face.uid) && entered[row.person]?.isHidden != true {
-                    if row.person != current {
-                        current = row.person
-                        count.removeAll(keepingCapacity: true)
-                    }
-                    count.insert(row.face.uid)
-                    if PeopleDirectory.showsPerson(
-                        photos: count.count, named: entered[row.person]?.details?.name != nil)
-                    {
-                        throw FoundPerson()
-                    }
-                }
-            }
-        } catch is FoundPerson { return true }
-        return false
-    }
-
     /// A manual merge can put two faces from the same photo in one group. Count the photo once.
     package func persons(
         minimumPhotos: Int = SQLiteFaceStore.minimumPhotos, in library: Set<PhotoUID>? = nil,

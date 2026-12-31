@@ -438,10 +438,6 @@ public actor MLSmartSearchLifecycle {
         }
     }
 
-    public func hasVisiblePeople() async throws -> Bool {
-        try await readPeople { store, _, photos, _, _ in try store.hasVisiblePerson(in: photos) }
-    }
-
     /// Person and photos are read together. A scope change invalidates both.
     public func personDetail(_ id: FacePersonID) async throws -> PeopleRead<PersonPhotos> {
         try await personDetail(id, includingEmpty: false)

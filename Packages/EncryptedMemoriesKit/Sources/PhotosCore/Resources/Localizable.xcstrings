@@ -2550,27 +2550,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "%@ ausschalten?" } }
       }
     },
-    "people.tip_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Neu: Personen" } },
-        "en": { "stringUnit": { "state": "translated", "value": "New: People" } }
-      }
-    },
-    "people.tip_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Die App erkennt jetzt Menschen in deinen Fotos. Das geschieht auf deinen Geräten." } },
-        "en": { "stringUnit": { "state": "translated", "value": "The app now recognizes people in your photos. This happens on your devices." } }
-      }
-    },
-    "people.view": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Ansehen" } },
-        "en": { "stringUnit": { "state": "translated", "value": "View" } }
-      }
-    },
     "people.image_menu": {
       "extractionState": "manual",
       "localizations": {
