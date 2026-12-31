@@ -80,7 +80,10 @@ public enum BackupLocalDataPurge {
         // finds the widget folder by that mark, also after a crash, and the app removes the mark after its own delete.
         if let persistentDomainName {
             OnThisDayWidgetLocation.keepingOwnerMark(defaults: defaults) {
+                // This installation keeps its introduction history across accounts.
+                let history = defaults.dictionary(forKey: Introductions.key)
                 defaults.removePersistentDomain(forName: persistentDomainName)
+                if let history { defaults.set(history, forKey: Introductions.key) }
             }
         }
         // The flag comes first: a window that starts before the generation advances then sees the pending purge.

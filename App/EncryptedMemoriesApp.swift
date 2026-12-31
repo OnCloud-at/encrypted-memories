@@ -19,6 +19,7 @@ struct EncryptedMemoriesApp: App {
 
     init() {
         RequestTraceClock.start()
+        _ = IntroductionLaunch.history
         let metal3Supported = Metal3RuntimeCapability.supportsDefaultDevice()
         self.metal3Supported = metal3Supported
         if metal3Supported {
@@ -195,6 +196,7 @@ final class EncryptedMemoriesAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        AppRoutes.inbox.foregroundVisitEnded()
         AppleLibraryRuntimeAdapter.shared.setExecutionOpportunity(.foregroundInactive)
     }
 

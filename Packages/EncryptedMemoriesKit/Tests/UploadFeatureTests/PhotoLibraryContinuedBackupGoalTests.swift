@@ -19,6 +19,7 @@ import UploadCore
         status.failed = failed
         status.activeExecutionItemEquivalents = active
         status.hasOutstandingWork = remaining > 0
+        status.photoDisplayProgress = .init(isTotalKnown: total != nil, isChecking: phase == .scanning, fraction: nil)
         return status
     }
 
@@ -66,7 +67,7 @@ import UploadCore
         _ = goal.update(status: status(remaining: 5), catalog: nil)
         let progress = goal.update(status: status(total: 120, remaining: 9, backedUp: 20), catalog: nil)
         #expect(progress.backedUp == 5)
-        #expect(progress.units.completedUnitCount == Self.scale)
+        #expect(progress.units.completedUnitCount < Self.scale)
     }
 
     // MARK: - Progress units
@@ -121,11 +122,22 @@ import UploadCore
         let settled = status(phase: .completed, remaining: 0, backedUp: 100)
         let progress = goal.update(status: settled, catalog: nil)
         #expect(goal.total == 0)
-        #expect(progress.units.completedUnitCount == Self.scale)
+        #expect(progress.units.completedUnitCount < Self.scale, "only the settled session fills the ring")
         #expect(goal.isReached(by: settled))
     }
 
     // MARK: - Result from the settled state
+
+    @Test func anEmptyQueueAfterAnIncompleteScanDoesNotProveSuccess() {
+        var goal = PhotoLibraryContinuedBackupGoal()
+        _ = goal.update(status: status(remaining: 3), catalog: nil)
+        var settled = status(phase: .completed, remaining: 0, backedUp: 3)
+        settled.photoDisplayProgress = .init(isTotalKnown: false, isChecking: false, fraction: nil)
+        #expect(
+            PhotoLibraryContinuedBackupEnd.after(
+                goal: goal, settled: settled, didExpire: false, backupRuns: true) == .waiting)
+        #expect(goal.update(status: settled, catalog: nil).units.completedUnitCount < Self.scale)
+    }
 
     @Test func aGoalThatSettledReportsSuccessAlsoWhenTheExpiryCameFirst() {
         var goal = PhotoLibraryContinuedBackupGoal()
@@ -155,6 +167,11 @@ import UploadCore
         var blocked = status(phase: .waiting, remaining: 0, backedUp: 3)
         blocked.waitingRetry = 1
         blocked.hasOutstandingWork = true
+        let progress = goal.update(status: blocked, catalog: nil)
+        #expect(progress.units.completedUnitCount < Self.scale)
+        #expect(
+            PhotoLibraryContinuedBackupCard.subtitle(for: blocked, goal: goal) != L10n.string("backup.detail_left \(0)")
+        )
         #expect(!goal.isReached(by: blocked))
         #expect(
             PhotoLibraryContinuedBackupEnd.after(goal: goal, settled: blocked, didExpire: false, backupRuns: true)

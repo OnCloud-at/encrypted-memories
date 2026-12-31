@@ -82,6 +82,10 @@ targets:
       - Shared/PrivacyInfo.xcprivacy
       - Shared/AppIntents.xcstrings
       - Packages/EncryptedMemoriesKit/Sources/DesignSystemCore/Resources/Branding.xcassets
+      - Shared/Introductions.swift
+      - Shared/IntroductionPages.swift
+      - Shared/IntroductionArtwork.swift
+      - {path: Shared/IntroductionPhotos, type: folder, buildPhase: resources}
     dependencies:
       - target: EncryptedMemoriesWidget
       - package: EncryptedMemoriesKit
@@ -100,6 +104,8 @@ targets:
         product: LibrarySourceRuntime
       - package: EncryptedMemoriesKit
         product: MediaCache
+      - package: EncryptedMemoriesKit
+        product: MediaDecodingCore
       - package: EncryptedMemoriesKit
         product: MediaByteCache
       - package: EncryptedMemoriesKit
@@ -206,6 +212,10 @@ targets:
       - iOSApp
       - Shared/PrivacyInfo.xcprivacy
       - Shared/AppIntents.xcstrings
+      - Shared/Introductions.swift
+      - Shared/IntroductionPages.swift
+      - Shared/IntroductionArtwork.swift
+      - {path: Shared/IntroductionPhotos, type: folder, buildPhase: resources}
     dependencies:
       - target: EncryptedMemoriesMobileWidget
       - package: EncryptedMemoriesKit

@@ -27,6 +27,7 @@ struct EncryptedMemoriesMobileApp: App {
 
     init() {
         RequestTraceClock.start()
+        _ = IntroductionLaunch.history
         if let domain = Bundle.main.bundleIdentifier {
             BackupLocalDataPurge.prepareRequestedResetForLaunch(persistentDomainName: domain)
         }
@@ -122,6 +123,9 @@ private struct MobileSupportedAppRoot: View {
             }
             .onChange(of: scenePhase) { _, _ in updatePrivacyPreviewShield() }
             .onChange(of: blurAppPreview) { _, _ in updatePrivacyPreviewShield() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                AppRoutes.inbox.foregroundVisitEnded()
+            }
             // A link opens in the window that receives it. Every open window accepts links and the active one
             // prefers them, so SwiftUI never creates a new window for a link.
             .onOpenURL { url in AppRoutes.receive(url, for: .window(sceneContext.id)) }
@@ -390,6 +394,7 @@ private struct MobileMainTabView: View {
                 presentationBlocked: viewerRouter.presentation != nil
                     || (sceneContext.presentsOverContent && !settingsTakesRoute)
                     || blockedByAppLock
+                    || (libraryModel.backend != nil && IntroductionLaunch.releaseTakesPriority)
             )
             if let route {
                 show(route)
@@ -506,8 +511,12 @@ private struct MobileMainTabView: View {
                     }
                 )
             )
-            // The continued backup question, asked only while nothing covers the root (#1108).
-            .continuedBackupPrompt(controller: libraryModel.photoBackup)
+            .modifier(
+                ReleaseIntroductionSheet(
+                    ready: libraryModel.backend != nil && !libraryModel.isRecoveringScope,
+                    smartSearch: { libraryModel.smartSearch },
+                    backup: libraryModel.photoBackup)
+            )
             // Settings is a scene-level presentation so the toolbar button and the command open it over any tab.
             // Settings opens on its first page again, unless a route opened Settings again while it closed.
             .sheet(

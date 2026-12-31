@@ -6,7 +6,7 @@ public enum BackgroundWindowKind: String, Codable, Sendable, CaseIterable, Compa
     case smartSearch
     /// The short app refresh task that only scans the photo library for the backup.
     case libraryRefresh
-    /// The continued processing task that a person started with a tap; it carries the photo backup (#1108).
+    /// The continued processing task carries a running photo backup (#1108).
     case continuedBackup
     /// The continued processing task of Merge All in Duplicates (#1991).
     case duplicatesMerge

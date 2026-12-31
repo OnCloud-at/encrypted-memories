@@ -26,8 +26,6 @@ struct MobileBackupScreen: View {
             if let uploadCoordinator { ManualUploadSection(uploadCoordinator) }
         }
         .mobileNavigationTitle(String(localized: "settings.section_backup"))
-        // The backup screen is shown in a sheet that covers the root; it asks itself while nothing covers it (#1108).
-        .continuedBackupPrompt(controller: controller)
         .navigationDestination(isPresented: $showFailedList) {
             BackupProblemScreen(source: .backup(controller), load: problemPreviews)
         }
@@ -131,11 +129,11 @@ private struct MobilePhotoBackupSections: View {
         } else if !controller.isEnabled {
             Section {
                 if controller.accessState.isDenied {
-                    photoAccessDeniedNote
+                    PhotoBackupAccessNote(access: controller.accessState, offersSettings: true).font(.footnote)
                 } else {
                     Button(L10n.string("settings.photos_backup_enable")) {
                         Task {
-                            await controller.enableBackup()
+                            await controller.enableFromUserAction()
                         }
                     }
                     .foregroundStyle(ProtonColor.primary)
@@ -160,16 +158,14 @@ private struct MobilePhotoBackupSections: View {
                 if rowModel.displayed.asksForPhotoAccess {
                     // The backup is on, but the app may not read the photos: the way to the access (#1731).
                     VStack(alignment: .leading, spacing: 6) {
-                        photoAccessDeniedNote
+                        PhotoBackupAccessNote(access: .denied, offersSettings: true).font(.footnote)
                     }
                     .buttonStyle(.borderless)
                 }
 
                 if controller.accessState == .limited {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(L10n.string("settings.photos_backup_limited"))
-                            .font(.footnote)
-                            .foregroundStyle(ProtonColor.textWeak)
+                        PhotoBackupAccessNote(access: controller.accessState).font(.footnote)
                         Button(String(localized: "settings.photos_backup_manage_selection")) {
                             presentLimitedLibraryPicker()
                         }
@@ -219,21 +215,8 @@ private struct MobilePhotoBackupSections: View {
 
             Section {
                 Button(L10n.string("settings.photos_backup_disable"), role: .destructive) {
-                    PhotoBackupBackgroundCoordinator.shared.backupStopped()
-                    controller.disableBackup()
+                    controller.disableFromUserAction()
                 }
-            }
-        }
-    }
-
-    /// Missing Photos access and the way to grant it, for a backup that is off or on.
-    @ViewBuilder private var photoAccessDeniedNote: some View {
-        Text(String(localized: "settings.photos_backup_denied_ios"))
-            .font(.footnote)
-            .foregroundStyle(.orange)
-        Button(String(localized: "settings.photos_backup_open_settings")) {
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-                UIApplication.shared.open(url)
             }
         }
     }

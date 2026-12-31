@@ -67,6 +67,11 @@ final class AppRouteInboxTests: XCTestCase {
         XCTAssertEqual(open(inbox, window: window), .privacySettings)
         XCTAssertNil(open(inbox, window: window), "the link opens once")
         XCTAssertNil(inbox.pending)
+        XCTAssertTrue(inbox.hasExternalArrival)
+        inbox.foregroundVisitEnded()
+        XCTAssertFalse(inbox.hasExternalArrival)
+        inbox.noteArrival()
+        XCTAssertTrue(inbox.hasExternalArrival)
     }
 
     /// Without a signed-in account the privacy settings link opens nothing: the app shows its sign-in, and the link

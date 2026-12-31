@@ -738,6 +738,7 @@ final class AppModel {
         case .authenticating(let progress):
             auth = .authenticating(status: ProtonAuthProgressPresentation.status(for: progress))
         case .signedIn(let session):
+            IntroductionLaunch.signedIn()
             auth = .signedIn(session)
             if prepareBackendOnSignedIn {
                 prepareBackend(session)

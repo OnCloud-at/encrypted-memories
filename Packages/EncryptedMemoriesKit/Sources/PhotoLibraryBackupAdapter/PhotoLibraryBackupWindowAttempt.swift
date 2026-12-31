@@ -35,17 +35,20 @@ public final class PhotoLibraryBackupWindowAttempt {
         hold = BackgroundBackupRunHold(protection: protection, onHold: endShortGrace)
     }
 
-    public func run(controller: PhotoLibraryBackupController) async -> BackgroundCatchUpEnd {
+    public func run(
+        controller: PhotoLibraryBackupController, carrying runID: String? = nil,
+        onRun: @escaping @MainActor (String) -> Void = { _ in }
+    ) async -> BackgroundCatchUpEnd {
         guard !didExpire, !Task.isCancelled else { return .done }
         self.controller = controller
         defer {
             hold.release()
-            runID = nil
+            self.runID = nil
             self.controller = nil
         }
         return await withTaskCancellationHandler {
             await controller.backgroundCatchUp(
-                owner: owner,
+                owner: owner, carrying: runID,
                 onRunStarted: { runID in
                     self.runID = runID
                     self.lastRunID = runID
@@ -58,6 +61,7 @@ public final class PhotoLibraryBackupWindowAttempt {
                             controller.stopBackgroundWindowRun(runID: runID, for: self.owner)
                         }
                     } else {
+                        onRun(runID)
                         self.hold.hold(owner: controller, runID: runID)
                     }
                 },
@@ -65,6 +69,7 @@ public final class PhotoLibraryBackupWindowAttempt {
                     // The run starts for this window, and a waiting window resumes only later: the short grace can
                     // expire before that, so the protection begins now. `onRunStarted` decides whether the run stays.
                     guard !self.didExpire else { return }
+                    onRun(runID)
                     self.hold.hold(owner: controller, runID: runID)
                 })
         } onCancel: {

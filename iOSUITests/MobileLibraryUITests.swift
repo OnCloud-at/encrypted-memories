@@ -57,10 +57,89 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertGreaterThan(selected.frame.midY, oldY + 20, "The dense row must actually scroll")
     }
 
+    func testUpdateShowsTheNewFeaturesOnce() {
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesIntroductionUpdate",
+            "-EncryptedMemoriesIntroductionReset", "-EncryptedMemoriesRunningBackupFixture",
+            "-AppleLanguages", "(de)", "-AppleLocale", "de_AT",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ]
+        app.launch()
+        let next = app.buttons["introduction.next"]
+        let close = app.buttons["introduction.done"]
+        XCTAssertTrue(next.waitForHostedExistence(), "The update appears while the backup is running")
+        let title = app.staticTexts["introduction.title.0"]
+        XCTAssertTrue(title.waitForHostedExistence())
+        title.swipeLeft()
+        let picture = app.scrollViews["introduction.picture.1"]
+        XCTAssertTrue(picture.waitForHostedExistence())
+        let copy = picture.staticTexts["Identische Fotos auf einmal zusammenführen, ähnliche selbst vergleichen."]
+        XCTAssertTrue(copy.waitForHostedExistence())
+        if !picture.frame.contains(copy.frame) { picture.swipeUp() }
+        XCTAssertGreaterThan(copy.frame.height, 100, "The journey uses the largest text size")
+        XCTAssertTrue(picture.frame.insetBy(dx: -1, dy: -1).contains(copy.frame), "The sentence fits after scrolling")
+        XCTAssertTrue(next.isHittable)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Duplicates at the largest text size"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        next.tap()
+        XCTAssertTrue(close.waitForHostedExistence())
+        let backup = app.switches["introduction.backup"]
+        XCTAssertTrue(backup.waitForHostedExistence())
+        XCTAssertEqual(backup.value as? String, "1", "An existing backup remains enabled")
+        let backupScreenshot = XCTAttachment(screenshot: app.screenshot())
+        backupScreenshot.name = "Photos backup tour"
+        backupScreenshot.lifetime = .keepAlways
+        add(backupScreenshot)
+        close.tap()
+        XCTAssertTrue(close.waitForHostedDisappearance())
+        app.terminate()
+
+        launch("-EncryptedMemoriesIntroductionUpdate")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        XCTAssertFalse(next.waitForExistence(timeout: 5))
+    }
+
     func testLibraryShowsThePhotosOfTheAccount() {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library grid shows no photo")
         XCTAssertTrue(app.buttons["Select"].exists)
+    }
+
+    func testFirstSignInOffersPhotosBackupOff() {
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesIntroductionFirstSignIn",
+            "-EncryptedMemoriesIntroductionReset", "-AppleLanguages", "(de)", "-AppleLocale", "de_AT",
+        ]
+        app.resetAuthorizationStatus(for: .photos)
+        app.launch()
+
+        let next = app.buttons["introduction.next"]
+        XCTAssertTrue(next.waitForHostedExistence())
+        next.tap()
+        XCTAssertTrue(app.staticTexts["introduction.title.1"].waitForHostedExistence())
+        next.tap()
+
+        let backup = app.switches["introduction.backup"]
+        XCTAssertTrue(backup.waitForHostedExistence())
+        XCTAssertEqual(backup.value as? String, "0")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "First sign-in Photos backup off"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        backup.tap()
+        let explanation = app.staticTexts["introduction.backup.access"]
+        XCTAssertTrue(explanation.waitForHostedExistence())
+        XCTAssertTrue(app.buttons["introduction.backup.continue"].exists)
+        XCTAssertFalse(app.buttons["introduction.done"].exists)
+        let accessScreenshot = XCTAttachment(screenshot: app.screenshot())
+        accessScreenshot.name = "Photos backup access explanation"
+        accessScreenshot.lifetime = .keepAlways
+        add(accessScreenshot)
     }
 
     /// A slow inspection drag shows no date label. A brisk drag shows the month and year beside the scroll indicator,

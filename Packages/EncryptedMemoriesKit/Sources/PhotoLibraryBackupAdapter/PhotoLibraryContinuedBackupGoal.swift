@@ -2,16 +2,8 @@ import Foundation
 import PhotosCore
 import UploadCore
 
-/// The finite goal of one continued backup task (#1108): the photos that were left when the scan after the session start
-/// ended. Photos that arrive later are not part of it; the normal background windows or the next prompt handle them.
-///
-/// - `total` (m) is fixed once, at the first status after the session start whose scan ended: the photos that remain
-///   plus those that the session already backed up.
-/// - `backedUp` (n) counts the photos backed up since the session start, never more than m. Settled rows of other
-///   outcomes are not backed up and never count.
-/// - The progress for the system card has a fixed scale: a short preparing share follows the catalog scan until m is
-///   fixed, and the rest follows n and the share of the item in flight. It never goes back and does not depend on the
-///   size of the library.
+/// A fixed progress goal for the system card (#1108). The first known scan total fixes the count. Only backed-up
+/// photos and transfers in flight advance it, and only the session's settled result can fill the ring.
 public struct PhotoLibraryContinuedBackupGoal: Sendable, Equatable {
     public struct Progress: Sendable, Equatable {
         /// Units on the fixed scale `PhotoLibraryContinuedBackupGoal.scale`.
@@ -42,8 +34,11 @@ public struct PhotoLibraryContinuedBackupGoal: Sendable, Equatable {
         let backedUpAtStart = self.backedUpAtStart ?? status.backedUp
         self.backedUpAtStart = backedUpAtStart
         let backedUpSinceStart = max(0, status.backedUp - backedUpAtStart)
-        if total == nil, status.totalConsidered != nil, status.phase != .scanning {
-            total = status.remainingCount + backedUpSinceStart
+        let measuredTotal = status.remainingCount + backedUpSinceStart
+        if total == nil, status.photoDisplayProgress?.isTotalKnown == true,
+            measuredTotal > 0 || !status.hasOutstandingWork
+        {
+            total = measuredTotal
         }
         let fraction: Double
         if let total {
@@ -60,7 +55,8 @@ public struct PhotoLibraryContinuedBackupGoal: Sendable, Equatable {
         }
         reportedUnits = max(reportedUnits, Int64((fraction * Double(Self.scale)).rounded(.down)))
         return Progress(
-            units: BackupExecutionProgress(completedUnitCount: reportedUnits, totalUnitCount: Self.scale),
+            units: BackupExecutionProgress(
+                completedUnitCount: min(reportedUnits, Self.scale * 99 / 100), totalUnitCount: Self.scale),
             backedUp: total.map { min($0, backedUpSinceStart) },
             total: total)
     }
@@ -68,7 +64,7 @@ public struct PhotoLibraryContinuedBackupGoal: Sendable, Equatable {
     /// The backup owes no more work, also none for photos that arrived after the session start or rows that wait for a
     /// retry or a Photos re-check.
     public func isReached(by status: BackupStatus) -> Bool {
-        total != nil && !status.hasOutstandingWork
+        !status.isActive && status.photoDisplayProgress?.isTotalKnown == true && !status.hasOutstandingWork
     }
 }
 
@@ -124,18 +120,24 @@ public enum PhotoLibraryContinuedBackupCard {
     /// "Preparing…", until the goal is fixed; the request shows it before the task runs.
     public static var preparingSubtitle: String { L10n.string("upload.state_preparing") }
 
-    /// "Preparing…" until the goal is fixed, then the photos left, the same number as the app's status line.
-    public static func subtitle(for status: BackupStatus, goal: PhotoLibraryContinuedBackupGoal) -> String {
-        guard goal.total != nil else { return preparingSubtitle }
+    public static func subtitle(
+        for status: BackupStatus, goal: PhotoLibraryContinuedBackupGoal, didComplete: Bool = false
+    ) -> String {
+        guard goal.total != nil, status.photoDisplayProgress?.isTotalKnown == true else { return preparingSubtitle }
+        if status.remainingCount == 0, !didComplete {
+            return L10n.string("backup.phase_waiting")
+        }
         return L10n.string("backup.detail_left \(status.remainingCount)")
     }
 
     /// The title at the end: the app's own headline for the settled status. After a stop, or with the backup off, the
     /// app would show a resting state, so the card says that the backup is incomplete.
     public static func finalTitle(after end: PhotoLibraryContinuedBackupEnd, settled: BackupStatus) -> String {
-        switch end {
-        case .stopped, .turnedOff: L10n.string("backup.phase_waiting")
-        case .completed, .needsAttention, .waiting: BackupStatusPresentation(settled).localizedHeadline
+        if end == .stopped || end == .turnedOff
+            || (end == .waiting && settled.photoDisplayProgress?.isTotalKnown != true)
+        {
+            return L10n.string("backup.phase_waiting")
         }
+        return BackupStatusPresentation(settled).localizedHeadline
     }
 }

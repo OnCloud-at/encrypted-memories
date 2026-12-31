@@ -240,6 +240,7 @@ struct MainView: View {
                     && (onThisDay.model != nil || onThisDayAccount == nil),
                 presentationBlocked: viewerModel != nil || duplicateViewerGroup != nil
                     || libraryWindow?.attachedSheet != nil || NSApp.modalWindow != nil || blockedByAppLock
+                    || IntroductionLaunch.releaseTakesPriority
             )
             if let route {
                 // A route without a library, such as the privacy settings, keeps what the window shows.
@@ -476,6 +477,12 @@ struct MainView: View {
         .coordinateSpace(name: "root")
         .background(
             WindowSheetReader(onChange: { windowShowsSheet = $0 }, onMenuChange: { windowShowsMenu = $0 })
+        )
+        .modifier(
+            ReleaseIntroductionSheet(
+                ready: windowAppearsActive,
+                smartSearch: { model.smartSearch },
+                backup: model.photoBackupController)
         )
         .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }
         // Settings shows the thumbnails of hidden memories from the feed of the library window that appeared last.
@@ -1305,9 +1312,13 @@ struct MainView: View {
         return model.pendingGrid?.displayedFavorites(favorites) ?? favorites
     }
 
+    private var backupIsOff: Bool {
+        model.photoBackupController?.isEnabled != true && model.backupController?.folders.isEmpty == true
+    }
+
     private var emptyLibraryBackupAction: LibraryEmptyBackupAction? {
         model.backupController.map { backup in
-            LibraryEmptyBackupAction(isAvailable: backup.isAvailable, isEnabled: !backup.folders.isEmpty) {
+            LibraryEmptyBackupAction(isAvailable: backup.isAvailable, isEnabled: !backupIsOff) {
                 model.selectedSettingsTab = .backup
                 openSettings()
             }

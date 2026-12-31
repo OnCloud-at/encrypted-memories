@@ -122,6 +122,8 @@ public final class PhotoLibraryBackupController {
     }
 
     private static let enabledDefaultsKey = "photoBackup.enabled.v1"
+    // The old prompt recorded either answer using the same marker.
+    private static let legacyContinuationAnswerKey = "photoBackup.continuedPrompt.asked.v1"
     private static let userPausedDefaultsKey = "photoBackup.userPaused.v1"
     /// The build that last reopened the photos that Proton refused until the backup stopped.
     static let refusalReopenBuildDefaultsKey = "photoBackup.refusalReopenBuild.v1"
@@ -360,7 +362,7 @@ public final class PhotoLibraryBackupController {
     /// Ended passes whose completion (lock release, final status projection and the next wake) still runs, and the
     /// callers that wait for the settlement of a pass, by its run ID.
     private var settlingRunIDs: Set<String> = []
-    private var settlementWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    @ObservationIgnored private var settlementWaiters: [String: [AsyncStream<BackupStatus>.Continuation]] = [:]
 
     /// Platform hook: invoked with `true` when a backup pass is actively running (so the host app may
     /// keep the display awake / request background time) and `false` the moment backup goes idle,
@@ -1263,13 +1265,16 @@ public final class PhotoLibraryBackupController {
     /// A window that took over a pass can run a second pass of its own afterwards, for the person's pending retry: both
     /// callbacks then fire again with the new run ID, and the window holds that run from then on.
     /// Checkpointed state lets the next pass resume unfinished work.
+    /// With a run ID, the window can only join that pass.
     @discardableResult
     public func backgroundCatchUp(
         owner: BackupExecutionOwner = .background,
+        carrying runID: String? = nil,
         onRunStarted: (@MainActor (String) -> Void)? = nil,
         onRunAdmitted: (@MainActor (String) -> Void)? = nil
     ) async -> BackgroundCatchUpEnd {
         if let refreshScan = activeRefreshScan, let scan = syncTask {
+            guard runID == nil, owner != .iOSContinuedTask else { return .done }
             // A refresh scan holds the lock, and this window needs it to upload: the scan yields and this pass scans.
             refreshScan.yielded = true
             stopCurrentSync()
@@ -1277,7 +1282,7 @@ public final class PhotoLibraryBackupController {
             // The window may have expired while the scan ended; then it starts no pass.
             guard !Task.isCancelled else { return .done }
         }
-        if runnerStopTask != nil, let stopping = syncTask, let stoppingRunID = activeRunID,
+        if runID == nil, runnerStopTask != nil, let stopping = syncTask, let stoppingRunID = activeRunID,
             runtimeSignals.current().isAppInBackground
         {
             // A stop already ends the active pass, for example at the end of its short grace before iOS suspended the
@@ -1286,8 +1291,8 @@ public final class PhotoLibraryBackupController {
             await waitForAdoptedRun(StartedBackupRun(runID: stoppingRunID, task: stopping))
             guard !Task.isCancelled else { return .done }
         }
-        var started = startSync(owner: owner, onAdmitted: onRunAdmitted)
-        if started == nil, lastStartWasDeferred {
+        var started = runID == nil ? startSync(owner: owner, onAdmitted: onRunAdmitted) : nil
+        if runID == nil, started == nil, lastStartWasDeferred {
             // The pass waits for the first network path. The window stays open until that pass ends.
             backgroundLog.notice(.photoBackup, "window.waitsForFirstPath", [(.init("owner"), Self.logValue(owner))])
             started = await waitForDeferredStart(onAdmitted: onRunAdmitted)
@@ -1295,9 +1300,10 @@ public final class PhotoLibraryBackupController {
         }
         // A pass that runs already, or one that the first network path started for the person instead of this window, is
         // carried when this window may carry it.
-        if started == nil, let run = runToCarry(for: owner) {
-            // The pass runs on the window's time until it ends or the window ends: nobody watches an automatic pass in the
-            // background, and the person accepted the continued task for the pass that runs.
+        if started == nil, let run = runToCarry(for: owner),
+            runID == nil || (runID == run.runID && runnerStopTask == nil)
+        {
+            // The pass runs on the window's time until it ends or the window ends.
             backgroundLog.notice(.photoBackup, "window.tookOver", [(.init("owner"), Self.logValue(owner))])
             onRunStarted?(run.runID)
             await waitForAdoptedRun(run)
@@ -1356,7 +1362,7 @@ public final class PhotoLibraryBackupController {
     ) -> StartedBackupRun? {
         lastStartWasDeferred = false
         let scanOnly = refreshScan != nil
-        guard !isShuttingDown, isEnabled, !isUserPaused, accessState.allowsBackup, !isSyncing,
+        guard canRunBackup, !isSyncing,
             !isRetiringInstantWork, runnerStopTask == nil,
             let engine, let runner, let queueStore, let catalogStore
         else { return nil }
@@ -1900,45 +1906,29 @@ public final class PhotoLibraryBackupController {
             ])
     }
 
-    /// The queue states whose photos still send bytes: rows that wait for their turn and rows in work. A row whose
-    /// bytes are committed remotely only reconciles.
-    nonisolated private static func sendsBytes(_ state: UploadBackupSyncQueueState) -> Bool {
-        state.isActive || state == .discovered || state == .queuedForUpload
-    }
-
-    /// The estimated bytes that the photos still to back up will send, from their catalog rows, read off the main actor
-    /// (#1108). Nil when the queue read fails or more than `limit` photos are left: the continued backup prompt then
-    /// decides by the count alone. A photo whose catalog row is missing or unreadable counts as an unknown item.
-    public func estimatedOutstandingBytes(limit: Int) async -> Int64? {
-        guard let queueStore, let catalogStore else { return nil }
-        return await Task.detached(priority: .utility) {
-            // `catching:` on purpose: no unsettled row is found([]), so zero bytes. `catchingRows:` would answer absent
-            // and return nil, so the prompt would decide by the count alone.
-            guard case .found(let rows) = StoreLookup(catching: { try queueStore.decisionUnsettledRows() }) else {
-                return nil
-            }
-            let identifiers = Set(
-                rows.lazy
-                    .filter { $0.source.kind == .photoLibraryAsset && Self.sendsBytes($0.state) }
-                    .map(\.source.identifier))
-            guard identifiers.count <= limit else { return nil }
-            let presence = catalogStore.presence(for: Array(identifiers))
-            return PhotoLibraryContinuedBackupVolume.bytes(of: identifiers.map { presence.present[$0] })
-        }.value
-    }
-
-    /// Returns when the pass `runID` has settled: its completion released the lock and projected the final state, or
-    /// ended early at a shutdown. A pass whose instant work outlasts the bounded retirement wait settles only when that
-    /// work returned, so `run.task.value` alone does not prove it (#1108). Returns at once for a run that is neither
-    /// active nor settling. The wait ignores cancellation: a caller that needs a bound, such as the continued backup
-    /// session after an expiry, ends its own wait.
-    public func waitUntilRunSettled(_ runID: String) async {
-        guard activeRunID == runID || settlingRunIDs.contains(runID) else { return }
-        await withCheckedContinuation { settlementWaiters[runID, default: []].append($0) }
+    /// Subscribe before the run settles so a late receiver still gets that run's final projection.
+    public func runSettlement(_ runID: String) -> AsyncStream<BackupStatus> {
+        let (stream, continuation) = AsyncStream<BackupStatus>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        if !isShuttingDown, activeRunID == runID || settlingRunIDs.contains(runID) {
+            settlementWaiters[runID, default: []].append(continuation)
+        } else {
+            continuation.finish()
+        }
+        return stream
     }
 
     /// The controller shut down for a sign-out or teardown; it starts no pass any more.
     public var isShutDown: Bool { isShuttingDown }
+
+    var canRunBackup: Bool { !isShutDown && isEnabled && !isUserPaused && accessState.allowsBackup }
+
+    public var continuationRunID: String? {
+        guard canRunBackup, activeRefreshScan == nil, runnerStopTask == nil, !isRetiringInstantWork,
+            status.phase == .uploading, status.photoDisplayProgress?.isTotalKnown == true, status.activeTransfer != nil,
+            !defaults.bool(forKey: Self.legacyContinuationAnswerKey)
+        else { return nil }
+        return activeRunID
+    }
 
     /// Stops only the active run identified by the caller. OS expiration handlers must use this
     /// overload so an expired attempt cannot cancel a foreground run or a later replacement run.
@@ -1949,7 +1939,7 @@ public final class PhotoLibraryBackupController {
 
     /// Stops the run of an expired OS background window of `owner`. While a scene is in the foreground, the person
     /// watches the backup: a window keeps a run that it took over from an automatic pass, and a continued processing
-    /// task keeps every run it carries, because the person accepted it for that backup (#1108).
+    /// task keeps every run it carries (#1108).
     public func stopBackgroundWindowRun(runID: String, for owner: BackupExecutionOwner = .iOSBackgroundTask) {
         guard activeRunID == runID else { return }
         if !runtimeSignals.current().isAppInBackground, owner == .iOSContinuedTask || activeRunOwner == .foreground {
@@ -1958,10 +1948,9 @@ public final class PhotoLibraryBackupController {
         stopCurrentSync()
     }
 
-    /// The person's own pass and a pass of the continued processing task that the person accepted are the person's work;
-    /// resource limits treat every other pass as automatic work.
+    /// Resource limits treat passes that were not started manually as automatic work.
     static func workIntent(for owner: BackupExecutionOwner) -> LibraryWorkIntent {
-        owner == .manual || owner == .iOSContinuedTask ? .userInitiated : .automatic
+        owner == .manual ? .userInitiated : .automatic
     }
 
     /// Explicit user actions may stop whichever run is currently active.
@@ -2141,27 +2130,19 @@ public final class PhotoLibraryBackupController {
             return true
         }
 
-        /// A first backup that checks 120 waiting photos in a pass that holds until the app ends, so the continued backup
-        /// question can come (#1108). It uses the real queue, catalog and pass start.
-        public func installContinuedBackupPromptFixtureForTesting() -> Bool {
+        /// One queued Photos item in a pass that holds until the test app ends.
+        public func installRunningBackupFixtureForTesting() -> Bool {
             guard let queueStore, let catalogStore, pendingRecorder != nil else { return false }
             let date = Date(timeIntervalSince1970: 1_781_352_000)
-            let infos = (1...120).map { index in
-                PhotoBackupAssetInfo(
-                    localIdentifier: "fixture-continued-photo-\(index)", creationDate: date, modificationDate: date,
-                    pixelWidth: 160, pixelHeight: 160, durationSeconds: 0, isLivePhoto: false, isVideo: false,
-                    resources: [
-                        .init(role: .originalPhoto, originalFilename: "Waiting \(index).heic", mimeType: "image/heic")
-                    ])
-            }
-            let rows = infos.map { info in
-                UploadBackupSyncQueueEntry(
-                    source: .init(kind: .photoLibraryAsset, identifier: info.localIdentifier),
-                    revision: .init(rawValue: 1), originalFilename: info.resources[0].originalFilename,
-                    state: .discovered, updatedAt: date)
-            }
-            guard catalogStore.upsertBatch(infos.map { PhotoLibraryCatalogMapper.entry(for: $0, observedAt: date) }),
-                queueStore.upsertBatch(rows)
+            let info = PhotoBackupAssetInfo(
+                localIdentifier: "fixture-continued-photo", creationDate: date, modificationDate: date,
+                pixelWidth: 160, pixelHeight: 160, durationSeconds: 0, isLivePhoto: false, isVideo: false,
+                resources: [.init(role: .originalPhoto, originalFilename: "Waiting.heic", mimeType: "image/heic")])
+            let row = UploadBackupSyncQueueEntry(
+                source: .init(kind: .photoLibraryAsset, identifier: info.localIdentifier), revision: .init(rawValue: 1),
+                originalFilename: info.resources[0].originalFilename, state: .discovered, updatedAt: date)
+            guard catalogStore.upsertBatch([PhotoLibraryCatalogMapper.entry(for: info, observedAt: date)]),
+                queueStore.upsertBatch([row])
             else { return false }
             passBodyForTesting = {
                 while !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
@@ -2241,7 +2222,12 @@ public final class PhotoLibraryBackupController {
 
         /// Returns when every ended pass has finished its completion, including the decision about its next wake.
         internal func waitForSyncRunCompletionForTesting() async {
-            while let runID = settlingRunIDs.first { await waitUntilRunSettled(runID) }
+            while !isShuttingDown, let runID = settlingRunIDs.first { await waitUntilRunSettled(runID) }
+        }
+
+        internal func waitUntilRunSettled(_ runID: String) async {
+            var result = runSettlement(runID).makeAsyncIterator()
+            _ = await result.next()
         }
 
         /// Returns when the deletion replay of this launch has run.
@@ -2257,12 +2243,14 @@ public final class PhotoLibraryBackupController {
         @discardableResult
         internal func installSyncRunForTesting(
             runID: String,
-            task: Task<Void, Never>
+            task: Task<Void, Never>,
+            status: BackupStatus? = nil
         ) -> Bool {
             guard syncTask == nil, activeRunID == nil, runnerStopTask == nil else { return false }
             activeRunID = runID
             syncTask = task
             isSyncing = true
+            if let status { self.status = status }
             return true
         }
 
@@ -2351,6 +2339,7 @@ public final class PhotoLibraryBackupController {
     /// Sign-out must await this before removing `accountDataDirectory`.
     public func shutdown() async {
         isShuttingDown = true
+        abandonRunSettlements()
         let bulkCompletion = bulkCompletionTask
         bulkCompletion?.cancel()
         await bulkPhotoActions.shutdown()
@@ -2571,7 +2560,7 @@ public final class PhotoLibraryBackupController {
     }
 
     /// The running pass that a window of `owner` carries. A continued processing task carries every pass except a refresh
-    /// scan, also in the foreground and also the person's own: the person accepted it for the backup that runs (#1108).
+    /// scan, including foreground and manual passes (#1108).
     /// Its start may also have been taken by a pass of the controller, such as the person's pending Wi-Fi retry.
     private func runToCarry(for owner: BackupExecutionOwner) -> StartedBackupRun? {
         guard owner == .iOSContinuedTask else { return automaticRunInTheBackground() }
@@ -3057,15 +3046,26 @@ public final class PhotoLibraryBackupController {
         await completeSyncRun(runID: runID)
     }
 
-    private func endSettlement(of runID: String) {
+    private func abandonRunSettlements() {
+        for waiters in settlementWaiters.values { for waiter in waiters { waiter.finish() } }
+        settlementWaiters.removeAll()
+    }
+
+    isolated deinit { abandonRunSettlements() }
+
+    private func endSettlement(of runID: String, status: BackupStatus?) {
         settlingRunIDs.remove(runID)
-        for waiter in settlementWaiters.removeValue(forKey: runID) ?? [] { waiter.resume() }
+        for waiter in settlementWaiters.removeValue(forKey: runID) ?? [] {
+            if let status { waiter.yield(status) }
+            waiter.finish()
+        }
     }
 
     private func completeSyncRun(runID: String) async {
         let stopTask = runnerStopRunID == runID ? runnerStopTask : nil
         await stopTask?.value
         guard activeRunID == runID else { return }
+        let runGeneration = backupRecheckGeneration.withLock { $0 }
         // A pass can start during the final projection below; this pass keeps its own start values.
         let ended = EndedPass(
             owner: activeRunOwner ?? .foreground, stopped: stopTask != nil, waitedForWiFi: passWaitedForWiFi,
@@ -3088,7 +3088,8 @@ public final class PhotoLibraryBackupController {
         activeRefreshScan = nil
         isSyncing = false
         settlingRunIDs.insert(runID)
-        defer { endSettlement(of: runID) }
+        var settledStatus: BackupStatus?
+        defer { endSettlement(of: runID, status: settledStatus) }
         updateIdleTimerIfNeeded()
         isScanning = false
         syncTask = nil
@@ -3122,6 +3123,18 @@ public final class PhotoLibraryBackupController {
             lastMessage = UploadError.InternalFailure.localStateMessage
             logNext(.localStateUnavailable)
             return
+        }
+        if let finalProjection, finalProjection.revision == request.revision,
+            backupRecheckGeneration.withLock({ $0 == runGeneration })
+        {
+            // Keep the queue date rather than the automatic resume's later fallback wake.
+            settledStatus = finalProjection.status
+            // A successful scan and the final queue projection must both confirm the old backlog is gone.
+            if !ended.stopped, photoDisplayContext.scanFinished, finalProjection.status.totalConsidered != nil,
+                !finalProjection.status.hasOutstandingWork, defaults.bool(forKey: Self.legacyContinuationAnswerKey)
+            {
+                defaults.removeObject(forKey: Self.legacyContinuationAnswerKey)
+            }
         }
         var finalProgress = finalProjection?.progress ?? lastProjectedProgress
         let waitedForWiFi = passWaitedForWiFi

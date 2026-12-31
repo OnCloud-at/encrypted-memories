@@ -7,6 +7,18 @@ struct LoginView: View {
     let model: AppModel
 
     var body: some View {
+        if case .signedOut(nil) = model.auth, IntroductionLaunch.welcomes {
+            WelcomePage {
+                footer
+            } signIn: {
+                content
+            }
+        } else {
+            login
+        }
+    }
+
+    private var login: some View {
         VStack(spacing: 0) {
             Spacer()
             brand
@@ -54,6 +66,7 @@ struct LoginView: View {
                     Text(L10n.string("login.sign_in_button"))
                 }
                 .buttonStyle(.glassProminent)
+                .keyboardShortcut(.defaultAction)
 
                 if case .signedOut(let error?) = model.auth {
                     Text(error)

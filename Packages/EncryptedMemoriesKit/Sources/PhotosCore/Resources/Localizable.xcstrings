@@ -1877,34 +1877,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Backup unvollständig" } }
       }
     },
-    "backup.continued_prompt_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Keep backing up in the background?" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Backup im Hintergrund fortsetzen?" } }
-      }
-    },
-    "backup.continued_prompt_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Many photos are still waiting. The backup can continue while you use other apps." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Viele Fotos warten noch. Das Backup kann weiterlaufen, während du andere Apps verwendest." } }
-      }
-    },
-    "backup.continued_prompt_continue": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Continue" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Fortsetzen" } }
-      }
-    },
-    "backup.continued_prompt_not_now": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Not Now" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Nicht jetzt" } }
-      }
-    },
     "backup.phase_waiting_photos": {
       "extractionState": "manual",
       "localizations": {
@@ -7208,6 +7180,13 @@
         "en": { "stringUnit": { "state": "translated", "value": "Favorites from %@" } }
       }
     },
+    "people.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Personen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "People" } }
+      }
+    },
     "search.concept.people": {
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Menschen" } },
@@ -8347,6 +8326,195 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Cats & Dogs" } },
         "de": { "stringUnit": { "state": "translated", "value": "Katzen & Hunde" } }
+      }
+    },
+    "intro.art.dog": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Dog" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Hund" } }
+      }
+    },
+    "intro.art.seaside": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Seaside" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Am Meer" } }
+      }
+    },
+    "intro.art.mountains": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Mountains" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Berge" } }
+      }
+    },
+    "intro.art.trips": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Trips" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Unterwegs" } }
+      }
+    },
+    "intro.art.home": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Home" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zuhause" } }
+      }
+    },
+    "intro.subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Your photos in Proton Drive, end-to-end encrypted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Deine Fotos in Proton Drive, Ende-zu-Ende verschlüsselt." } }
+      }
+    },
+    "intro.library": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Photos and videos from your Proton Drive photo library." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fotos und Videos aus deiner Fotomediathek in Proton Drive." } }
+      }
+    },
+    "intro.backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Backup" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Backup" } }
+      }
+    },
+    "intro.backup_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Backs up this device’s photos once you turn it on." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sichert die Fotos dieses Geräts, sobald du es einschaltest." } }
+      }
+    },
+    "intro.search": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Search" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Suche" } }
+      }
+    },
+    "intro.search_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Finds photos by place, time and content." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Findet Fotos nach Ort, Zeit und Inhalt." } }
+      }
+    },
+    "intro.backup_access": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "To back up every photo, the app needs access to your entire photo library." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Damit alle Fotos gesichert werden, braucht die App Zugriff auf deine gesamte Mediathek." } }
+      }
+    },
+    "intro.backup_access_continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Continue" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Weiter" } }
+      }
+    },
+    "intro.backup_summary": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Backs up your photos and videos to Proton Drive, encrypted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sichert deine Fotos und Videos verschlüsselt in Proton Drive." } }
+      }
+    },
+    "intro.backup_limited": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Only the photos you selected can be backed up." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nur die von dir ausgewählten Fotos können gesichert werden." } }
+      }
+    },
+    "intro.next": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Weiter" } }
+      }
+    },
+    "intro.photos_backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Photos Backup" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Foto-Backup" } }
+      }
+    },
+    "intro.new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "New in This Version" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Neu in dieser Version" } }
+      }
+    },
+    "intro.collections": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Collections, reorganized" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sammlungen, neu geordnet" } }
+      }
+    },
+    "intro.albums": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Albums are at the top, then media types and utilities." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alben stehen oben, darunter Medienarten und Werkzeuge." } }
+      }
+    },
+    "intro.sidebar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The sidebar, reorganized" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Seitenleiste, neu geordnet" } }
+      }
+    },
+    "intro.covers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Albums are at the top and show their cover. Then media types and utilities." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alben stehen oben und zeigen ihr Titelbild. Darunter Medienarten und Werkzeuge." } }
+      }
+    },
+    "intro.smart %@ %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "They fill by themselves: %@, %@." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Füllen sich von selbst: %@, %@." } }
+      }
+    },
+    "intro.off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "People and Smart Collections" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Personen und intelligente Sammlungen" } }
+      }
+    },
+    "intro.recognition": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "With Smart Search, the app recognizes people, cats, dogs and documents. You can turn it on under Smart Search in Settings." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Mit der intelligenten Suche erkennt die App Menschen, Katzen, Hunde und Dokumente. Du kannst sie in den Einstellungen unter „Intelligente Suche“ einschalten." } }
+      }
+    },
+    "action.open_settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open Settings" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einstellungen öffnen" } }
+      }
+    },
+    "intro.duplicates": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Merge identical photos in one go and compare similar ones yourself." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Identische Fotos auf einmal zusammenführen, ähnliche selbst vergleichen." } }
       }
     },
     "smartcollections.documents_receipts": {

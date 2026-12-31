@@ -247,6 +247,14 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     /// Smart Search is off, and its settings can turn it on or show what it still waits for.
     public var canBeTurnedOn: Bool { isSupported && isOff && mlFeature == .available }
 
+    public var hasUsableCatalog: Bool { hasVerifiedCatalog && mlFeature == .available }
+
+    /// A pause or missing catalog stops enabling. The person can still turn it off.
+    public func settingsSwitchDisabled(isStarting: Bool) -> Bool {
+        phase == .deleting || removal == .pending
+            || (!needsRemovalConfirmation && (!isSupported || (!isStarting && !hasUsableCatalog)))
+    }
+
     /// The person may choose a model now: whenever no model work runs, and while the first model downloads,
     /// which the choice stops. A pause of the signed catalog allows no choice.
     public var allowsModelChoice: Bool {

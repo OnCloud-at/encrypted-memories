@@ -2,17 +2,8 @@ import Foundation
 import PhotosCore
 import UploadCore
 
-/// Carries the photo backup for one continued processing task that the person accepted (#1108). The platform adapter
-/// owns only the OS task; this session owns the passes, the goal, the card and the one result.
-///
-/// - Each round runs the shared window attempt with owner `.iOSContinuedTask`: it carries the running pass of any owner,
-///   or starts one, and protects it from the short background grace. A next round starts only while the backup runs,
-///   work is owed and the last pass backed up photos.
-/// - The result is chosen once, after the last carried pass settled (`waitUntilRunSettled`), from the settled state
-///   first and the expiry second. After an expiry the wait for the settlement ends at `settlementWait` at the latest;
-///   the durable state at that moment decides.
-/// - `continued.end` is logged before the OS hears the result, so a missing line after `window.expirationReceived` shows
-///   that the system ended the app.
+/// Carries the run that requested the continued processing task (#1108). A later round needs progress and due work.
+/// The session reports the settled result once, or stops waiting when the expiry deadline is reached.
 @MainActor
 public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
     /// The longest wait for the carried pass to settle after an expiry. Measured stops took up to 5.6 s (#1108).
@@ -21,6 +12,7 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
     static let progressLogInterval: Duration = .seconds(30)
 
     private let controller: PhotoLibraryBackupController
+    private var pendingOutcome: (runID: String, updates: AsyncStream<BackupStatus>)?
     private let attempt: PhotoLibraryBackupWindowAttempt
     private let completion: BackgroundWindowCompletion
     private let report: @MainActor (ContinuedTaskCard) -> Void
@@ -31,11 +23,12 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
     private var expiredAt: ContinuousClock.Instant?
     private var endWaiter: CheckedContinuation<Void, Never>?
     private var didEndWait = false
-    /// The last carried run has settled; nil while no run was carried.
-    private var carriedRunSettled: Bool?
+    private var settledStatus: BackupStatus?
 
     public init(
         controller: PhotoLibraryBackupController,
+        submittedRunID: String,
+        submittedOutcome: AsyncStream<BackupStatus>,
         completion: BackgroundWindowCompletion,
         protection: BackgroundBackupRunProtection = .shared,
         endShortGrace: @escaping @MainActor () -> Void,
@@ -45,6 +38,7 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
         report: @escaping @MainActor (ContinuedTaskCard) -> Void
     ) {
         self.controller = controller
+        pendingOutcome = (submittedRunID, submittedOutcome)
         self.completion = completion
         attempt = PhotoLibraryBackupWindowAttempt(
             owner: .iOSContinuedTask, protection: protection, endShortGrace: endShortGrace)
@@ -56,22 +50,26 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
 
     /// Runs the task to its one end.
     public func run() async {
+        report(
+            ContinuedTaskCard(
+                progress: .init(completedUnitCount: 0, totalUnitCount: PhotoLibraryContinuedBackupGoal.scale),
+                title: PhotoLibraryContinuedBackupCard.title,
+                subtitle: PhotoLibraryContinuedBackupCard.preparingSubtitle))
         let reporter = Task { [weak self] in await self?.reportProgress() }
-        attempt.work = Task { [weak self] in
+        let worker = Task { [weak self] in
             await self?.carryPasses()
             self?.endWait()
         }
         await withCheckedContinuation { continuation in
             if didEndWait { continuation.resume() } else { endWaiter = continuation }
         }
-        // The running card stops before the final card, so no later tick can show "Backing up" over the end.
         reporter.cancel()
-        // A pass that did not settle within the wait goes on; its rows are checkpointed and the next pass resumes them.
-        let settled = controller.status
+        worker.cancel()
+        pendingOutcome = nil
+        let settled = settledStatus ?? BackupStatus()
+        let progress = goal.update(status: settled, catalog: nil)
         let end = PhotoLibraryContinuedBackupEnd.after(
-            goal: goal, settled: settled, didExpire: expiredAt != nil, backupRuns: backupRuns)
-        let progress = goal.update(status: settled, catalog: controller.lastCatalogProgress)
-        // A completed goal fills the ring, also when some of its photos ended as respected remote deletions.
+            goal: goal, settled: settled, didExpire: expiredAt != nil, backupRuns: controller.canRunBackup)
         let units =
             end == .completed
             ? BackupExecutionProgress(
@@ -81,14 +79,15 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
             ContinuedTaskCard(
                 progress: units,
                 title: PhotoLibraryContinuedBackupCard.finalTitle(after: end, settled: settled),
-                subtitle: PhotoLibraryContinuedBackupCard.subtitle(for: settled, goal: goal)))
+                subtitle: PhotoLibraryContinuedBackupCard.subtitle(
+                    for: settled, goal: goal, didComplete: end.reportsSuccess)))
         log.notice(
             .photoBackup, "continued.end",
             [
                 (.init("end"), .name(end)), (.init("success"), .flag(end.reportsSuccess)),
                 (.init("expired"), .flag(expiredAt != nil)),
                 (.init("waitMs"), expiredAt.map { .milliseconds(ContinuousClock.now - $0) } ?? .word("none")),
-                (.init("settled"), carriedRunSettled.map { .flag($0) } ?? .word("none")),
+                (.init("settled"), .flag(settledStatus != nil)),
             ])
         await completion.finish(after: {}, deciding: { (end.windowOutcome, end.reportsSuccess) })
     }
@@ -106,26 +105,35 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
         }
     }
 
-    /// The backup may run: it is on, not paused, has photo access, and its controller did not shut down for a sign-out.
-    private var backupRuns: Bool {
-        !controller.isShutDown && controller.isEnabled && !controller.isUserPaused
-            && controller.accessState.allowsBackup
-    }
-
     private func carryPasses() async {
-        while expiredAt == nil {
+        var requestedRunID = pendingOutcome?.runID
+        while !Task.isCancelled {
             let carriedBefore = attempt.lastRunID
-            let backedUpBefore = controller.status.backedUp
-            _ = await attempt.run(controller: controller)
-            if let runID = attempt.lastRunID, runID != carriedBefore {
-                carriedRunSettled = false
-                await controller.waitUntilRunSettled(runID)
-                carriedRunSettled = true
+            let backedUpBefore = settledStatus?.backedUp ?? controller.status.backedUp
+            settledStatus = nil
+            if expiredAt == nil {
+                let work = Task { [requestedRunID] in
+                    _ = await attempt.run(controller: controller, carrying: requestedRunID) { [self] runID in
+                        if pendingOutcome?.runID != runID {
+                            pendingOutcome = (runID, controller.runSettlement(runID))
+                        }
+                    }
+                }
+                attempt.work = work
+                await work.value
+                attempt.work = nil
             }
-            _ = goal.update(status: controller.status, catalog: controller.lastCatalogProgress)
-            guard expiredAt == nil, attempt.lastRunID != carriedBefore, backupRuns,
-                !goal.isReached(by: controller.status), controller.status.backedUp > backedUpBefore
+            guard !Task.isCancelled, let outcome = pendingOutcome else { return }
+            pendingOutcome = nil
+            var updates = outcome.updates.makeAsyncIterator()
+            settledStatus = await updates.next()
+            guard let settled = settledStatus else { return }
+            _ = goal.update(status: settled, catalog: nil)
+            guard expiredAt == nil, attempt.lastRunID != carriedBefore, controller.canRunBackup,
+                settled.phase != .waitingForWiFi, settled.nextAttemptAt.map({ $0 <= Date() }) == true,
+                settled.backedUp > backedUpBefore
             else { return }
+            requestedRunID = nil
             log.notice(.photoBackup, "continued.nextPass")
         }
     }
@@ -133,6 +141,10 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
     private func reportProgress() async {
         var lastLog: ContinuousClock.Instant?
         while !Task.isCancelled, !didEndWait {
+            guard let runID = pendingOutcome?.runID, runID == controller.activeExecutionRunID else {
+                try? await Task.sleep(for: progressInterval)
+                continue
+            }
             let status = controller.status
             let progress = goal.update(status: status, catalog: controller.lastCatalogProgress)
             report(

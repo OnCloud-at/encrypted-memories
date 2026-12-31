@@ -100,6 +100,9 @@ UI_TOOLING = (
     ".github/scripts/xctest_evidence.py",
     "App/Info.plist",
     "Shared/AppIntents.xcstrings",
+    "Shared/IntroductionArtwork.swift",
+    "Shared/IntroductionPages.swift",
+    "Shared/Introductions.swift",
     "Shared/PrivacyInfo.xcprivacy",
     "iOSApp/Info.plist",
     "project.yml",
@@ -130,7 +133,7 @@ def is_ui_relevant(path, modules=None):
     if modules is None:
         modules = UI_RELEVANT_MODULES
     parts = path.split('/')
-    if parts[0] in ('iOSApp', 'iOSWidget', 'iOSUITests', 'VendorPatches'):
+    if parts[0] in ('iOSApp', 'iOSWidget', 'iOSUITests', 'VendorPatches') or path.startswith('Shared/IntroductionPhotos/'):
         return True
     if len(parts) >= 2 and parts[0] == '.github' and parts[1] == 'workflows':
         return True

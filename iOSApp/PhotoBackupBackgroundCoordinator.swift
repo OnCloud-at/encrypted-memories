@@ -1,5 +1,6 @@
 import BackgroundTasks
 import Foundation
+import Observation
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import UIKit
@@ -63,6 +64,7 @@ final class PhotoBackupBackgroundCoordinator {
     private var applicationIsForegroundActive = false
     private var backupIsActivelyProcessing = false
     private var schedulingStopped = false
+    private var continuedBackupObserver: Task<Void, Never>?
 
     private init() {}
 
@@ -113,6 +115,9 @@ final class PhotoBackupBackgroundCoordinator {
         PhotoLibraryBackupSharedRef.shared.controller = controller
         publishExecutionIssue(to: controller)
         applicationIsForegroundActive = UIApplication.shared.applicationState == .active
+        continuedBackupObserver?.cancel()
+        continuedBackupObserver = nil
+        observeContinuedBackup(controller)
         controller.idleTimerHook = { [weak controller] isBackingUp in
             Self.shared.backupIsActivelyProcessing = isBackingUp
             Self.shared.updateIdleTimer()
@@ -142,11 +147,13 @@ final class PhotoBackupBackgroundCoordinator {
     /// scheduler issues immediately so a failed discretionary submission cannot flash as a failed
     /// backup while the shared controller is visibly running.
     func applicationDidBecomeActive(controller: PhotoLibraryBackupController?) {
+        if !applicationIsForegroundActive { PhotoBackupContinuedTask.shared.submission.foregroundDidResume() }
         applicationIsForegroundActive = true
         updateIdleTimer()
         processingIssue = nil
         publishExecutionIssue(to: controller)
         controller?.applicationDidBecomeActive()
+        if let controller { considerContinuedBackup(controller) }
     }
 
     func backupPaused() {
@@ -156,6 +163,8 @@ final class PhotoBackupBackgroundCoordinator {
     func backupResumed(controller: PhotoLibraryBackupController) {
         schedulingStopped = false
         PhotoLibraryBackupSharedRef.shared.controller = controller
+        observeContinuedBackup(controller)
+        considerContinuedBackup(controller)
         if controller.isEnabled, !controller.isUserPaused {
             scheduleProcessingCatchUp(controller: controller)
         }
@@ -174,6 +183,8 @@ final class PhotoBackupBackgroundCoordinator {
         PhotoBackupBackgroundGrace.shared.end()
         if detachController {
             PhotoLibraryBackupSharedRef.shared.controller = nil
+            continuedBackupObserver?.cancel()
+            continuedBackupObserver = nil
         }
         backupIsActivelyProcessing = false
         updateIdleTimer()
@@ -181,6 +192,33 @@ final class PhotoBackupBackgroundCoordinator {
 
     func displayPreferenceDidChange() {
         updateIdleTimer()
+    }
+
+    private func observeContinuedBackup(_ controller: PhotoLibraryBackupController) {
+        guard continuedBackupObserver == nil else { return }
+        continuedBackupObserver = Task { [weak self] in
+            var previous: String?
+            for await runID in Observations({ controller.continuationRunID }) {
+                guard !Task.isCancelled, let self else { return }
+                guard previous != runID else { continue }
+                previous = runID
+                considerContinuedBackup(controller)
+            }
+        }
+    }
+
+    private func considerContinuedBackup(_ controller: PhotoLibraryBackupController) {
+        let current =
+            !schedulingStopped && applicationIsForegroundActive
+            && PhotoLibraryBackupSharedRef.shared.controller === controller
+        if current { PhotoBackupContinuedTask.shared.consider(controller: controller) }
+    }
+
+    func reconsiderContinuedBackup(excluding runID: String) {
+        guard let controller = PhotoLibraryBackupSharedRef.shared.controller,
+            controller.continuationRunID != runID
+        else { return }
+        considerContinuedBackup(controller)
     }
 
     private func updateIdleTimer() {

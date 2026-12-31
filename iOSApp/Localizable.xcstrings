@@ -70,23 +70,6 @@
         }
       }
     },
-    "settings.photos_backup_open_settings": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Einstellungen öffnen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Settings"
-          }
-        }
-      }
-    },
     "settings.photos_backup_manage_selection": {
       "extractionState": "manual",
       "localizations": {
