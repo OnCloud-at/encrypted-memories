@@ -29,6 +29,11 @@ final class EditedPhotoOriginalTests: XCTestCase {
         for base in adjustmentBaseNames(original: "IMG_0004.JPG", render: "IMG_0004.jpg", ext: "jpg") {
             try assertFindsOriginal(photo([original, raw, render, adjustments, base]))
         }
+        let cameraRAW = try EditedPhotoOriginal.rawCompanion(
+            mainName: "IMG_0004.jpg", original: "IMG_0004-originalPhoto-1.JPG",
+            related: files(["IMG_0004-originalPhoto-1.JPG", "IMG_0004.NEF", "Adjustments.AAE"]),
+            isAdditionalRAW: { $0 == "nef" })
+        XCTAssertEqual(cameraRAW, "IMG_0004.NEF")
     }
 
     func testAnEditedVideoFindsItsOriginal() throws {

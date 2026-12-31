@@ -1,5 +1,4 @@
 import Foundation
-import UniformTypeIdentifiers
 
 /// Finds the unedited original among the hidden related files of an edited photo or video from the photo library
 /// backup. The backup uploads the rendered edit as the photo and every other resource, the original too, as a related
@@ -54,14 +53,14 @@ public enum EditedPhotoOriginal {
 
     /// Reverting keeps a RAW companion under the restored photo. An unrecognized file is not an edit recipe.
     package static func rawCompanion(
-        mainName: String, original: String, related: [RelatedFile]
+        mainName: String, original: String, related: [RelatedFile], isAdditionalRAW: (String) -> Bool = { _ in false }
     ) throws -> String? {
         var raw: String?
         for file in related where file.linkID != original {
             guard let name = file.name else { throw EditedOriginalRevert.RevertError.copyNotConfirmed }
             let ext = fileExtension(name)
             if adjustmentExtensions.contains(ext) { continue }
-            if ext == "dng" || UTType(filenameExtension: ext)?.conforms(to: .rawImage) == true {
+            if ext == "dng" || isAdditionalRAW(ext) {
                 guard raw == nil else { throw EditedOriginalRevert.RevertError.copyNotConfirmed }
                 raw = file.linkID
                 continue

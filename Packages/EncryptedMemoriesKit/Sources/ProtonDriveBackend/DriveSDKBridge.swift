@@ -5,6 +5,7 @@ import PhotosCore
 import ProtonAuth
 import ProtonDriveSDK
 import Synchronization
+import UniformTypeIdentifiers
 import UploadCore
 
 private typealias LibraryPhotoTag = PhotosCore.PhotoTag
@@ -2383,7 +2384,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         guard selected == original.nodeID else { return nil }
         let raw = try EditedPhotoOriginal.rawCompanion(
             mainName: mainName, original: selected,
-            related: related.map { .init(linkID: $0, name: files[$0]?.name) })
+            related: related.map { .init(linkID: $0, name: files[$0]?.name) },
+            isAdditionalRAW: { UTType(filenameExtension: $0)?.conforms(to: .rawImage) == true })
         return (.init(main: mainName, original: originalName), Set(related), raw)
     }
 
