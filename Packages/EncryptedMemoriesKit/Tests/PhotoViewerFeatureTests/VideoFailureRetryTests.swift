@@ -73,6 +73,18 @@ final class VideoFailureRetryTests: XCTestCase {
         XCTAssertEqual(model.videoState, .failed(.networkUnavailable))
     }
 
+    @MainActor
+    func testAProviderCancellationLeavesTheVisibleVideoWithAnError() async throws {
+        let streamer = ScriptedStreamProvider(failures: [CancellationError()])
+        let wait = ControlledWait()
+        let model = try makeModel(streamer: streamer, wait: wait)
+        model.start()
+
+        for await count in Observations({ model.finishedLoadCount }) where count == 1 { break }
+        XCTAssertNotNil(model.videoState.error)
+        XCTAssertTrue(wait.requested.isEmpty)
+    }
+
     /// A network failure, a timeout and missing video information wait behind the loading indicator like a rate
     /// limit, and the viewer shows the same failure when the last attempt fails too.
     @MainActor

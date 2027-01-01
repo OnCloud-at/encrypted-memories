@@ -115,6 +115,10 @@ import UploadCore
             ProtonFailureClassifier.readRequestFailure(
                 userAuthenticationRequired, cause: ProtonFailureClassifier.requestFailure(userAuthenticationRequired))
                 == .authentication)
+        let failedHandshake = URLError(.secureConnectionFailed)
+        #expect(
+            ProtonFailureClassifier.readRequestFailure(
+                failedHandshake, cause: ProtonFailureClassifier.requestFailure(failedHandshake)) != .network)
     }
 
     @Test(arguments: [false, true])

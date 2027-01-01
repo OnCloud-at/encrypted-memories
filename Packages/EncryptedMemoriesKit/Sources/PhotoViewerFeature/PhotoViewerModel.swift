@@ -227,6 +227,7 @@ public final class PhotoViewerModel {
         } else {
             // A silent repeat that waits for a closed Info has no reader.
             metadataTask?.cancel()
+            albumMembershipTask?.cancel()
         }
     }
 
@@ -242,7 +243,6 @@ public final class PhotoViewerModel {
         switch read {
         case .metadata:
             placeTask?.cancel()
-            titleMetadataCoordinator.invalidate(current.uid)
             loadPhotoMetadata(afterConnectionReturn: true)
         case .memberships:
             loadAlbumMemberships(for: mutations.libraryItem.uid)
@@ -276,7 +276,7 @@ public final class PhotoViewerModel {
                     cause: albumMembershipProvider.membershipReadFailureCause(error, source: source),
                     connection: connection)
             }
-            guard !Task.isCancelled, let self, self.mutations.libraryItem.uid == uid else { return }
+            guard !Task.isCancelled, let self, self.showInfo, self.mutations.libraryItem.uid == uid else { return }
             self.albumTitles = titles
             self.albumMembershipFailure = failure
             self.isLoadingAlbumMemberships = false
@@ -293,22 +293,26 @@ public final class PhotoViewerModel {
         metadataTask?.cancel()
         let item = current
         // A cached failure is final only after the Info repeated the read; until then the Info reads once more.
-        if let resolution = titleMetadataCoordinator.state(for: item.uid).resolution,
+        if !afterConnectionReturn, let resolution = titleMetadataCoordinator.state(for: item.uid).resolution,
             !(resolution.metadataLoadFailed && titleMetadataCoordinator.canRereadForInfo(item.uid))
         {
             metadataLoadState = resolution.metadataLoadState
             return
         }
         metadataLoadState = .loading
-        let infoIsOpen: @MainActor @Sendable () -> Bool = { [weak self] in self?.showInfo ?? false }
+        let infoIsOpen: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.showInfo && self.isDisplaying(item)
+        }
         metadataTask = Task { [weak self, titleMetadataCoordinator] in
+            guard infoIsOpen() else { return }
             let resolution =
                 if afterConnectionReturn {
-                    await titleMetadataCoordinator.resolve(item)
+                    await titleMetadataCoordinator.resolveAfterConnectionReturn(item)
                 } else {
                     await titleMetadataCoordinator.resolveForInfo(item, infoIsOpen: infoIsOpen)
                 }
-            guard !Task.isCancelled, let self, self.isDisplaying(item) else { return }
+            guard !Task.isCancelled, infoIsOpen(), let self else { return }
             self.metadataLoadState = resolution.metadataLoadState
             // The title reads the same coordinator state: a repeat that succeeded gives it the place name too.
             self.titleMetadataState = .resolved(resolution)
@@ -852,9 +856,8 @@ public final class PhotoViewerModel {
             isLoadingOriginal = false
             logViewer(item, strategy: "range", kind: .video)
             video.playStreaming(asset: stream.asset, retaining: stream, uid: item.uid)
-        } catch is CancellationError {
-            return
         } catch {
+            // A provider can cancel its request while this viewer is still waiting for the result.
             guard !Task.isCancelled, isDisplaying(item), sessionIsCurrent() else { return }
             video.reset()
             if error is VideoStreamError || !item.isVideo {

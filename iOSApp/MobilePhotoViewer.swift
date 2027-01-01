@@ -894,15 +894,17 @@ struct MobilePhotoViewer: View {
         let connection = uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
         isLoadingAlbumMemberships = albums != nil
         let coordinator = titleMetadataCoordinator
-        // Asked by the coordinator when the read ends: only an Info that is open then repeats a failed read.
-        let infoIsOpen: @MainActor @Sendable () -> Bool = { showInfo }
         // A retry, a privacy change or an album change keeps the photo but starts a new run.
         let run = metadataTaskID
+        // Only the visible Info for this read can request a silent repeat.
+        let infoIsOpen: @MainActor @Sendable () -> Bool = {
+            showInfo && metadataTaskID == run && mutations?.libraryItem.uid == uid
+        }
         activeInfoRun = run
         await ViewerInfoPublication.run(
             metadata: { await coordinator.resolveForInfo(item, infoIsOpen: infoIsOpen) },
             memberships: { await Self.albumTitles(of: uid, in: albums) },
-            isCurrent: { metadataTaskID == run },
+            isCurrent: { metadataTaskID == run && mutations?.libraryItem.uid == uid },
             publishMetadata: { applyMetadataResolution($0, for: uid) },
             publishMemberships: {
                 applyAlbumMembershipResult($0, provider: albums, source: source, connection: connection)
@@ -927,19 +929,22 @@ struct MobilePhotoViewer: View {
     }
 
     private func retryInfoRead(_ read: ViewerInfoRead, run: MetadataTaskID) async {
-        guard showInfo, metadataTaskID == run, let item = mutations?.libraryItem else { return }
+        guard let item = mutations?.libraryItem else { return }
+        func canPublish() -> Bool {
+            !Task.isCancelled && showInfo && metadataTaskID == run && mutations?.libraryItem.uid == item.uid
+        }
+        guard canPublish() else { return }
         switch read {
         case .metadata:
-            titleMetadataCoordinator.invalidate(item.uid)
-            let resolution = await titleMetadataCoordinator.resolve(item)
-            guard !Task.isCancelled, showInfo, metadataTaskID == run else { return }
+            let resolution = await titleMetadataCoordinator.resolveAfterConnectionReturn(item)
+            guard canPublish() else { return }
             applyMetadataResolution(resolution, for: item.uid)
         case .memberships:
             let albums = libraryModel.facade?.albums
             let source = libraryModel.backend
             let connection = ConnectionLossWait.shared.restorationToken
             let result = await Self.albumTitles(of: item.uid, in: albums)
-            guard !Task.isCancelled, showInfo, metadataTaskID == run else { return }
+            guard canPublish() else { return }
             applyAlbumMembershipResult(result, provider: albums, source: source, connection: connection)
         }
     }

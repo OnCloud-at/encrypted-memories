@@ -74,12 +74,20 @@ enum ProtonFailureClassifier {
     }
 
     static func readRequestFailure(_ error: any Error, cause: FailureCause?) -> FailureCause? {
-        guard cause == .network, let url = relatedTransferSignal(error) as? URLError else { return cause }
+        guard cause == .network else { return cause }
+        let direct = error as NSError
+        let url =
+            direct.domain == NSURLErrorDomain
+            ? direct
+            : (relatedTransferSignal(error) as? URLError).map {
+                $0 as NSError
+            }
+        guard let url else { return cause }
         switch url.code {
-        case .userAuthenticationRequired, .userCancelledAuthentication:
+        case NSURLErrorUserAuthenticationRequired, NSURLErrorUserCancelledAuthentication:
             return .authentication
         default:
-            return ConnectionLossWait.isConnectionFailure(url) || url.code == .timedOut ? .network : .unknown
+            return ConnectionLossWait.isConnectionFailure(url) || url.code == NSURLErrorTimedOut ? .network : .unknown
         }
     }
 

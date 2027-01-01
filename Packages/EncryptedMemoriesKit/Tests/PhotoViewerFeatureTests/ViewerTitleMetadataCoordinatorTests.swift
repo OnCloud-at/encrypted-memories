@@ -50,6 +50,31 @@ final class ViewerTitleMetadataCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testClosingInfoCancelsItsMetadataReconnectRead() async {
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(network: LibraryNetworkState(isReachable: false)))
+        let provider = ReconnectMetadataProvider(runtime: runtime)
+        let item = PhotoItem(
+            uid: PhotoUID(volumeID: "v", nodeID: "n0"), captureTime: .distantPast, mediaType: "image/jpeg")
+        let coordinator = ViewerTitleMetadataCoordinator(
+            metadataProvider: provider, placeNameResolver: nil, connection: ConnectionLossWait(state: runtime))
+        let failure = await coordinator.resolve(item)
+        XCTAssertEqual(failure.metadataLoadState, .failed)
+        runtime.update { $0.network = .init() }
+
+        let read = Task { await coordinator.resolveAfterConnectionReturn(item) }
+        let entered = await provider.gate.waitUntilEntered()
+        XCTAssertTrue(entered)
+        read.cancel()
+        await provider.gate.open()
+        _ = await read.value
+
+        let cancelled = await provider.requestWasCancelled
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(coordinator.state(for: item.uid).resolution, failure)
+    }
+
+    @MainActor
     func testCancelledPrivacyResolutionCanResolveAfterReenabling() async {
         let places = TogglePlaceResolver()
         let item = PhotoItem(
@@ -65,6 +90,21 @@ final class ViewerTitleMetadataCoordinatorTests: XCTestCase {
         coordinator.cancelAll()
         let refreshed = await coordinator.resolve(item)
         XCTAssertEqual(refreshed.placeName, "48.0,16.2")
+    }
+}
+
+private actor ReconnectMetadataProvider: PhotoMetadataProvider {
+    let runtime: LibraryRuntimeState
+    let gate = Gate()
+    private(set) var requestWasCancelled = false
+
+    init(runtime: LibraryRuntimeState) { self.runtime = runtime }
+
+    func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
+        guard runtime.snapshot().network.isReachable else { throw URLError(.notConnectedToInternet) }
+        await gate.wait()
+        requestWasCancelled = Task.isCancelled
+        return PhotoMetadata(filename: "late.jpg")
     }
 }
 

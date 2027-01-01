@@ -120,6 +120,22 @@ public final class ViewerTitleMetadataCoordinator {
         return states[item.uid]?.resolution ?? resolution
     }
 
+    /// The Info owns a reconnect read. A closed panel or a departed photo cancels the request with its caller.
+    public func resolveAfterConnectionReturn(_ item: PhotoItem) async -> ViewerTitleMetadataResolution {
+        let previous = state(for: item.uid)
+        guard !Task.isCancelled, let failed = previous.resolution, failed.reconnectAfter != nil,
+            let metadataProvider
+        else { return previous.resolution ?? .init(metadata: nil, placeName: nil) }
+        let resolution = await Self.read(
+            item, metadataProvider: metadataProvider, source: metadataProvider,
+            placeNameResolver: placeNameResolver, connection: connection)
+        guard !Task.isCancelled, state(for: item.uid) == previous else {
+            return state(for: item.uid).resolution ?? failed
+        }
+        states[item.uid] = .resolved(resolution)
+        return resolution
+    }
+
     /// The details that the Info shows for `item`. A failed read is repeated once after a short pause without a
     /// message, because the read changes nothing and a new attempt often succeeds. The repeat belongs to the Info and
     /// the shown photo: `resolve` and the prefetch of the neighbors never repeat a read, and a person's Try again
@@ -138,7 +154,8 @@ public final class ViewerTitleMetadataCoordinator {
         else { return first }
         await infoRereadPause(Self.infoRereadDelay)
         // The wait is over. The Info may have closed, the viewer may have left the photo, or the task may have ended.
-        guard !Task.isCancelled, infoIsOpen(), canRereadForInfo(item.uid), repeatsSilently(first)
+        guard !Task.isCancelled, infoIsOpen(), canRereadForInfo(item.uid),
+            states[item.uid]?.resolution == first, repeatsSilently(first)
         else { return first }
         silentlyRereadForInfo.insert(item.uid)
         invalidate(item.uid)
@@ -187,28 +204,11 @@ public final class ViewerTitleMetadataCoordinator {
 
         let placeNameResolver = self.placeNameResolver
         let source = self.metadataProvider
-        let restoration = item.uid.isLocalPending ? nil : connection.restorationToken
-        let task = Task<ViewerTitleMetadataResolution, Never> {
-            let metadata: PhotoMetadata
-            do {
-                metadata = try await metadataProvider.metadata(for: item.uid)
-            } catch {
-                // A read that a cancelled sharer ended is no failure of the photo: it carries the cause that the
-                // policy never repeats.
-                let cause = ConnectionLossWait.readFailureCause(error, source: source)
-                return .init(
-                    metadata: nil, placeName: nil, metadataLoadFailed: !Task.isCancelled,
-                    failureCause: cause, reconnectAfter: cause == .network ? restoration : nil)
-            }
-            guard !Task.isCancelled else { return .init(metadata: nil, placeName: nil) }
-            guard metadata.hasLocation,
-                let latitude = metadata.latitude,
-                let longitude = metadata.longitude,
-                let placeNameResolver
-            else { return .init(metadata: metadata, placeName: nil) }
-            let placeName = await placeNameResolver.placeName(latitude: latitude, longitude: longitude)
-            guard !Task.isCancelled else { return .init(metadata: nil, placeName: nil) }
-            return .init(metadata: metadata, placeName: placeName)
+        let connection = self.connection
+        let task = Task {
+            await Self.read(
+                item, metadataProvider: metadataProvider, source: source,
+                placeNameResolver: placeNameResolver, connection: connection)
         }
         let taskID = UUID()
         tasks[item.uid] = ResolutionTask(id: taskID, task: task)
@@ -216,6 +216,33 @@ public final class ViewerTitleMetadataCoordinator {
             let resolution = await task.value
             self?.complete(resolution, for: item.uid, taskID: taskID)
         }
+    }
+
+    private static func read(
+        _ item: PhotoItem, metadataProvider: any PhotoMetadataProvider, source: (any Sendable)?,
+        placeNameResolver: (any PlaceNameResolving)?, connection: ConnectionLossWait
+    ) async -> ViewerTitleMetadataResolution {
+        let restoration = item.uid.isLocalPending ? nil : connection.restorationToken
+        let metadata: PhotoMetadata
+        do {
+            metadata = try await metadataProvider.metadata(for: item.uid)
+        } catch {
+            // A read that a cancelled sharer ended is no failure of the photo: it carries the cause that the
+            // policy never repeats.
+            let cause = ConnectionLossWait.readFailureCause(error, source: source)
+            return .init(
+                metadata: nil, placeName: nil, metadataLoadFailed: !Task.isCancelled,
+                failureCause: cause, reconnectAfter: cause == .network ? restoration : nil)
+        }
+        guard !Task.isCancelled else { return .init(metadata: nil, placeName: nil) }
+        guard metadata.hasLocation,
+            let latitude = metadata.latitude,
+            let longitude = metadata.longitude,
+            let placeNameResolver
+        else { return .init(metadata: metadata, placeName: nil) }
+        let placeName = await placeNameResolver.placeName(latitude: latitude, longitude: longitude)
+        guard !Task.isCancelled else { return .init(metadata: nil, placeName: nil) }
+        return .init(metadata: metadata, placeName: placeName)
     }
 
     private func complete(

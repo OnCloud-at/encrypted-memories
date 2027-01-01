@@ -6,9 +6,11 @@ public struct ViewerAlbumMembershipFailure: Sendable {
     public let reconnectAfter: ConnectionLossWait.RestorationToken?
 
     public init(cause: FailureCause?, connection: ConnectionLossWait.RestorationToken?) {
+        // The caller drops cancelled viewers. A provider that cancels a visible request still allows Try again.
         canRetry =
             FailurePolicy.resolve(
-                cause ?? .unknown, situation: .awaitedByPerson, safety: .safeRead, retriesExhausted: true
+                cause == .cancelled ? .unknown : cause ?? .unknown, situation: .awaitedByPerson, safety: .safeRead,
+                retriesExhausted: true
             ).retry == .manual
         reconnectAfter = cause == .network ? connection : nil
     }
