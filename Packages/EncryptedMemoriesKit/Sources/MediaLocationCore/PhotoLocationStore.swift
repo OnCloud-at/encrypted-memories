@@ -224,7 +224,7 @@ public final class PhotoLocationStore: @unchecked Sendable {
             }
 
             // First append creates the current derived-store generation directly.
-            let merged = applying(delta, to: PhotoLocationSnapshot())
+            let merged = normalized(PhotoLocationSnapshot(), deltas: [delta])
             guard let plain = try? JSONEncoder().encode(merged) else { return false }
             return replaceSnapshotLocked(
                 plain: plain,
@@ -378,11 +378,8 @@ public final class PhotoLocationStore: @unchecked Sendable {
             let base = loadBaseLocked(manifest.generation, key: key, accountUID: accountUID)
         {
             validatedBaseGeneration = manifest.generation
-            var snapshot = base
-            for delta in loadDeltasLocked(manifest.generation, key: key, accountUID: accountUID) {
-                snapshot = applying(delta, to: snapshot)
-            }
-            return normalized(snapshot)
+            let deltas = loadDeltasLocked(manifest.generation, key: key, accountUID: accountUID)
+            return normalized(base, deltas: deltas)
         }
 
         return PhotoLocationSnapshot()
@@ -453,40 +450,31 @@ public final class PhotoLocationStore: @unchecked Sendable {
         return (result, offset)
     }
 
-    private func applying(_ delta: PhotoLocationDelta, to snapshot: PhotoLocationSnapshot) -> PhotoLocationSnapshot {
-        var coordinates = snapshot.coordinates
-        var indexByUID = Dictionary(uniqueKeysWithValues: coordinates.enumerated().map { ($0.element.uid, $0.offset) })
-        var negatives = snapshot.noLocationUIDs
-        for coordinate in delta.coordinates {
-            if let index = indexByUID[coordinate.uid] {
-                coordinates[index] = coordinate
-            } else {
-                indexByUID[coordinate.uid] = coordinates.count
-                coordinates.append(coordinate)
+    /// One index for the entire replay. The first occurrence sets the position, the last coordinate wins,
+    /// and a negative result never hides a known coordinate.
+    private func normalized(_ base: PhotoLocationSnapshot, deltas: [PhotoLocationDelta]) -> PhotoLocationSnapshot {
+        var coordinates: [PhotoCoordinate] = []
+        coordinates.reserveCapacity(base.coordinates.count)
+        var indexByUID: [PhotoUID: Int] = [:]
+        indexByUID.reserveCapacity(base.coordinates.count)
+        func merge(_ updates: [PhotoCoordinate]) {
+            for coordinate in updates {
+                if let index = indexByUID[coordinate.uid] {
+                    coordinates[index] = coordinate
+                } else {
+                    indexByUID[coordinate.uid] = coordinates.count
+                    coordinates.append(coordinate)
+                }
             }
-            negatives.remove(coordinate.uid)
         }
-        for uid in delta.noLocationUIDs where indexByUID[uid] == nil {
-            negatives.insert(uid)
+        merge(base.coordinates)
+        for delta in deltas { merge(delta.coordinates) }
+        var negatives = base.noLocationUIDs
+        negatives.subtract(indexByUID.keys)
+        for delta in deltas {
+            for uid in delta.noLocationUIDs where indexByUID[uid] == nil { negatives.insert(uid) }
         }
         return PhotoLocationSnapshot(coordinates: coordinates, noLocationUIDs: negatives)
-    }
-
-    private func normalized(_ snapshot: PhotoLocationSnapshot) -> PhotoLocationSnapshot {
-        var coordinates: [PhotoCoordinate] = []
-        var indexByUID: [PhotoUID: Int] = [:]
-        for coordinate in snapshot.coordinates {
-            if let index = indexByUID[coordinate.uid] {
-                coordinates[index] = coordinate
-            } else {
-                indexByUID[coordinate.uid] = coordinates.count
-                coordinates.append(coordinate)
-            }
-        }
-        return PhotoLocationSnapshot(
-            coordinates: coordinates,
-            noLocationUIDs: snapshot.noLocationUIDs.subtracting(indexByUID.keys)
-        )
     }
 
     private func seal(_ plain: Data, key: SymmetricKey, accountUID: String, purpose: String) -> Data? {

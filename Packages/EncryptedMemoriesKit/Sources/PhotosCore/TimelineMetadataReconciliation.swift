@@ -120,10 +120,12 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
     /// also when inactive; a background window of iOS runs it under the coordinator's permit. The runtime state
     /// yields its current snapshot first, so a change between the check and the subscription cannot be missed.
     /// False after cancellation.
-    private func waitUntilAPassMayRun() async -> Bool {
+    package func waitUntilAPassMayRun() async -> Bool {
+        guard !Task.isCancelled else { return false }
+        if LibraryResourcePolicy.lanes(for: .timelineOrderPass, runtimeState.snapshot()) > 0 { return true }
         for await snapshot in runtimeState.updates() {
             if LibraryResourcePolicy.lanes(for: .timelineOrderPass, snapshot) > 0 {
-                return true
+                return !Task.isCancelled
             }
             lock.withLock { heldSnapshots += 1 }
         }

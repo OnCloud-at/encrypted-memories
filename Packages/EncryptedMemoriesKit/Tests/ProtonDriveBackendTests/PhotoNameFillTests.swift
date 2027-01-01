@@ -1,8 +1,8 @@
 import Foundation
-import PhotosCore
 import Synchronization
 import Testing
 
+@testable import PhotosCore
 @testable import ProtonDriveBackend
 
 @Suite struct PhotoNameFillTests {
@@ -32,7 +32,7 @@ import Testing
     }
 
     /// An app end keeps every committed batch: the next pass requests only the photos still without a name.
-    @Test func theBackfillResumesWhereItStopped() async throws {
+    @Test(.timeLimit(.minutes(1))) func theBackfillResumesWhereItStopped() async throws {
         let (store, directory) = try makeStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let nodeIDs = (0..<1_000).map { "n\($0)" }
@@ -41,7 +41,7 @@ import Testing
         let first = try await PhotoNameFill.backfill(
             nodeIDs: nodeIDs, volumeID: "vol", store: store,
             permits: { server.requested.count < 450 },
-            nameKey: { Self.decrypt }, fetch: { try await server.fetch($0) })
+            nameKey: { Self.readPage }, fetch: { try await server.fetch($0) })
         #expect(first.requests == 3)
         #expect(first.deferred)
 
@@ -49,6 +49,42 @@ import Testing
         #expect(second.requests == 4)
         #expect(server.requested.count == 1_000)
         #expect(Set(server.requested).count == 1_000)
+
+        // Heat blocks the initial scan and the next page, but the committed page survives both waits.
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(thermalLevel: .critical, executionOpportunity: .foregroundActive))
+        let admission = TimelineMetadataReconciliation(runtimeState: runtime)
+        let hot = FakeServer()
+        let task = Task {
+            try await PhotoNameFill.backfill(
+                nodeIDs: (0..<151).map { "hot-\($0)" }, volumeID: "vol", store: store,
+                permits: { await admission.waitUntilAPassMayRun() },
+                nameKey: {
+                    hot.keyReads += 1
+                    return Self.readPage
+                },
+                fetch: { ids in
+                    if hot.requested.isEmpty { runtime.update { $0.thermalLevel = .critical } }
+                    return try await hot.fetch(ids)
+                })
+        }
+        defer { task.cancel() }
+        while admission.heldSnapshotCount < 1 && hot.keyReads == 0 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        #expect(hot.keyReads == 0)
+        #expect(hot.requested.isEmpty)
+        runtime.update { $0.thermalLevel = .serious }
+        while admission.heldSnapshotCount < 2 && hot.requested.count < 151 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        #expect(hot.batchSizes == [150])
+        runtime.update { $0.thermalLevel = .nominal }
+        let finished = try await task.value
+        #expect(finished.recorded == 151)
+        #expect(hot.batchSizes == [150, 1])
     }
 
     @Test(arguments: [false, true])
@@ -62,7 +98,7 @@ import Testing
             permits: { initiallyAllowed && server.keyReads == 0 },
             nameKey: {
                 server.keyReads += 1
-                return Self.decrypt
+                return Self.readPage
             },
             fetch: { try await server.fetch($0) })
 
@@ -79,7 +115,7 @@ import Testing
 
         let outcome = try await PhotoNameFill.backfill(
             nodeIDs: ["ok", "bad", "gone"], volumeID: "vol", store: store, permits: { true },
-            nameKey: { { $0.contains("bad") ? nil : Self.decrypt($0) } },
+            nameKey: { Self.readPage },
             fetch: { try await server.fetch($0) })
 
         #expect(outcome.requests == 1)
@@ -100,7 +136,7 @@ import Testing
 
         let first = try await PhotoNameFill.backfill(
             nodeIDs: ["n1", "n2"], volumeID: "vol", store: store, permits: { true },
-            nameKey: { Self.decrypt },
+            nameKey: { Self.readPage },
             fetch: { ids in
                 #expect(store.forget([renamed]))
                 return try await server.fetch(ids)
@@ -132,7 +168,7 @@ import Testing
             nodeIDs: nodeIDs, volumeID: "vol", store: store, permits: { true },
             nameKey: {
                 server.keyReads += 1
-                return Self.decrypt
+                return Self.readPage
             },
             fetch: { try await server.fetch($0) })
     }
@@ -143,6 +179,14 @@ import Testing
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try #require(PhotoNameStore(directory: directory, accountUID: "account", keyPassword: "secret"))
         return (store, directory)
+    }
+
+    private static func readPage(
+        _ links: [AlbumPhotoLinkBody], _ requested: Set<String>, _ volumeID: String
+    ) -> [PhotoUID: String] {
+        PhotoNameFill.names(in: links, requested: requested, volumeID: volumeID) {
+            $0.contains("bad") ? nil : decrypt($0)
+        }
     }
 
     /// The fake armors a name as `sealed:<name>`.
