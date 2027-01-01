@@ -1775,15 +1775,11 @@
                 viewportGeometryChangedSinceLastLayout
             else { return nil }
 
-            let oldMaximumY = max(
-                0,
-                scrollView.contentSize.height - lastLaidOutViewportSize.height
-                    + lastLaidOutSafeAreaInsets.bottom
-            )
             if !isSelectionBarSwap {
                 if placement == .fitted {
                     if case .newest? = resizeAnchor { return .newest }
-                } else if abs(scrollView.contentOffset.y - oldMaximumY) <= 2 {
+                } else if abs(scrollView.contentOffset.y - maxContentOffsetY) <= 2 {
+                    // Only a bottom tab bar adds a bottom inset; the safe area alone is not part of this limit.
                     return .newest
                 }
             }

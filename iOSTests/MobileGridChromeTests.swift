@@ -207,7 +207,7 @@ final class MobileGridChromeTests: XCTestCase {
         XCTAssertLessThanOrEqual(
             newestAfterRetap.viewportRect.maxY, grid.bounds.height - grid.scrollView.contentInset.bottom + 1)
 
-        // Without a bottom bar the safe area still belongs to the previous photo-anchor calculation.
+        // Without a bottom bar the safe area adds no inset. A grid at the newest row stays there when it resizes.
         bar.isHidden = true
         grid.frame = CGRect(x: bounds.minX, y: bounds.maxY - 600, width: 896, height: 600)
         grid.setNeedsLayout()
@@ -218,14 +218,14 @@ final class MobileGridChromeTests: XCTestCase {
         XCTAssertGreaterThan(grid.safeAreaInsets.bottom, 2)
         let newestOffset = grid.scrollView.contentOffset.y
         XCTAssertEqual(newestOffset, 1_650, accuracy: 1)
-        let photo = try XCTUnwrap(grid.currentScrollAnchor())
-        XCTAssertEqual(photo.itemID, items[32].uid)
         grid.frame.origin.y += 250
         grid.frame.size.height = 350
         grid.setNeedsLayout()
         grid.layoutIfNeeded()
-        XCTAssertEqual(grid.scrollView.contentOffset.y, newestOffset, accuracy: 1)
-        XCTAssertEqual(grid.currentScrollAnchor()?.itemID, photo.itemID)
+        XCTAssertGreaterThan(grid.scrollView.verticalOffsetRange.upperBound, newestOffset)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, grid.scrollView.verticalOffsetRange.upperBound, accuracy: 1)
+        let newestAfterResize = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first { $0.index == 39 })
+        XCTAssertLessThanOrEqual(newestAfterResize.viewportRect.maxY, grid.bounds.height + 1)
 
         // The first photo of a row may change on upload. The scroll view stays where it is.
         loadRows(41)
