@@ -3,23 +3,24 @@ import Foundation
 import Observation
 import PhotosCore
 
-/// The failure that can reload a video and whether that reload should start it.
-public struct VideoPlaybackReconnect {
-    public let failure: ConnectionLossWait.PublishedFailure
-    public let autoplay: Bool
+/// Interrupted videos stay paused in the open viewer until a person requests Play.
+@MainActor
+public final class VideoPlaybackStartPolicy {
+    private var requiresPlay: Set<PhotoUID> = []
 
-    public init?(failure: ConnectionLossWait.PublishedFailure?, autoplay: Bool) {
-        guard let failure else { return nil }
-        self.failure = failure
-        self.autoplay = autoplay
-    }
+    public init() {}
 
-    public static func interrupted(
-        uid: PhotoUID, after token: ConnectionLossWait.RestorationToken?, hasStartedPlayback: Bool,
-        connection: ConnectionLossWait = .shared
-    ) -> Self? {
-        guard hasStartedPlayback, let token, connection.isOfflineOrRestored(since: token) else { return nil }
-        return Self(failure: .init(uid: uid, after: token), autoplay: false)
+    public func shouldAutoplay(_ uid: PhotoUID) -> Bool { !requiresPlay.contains(uid) }
+
+    public func didRequestPlay(_ uid: PhotoUID) { requiresPlay.remove(uid) }
+
+    public func interrupted(
+        _ error: VideoPlaybackError, uid: PhotoUID, after token: ConnectionLossWait.RestorationToken?,
+        hasStartedPlayback: Bool, connection: ConnectionLossWait = .shared
+    ) -> (error: VideoPlaybackError, reconnect: ConnectionLossWait.PublishedFailure?) {
+        guard hasStartedPlayback, let token, connection.isOfflineOrRestored(since: token) else { return (error, nil) }
+        requiresPlay.insert(uid)
+        return (.networkUnavailable, .init(uid: uid, after: token))
     }
 }
 
@@ -48,7 +49,8 @@ public typealias VideoPlaybackDiagnosticSink = @MainActor @Sendable (VideoPlayba
 @Observable
 public final class VideoPlaybackController {
     public private(set) var state: VideoViewerState = .idle
-    public private(set) var reconnect: VideoPlaybackReconnect?
+    public private(set) var reconnect: ConnectionLossWait.PublishedFailure?
+    public let startPolicy = VideoPlaybackStartPolicy()
     /// The single AVPlayer (streaming or local file). `nil` for images / before a video is attached.
     public private(set) var player: AVPlayer?
     /// True once the attached video played to its end, until the controller resets or another video attaches.
@@ -108,10 +110,11 @@ public final class VideoPlaybackController {
     /// Attaches a range-streamed asset. The startup watchdog runs once playback is requested.
     public func playStreaming(
         asset: AVURLAsset, retaining: AnyObject, uid: PhotoUID,
-        reconnectAfter: ConnectionLossWait.RestorationToken? = nil, autoplay: Bool = true
+        reconnectAfter: ConnectionLossWait.RestorationToken? = nil
     ) {
         teardown()
         self.reconnectAfter = reconnectAfter
+        let autoplay = startPolicy.shouldAutoplay(uid)
         setPlaysOrWaitsToPlay(autoplay)
         currentUID = uid
         isStreaming = true
@@ -129,7 +132,7 @@ public final class VideoPlaybackController {
 
     /// Hard failure (resolution/download path gave up). Shows the error; no player.
     public func fail(
-        _ error: VideoPlaybackError, uid: PhotoUID, reconnect: VideoPlaybackReconnect? = nil
+        _ error: VideoPlaybackError, uid: PhotoUID, reconnect: ConnectionLossWait.PublishedFailure? = nil
     ) {
         guard uid == currentUID || currentUID == nil else { return }
         teardownKeepingState()
@@ -175,7 +178,7 @@ public final class VideoPlaybackController {
             player.observe(\.timeControlStatus, options: [.new]) { observed, _ in
                 let raw = observed.timeControlStatus.rawValue
                 Task { @MainActor in
-                    box.value?.onTimeControl(raw, uid: uid, identity: identity)
+                    box.value?.onTimeControl(observedStatus: raw, uid: uid, identity: identity)
                 }
             })
 
@@ -255,6 +258,9 @@ public final class VideoPlaybackController {
         guard isCurrent(uid: uid, identity: identity), let player else { return }
         logPlayer(item: player.currentItem, player: player)
         let status = player.timeControlStatus
+        if status != .paused || observedStatus != AVPlayer.TimeControlStatus.paused.rawValue {
+            startPolicy.didRequestPlay(uid)
+        }
         if status == .playing || observedStatus == AVPlayer.TimeControlStatus.playing.rawValue {
             hasStartedPlayback = true
         }
@@ -323,9 +329,9 @@ public final class VideoPlaybackController {
         identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity) else { return }
-        let reconnect = VideoPlaybackReconnect.interrupted(
-            uid: uid, after: reconnectAfter, hasStartedPlayback: hasStartedPlayback, connection: connection)
-        fail(reconnect == nil ? error : .networkUnavailable, uid: uid, reconnect: reconnect)
+        let failure = startPolicy.interrupted(
+            error, uid: uid, after: reconnectAfter, hasStartedPlayback: hasStartedPlayback, connection: connection)
+        fail(failure.error, uid: uid, reconnect: failure.reconnect)
     }
 
     // MARK: - Watchdog

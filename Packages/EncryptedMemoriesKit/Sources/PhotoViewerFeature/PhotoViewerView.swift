@@ -522,12 +522,12 @@ public struct PhotoViewerView: View {
         if let error = model.videoState.error {
             PlaybackFailedView(error, needsNetwork: !model.current.uid.isLocalPending) { model.retry() }
                 .retryOnConnectionReturn(
-                    after: model.video.reconnect?.failure,
+                    after: model.video.reconnect,
                     current: {
-                        let failure = model.video.reconnect?.failure
+                        let failure = model.video.reconnect
                         return failure?.uid == model.current.uid ? failure : nil
                     },
-                    retry: { model.retry(autoplay: model.video.reconnect?.autoplay ?? true) }
+                    retry: { model.retry(manually: false) }
                 )
         } else if model.videoState.isBusy && !model.videoState.hasPlayer {
             // Resolving has no player yet, so it is a centered blocking spinner.

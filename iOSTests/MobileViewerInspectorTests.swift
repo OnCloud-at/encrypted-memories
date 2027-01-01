@@ -194,11 +194,6 @@ final class MobileViewerInspectorTests: XCTestCase {
         XCTAssertEqual(replacement.timeControlStatus, .paused, "Reconnection must not start playback")
         XCTAssertEqual(replacement.currentTime().seconds, 0, accuracy: 0.01)
         XCTAssertEqual(lifetime.loadedUIDs, [video.uid, video.uid])
-        replacement.play()
-        try await waitForVideo("The prepared video can play on request") {
-            replacement.timeControlStatus == .playing && replacement.currentTime().seconds > 0
-        }
-
         let pager = try XCTUnwrap(firstViewController(UIPageViewController.self, in: root.presentedViewController))
         let videoPage = try XCTUnwrap(pager.viewControllers?.first)
         let nextPage = pager.dataSource?.pageViewController(pager, viewControllerAfter: videoPage)
@@ -213,11 +208,25 @@ final class MobileViewerInspectorTests: XCTestCase {
             pager.delegate?.pageViewController?(
                 pager, didFinishAnimating: true, previousViewControllers: [previous], transitionCompleted: true)
         }
-        turn(to: photoPage, from: videoPage, direction: direction)
-        try await waitForVideo("Paging away leaves the video paused") { replacement.timeControlStatus == .paused }
-        turn(to: videoPage, from: photoPage, direction: direction == .forward ? .reverse : .forward)
-        try await waitForVideo("The video is ready after paging back") { player()?.currentItem?.status == .readyToPlay }
-        XCTAssertNotEqual(try XCTUnwrap(player()).timeControlStatus, .paused, "Paging back starts the video as usual")
+        func pageAwayAndBack(from current: AVPlayer) async throws -> AVPlayer {
+            turn(to: photoPage, from: videoPage, direction: direction)
+            try await waitForVideo("The photo page detaches the video") { current.currentItem == nil }
+            turn(to: videoPage, from: photoPage, direction: direction == .forward ? .reverse : .forward)
+            try await waitForVideo("The video is ready after paging back") {
+                firstViewController(AVPlayerViewController.self, in: videoPage)?.player?.currentItem?.status
+                    == .readyToPlay
+            }
+            return try XCTUnwrap(firstViewController(AVPlayerViewController.self, in: videoPage)?.player)
+        }
+
+        let returned = try await pageAwayAndBack(from: replacement)
+        XCTAssertEqual(returned.timeControlStatus, .paused, "Paging back cannot replace the first Play request")
+        returned.play()
+        try await waitForVideo("The prepared video can play on request") {
+            returned.timeControlStatus == .playing && returned.currentTime().seconds > 0
+        }
+        let replayed = try await pageAwayAndBack(from: returned)
+        XCTAssertNotEqual(replayed.timeControlStatus, .paused, "Paging back starts the video after Play was requested")
     }
 
     @MainActor func testPausedVideoKeepsPlayerStreamAndSeekTimeAcrossResizes() async throws {
