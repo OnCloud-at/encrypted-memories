@@ -912,12 +912,12 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, PhotoCa
         }
     }
 
-    /// Assumption: emptying trash deletes related files as well as their trashed mains.
+    /// Assumption: emptying trash deletes trashed files and every related file of a trashed main.
     func personEmptyTrash() {
         lock.withLock {
             let mains = Set(table.values.filter { $0.mainLinkID == nil && $0.state == .trashed }.map(\.linkID))
             for id in Array(table.keys) {
-                if mains.contains(id) || table[id]?.mainLinkID.map(mains.contains) == true {
+                if table[id]?.state == .trashed || table[id]?.mainLinkID.map(mains.contains) == true {
                     table[id]?.state = .deleted
                 }
             }

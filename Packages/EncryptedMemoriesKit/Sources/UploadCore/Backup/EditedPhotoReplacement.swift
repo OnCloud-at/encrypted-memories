@@ -61,7 +61,8 @@ public struct EditedPhotoReplacement: Sendable {
         with primary: PhotoUID,
         edited: Bool,
         holdsOriginal: Bool,
-        originalSHA1Hex: Set<String> = []
+        originalSHA1Hex: Set<String> = [],
+        companions: [UploadSourceIdentity] = []
     ) async throws -> Outcome {
         var entry = journal.entry(for: source)
         guard !entry.allSuperseded.isEmpty else {
@@ -111,7 +112,13 @@ public struct EditedPhotoReplacement: Sendable {
                     }
                 }
             }
-            return !hashes.isEmpty && hashes.isSubset(of: Set(([newer.main] + newer.related).map(\.contentHash)))
+            let held = Set(([newer.main] + newer.related).map(\.contentHash))
+            // The manifest can name a companion that left Proton after its upload.
+            let holdsCompanions = companions.allSatisfy {
+                !Self.isOriginal($0.resource, carriedByPrimary: true)
+                    || identities.record(for: $0).map { held.contains($0.contentHash) } ?? false
+            }
+            return !hashes.isEmpty && hashes.isSubset(of: held) && holdsCompanions
         }
 
         func verifiedUpload(earlier id: String?) async throws -> UploadRemoteCompound? {

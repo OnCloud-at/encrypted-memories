@@ -2052,7 +2052,8 @@ public actor BackupSyncRunner {
                     with: primaryUID,
                     edited: Self.isEdited(resolved),
                     holdsOriginal: Self.holdsOriginal(resolved),
-                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex
+                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex,
+                    companions: resolved.secondaries.map(\.descriptor.source)
                 )
                 SupportEventTrail.shared.record(
                     Self.supportEventKind(of: outcome), subject: entry.source.identifier)

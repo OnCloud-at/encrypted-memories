@@ -144,6 +144,31 @@ final class EditScenarioTests: XCTestCase {
         await harness.drain()
     }
 
+    func testALiveEditWhoseNewVideoIsDeletedDuringTheLastCheckUploadsItAgain() async throws {
+        let original = try await firstBackup(live: true)
+        let server = harness.server
+        @Sendable func deleteTheNewVideo() {
+            let video = server.links.first {
+                $0.mainLinkID != nil && $0.mainLinkID != original.nodeID && $0.mimeType.hasPrefix("video/")
+            }
+            guard let video else { return server.afterNextVisibilityRead(deleteTheNewVideo) }
+            server.personTrash(video.uid)
+            server.personEmptyTrash()
+        }
+        server.afterNextVisibilityRead(deleteTheNewVideo)
+
+        let entry = try await edit("render-one")
+        await harness.drain()
+
+        XCTAssertEqual(server.links.filter { $0.state == .deleted }.count, 1)
+        XCTAssertEqual(harness.state(of: entry)?.isTerminalSuccess, true)
+        let edited = try harness.liveMain()
+        XCTAssertTrue(
+            server.links.contains {
+                $0.mainLinkID == edited.nodeID && $0.state == .active && $0.mimeType.hasPrefix("video/")
+            }, "a completed edit holds its video")
+    }
+
     func testTurningTheLiveEffectOffAndOnKeepsBothVersionsAndAdoptsTheLivePhoto() async throws {
         let live = try await firstBackup(live: true)
         let video = try XCTUnwrap(harness.library.snapshot.first?.pairedVideo)

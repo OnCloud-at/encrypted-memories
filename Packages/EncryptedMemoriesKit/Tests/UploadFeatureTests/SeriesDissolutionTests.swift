@@ -339,13 +339,16 @@ final class SeriesDissolutionTests: XCTestCase {
         XCTAssertEqual(Set(copies), server.activeCopyUIDs)
         XCTAssertEqual(try journalStore.pendingJournals(), [])
         server.completeAbsence = true
-        for (gone, hidesTime) in [(false, false), (false, true), (true, false)] {
+        let saved: [(copy: PhotoUID?, gone: Bool, hidesTime: Bool)] = [
+            (nil, false, false), (copies.first, false, false), (copies.first, false, true), (copies.first, true, false),
+        ]
+        for (copy, gone, hidesTime) in saved {
             server.omitTrashTimes = hidesTime
             if gone { server.deleteForGood("m3") }
             try journalStore.save(
                 .init(
                     seriesMainUID: main, seriesUIDs: series,
-                    favorites: [.init(memberUID: member("m3"), copyUID: copies.first)]))
+                    favorites: [.init(memberUID: member("m3"), copyUID: copy)]))
             do {
                 try await keep("m3")
                 XCTFail("the deleted frame is no longer part of the burst")
@@ -353,6 +356,7 @@ final class SeriesDissolutionTests: XCTestCase {
                 XCTAssertEqual(error as? SeriesDissolutionError, .invalidSelection)
                 XCTAssertFalse(SeriesFailurePresentation(error: error).canRetry)
             }
+            XCTAssertEqual(server.activeCopyUIDs, Set(copies), "a deleted frame is never uploaded")
         }
     }
 
@@ -624,15 +628,18 @@ final class SeriesDissolutionTests: XCTestCase {
     }
 
     func testTheCopyOfARelatedPhotoWhoseMainIsOutsideTheSeriesJoinsTheAlbumsOfThatMainPhoto() async throws {
-        server.addRemoteRow(name: "outside", contentOf: "m3", state: .active, linkID: "outside", clientUID: nil)
+        // The outside main photo also matches the second favorite. It cannot stand for that favorite.
+        server.addRemoteRow(name: "m3.HEIC", contentOf: "m3", state: .active, linkID: "outside", clientUID: nil)
         server.relate(["m2"], toMain: "outside")
         server.addAlbum("album-of-outside", volumeID: "own", members: ["outside"])
         server.addAlbum("album-of-main", volumeID: "own", members: ["m1"])
 
-        let copies = try await keep("m2")
+        let copies = try await keep("m2", "m3")
 
-        XCTAssertEqual(server.albumMembers("album-of-outside"), expected(["outside"], copies))
-        XCTAssertEqual(server.albumMembers("album-of-main"), ["m1"])
+        XCTAssertEqual(Set(copies), server.activeCopyUIDs)
+        XCTAssertEqual(copies.count, 2)
+        XCTAssertEqual(server.albumMembers("album-of-outside"), expected(["outside"], [copies[0]]))
+        XCTAssertEqual(server.albumMembers("album-of-main"), expected(["m1"], [copies[1]]))
     }
 
     func testAFailedRoleReadKeepsTheSeries() async throws {

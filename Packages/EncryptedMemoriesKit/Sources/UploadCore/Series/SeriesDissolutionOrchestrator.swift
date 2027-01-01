@@ -355,10 +355,10 @@ public actor SeriesDissolutionOrchestrator {
         try Task.checkCancellation()
         try journalStore.save(journal)
         let related = try await addServerMembers(to: &journal)
-        try await copyPendingFavorites(&journal, onProgress: onProgress)
+        try await copyPendingFavorites(&journal, related: related, onProgress: onProgress)
         var sources = try await verifiedSources(&journal, related: related)
         if sources == nil {
-            try await copyPendingFavorites(&journal, onProgress: onProgress)
+            try await copyPendingFavorites(&journal, related: related, onProgress: onProgress)
             sources = try await verifiedSources(&journal, related: related)
         }
         guard let sources else { throw SeriesDissolutionError.copyNotConfirmed }
@@ -412,11 +412,14 @@ public actor SeriesDissolutionOrchestrator {
     }
 
     private func copyPendingFavorites(
-        _ journal: inout SeriesDissolutionJournal,
+        _ journal: inout SeriesDissolutionJournal, related: Set<String>,
         onProgress: @escaping @Sendable (SeriesDissolutionProgress) -> Void
     ) async throws {
+        guard !journal.allFavoritesConfirmed else { return }
         let count = journal.favorites.count
-        let seriesLinkIDs = Set(journal.seriesUIDs.map(\.nodeID))
+        // A deleted favorite ends the save before any upload. A main photo outside the series never counts as a copy.
+        let roots = try await currentSources(journal, related: related).sources.map(\.root)
+        let seriesLinkIDs = Set(journal.seriesUIDs.map(\.nodeID) + roots)
         for index in journal.favorites.indices where journal.favorites[index].copyUID == nil {
             try Task.checkCancellation()
             let report: @Sendable (Double) -> Void = { itemFraction in
@@ -440,20 +443,13 @@ public actor SeriesDissolutionOrchestrator {
 
     private typealias Source = (source: PhotoUID, standalone: Bool, root: String)
 
-    /// An old checkpoint names a copy without proving its current bytes or role. Verify both ends before
-    /// carrying tags or albums and again after the last write. A missing role keeps the burst's album rule.
-    /// The file itself must still be verified under its current parent or as a standalone main.
-    private func verifiedSources(
-        _ journal: inout SeriesDissolutionJournal, related: Set<String>
-    ) async throws -> [Source]? {
+    /// Reads where each favorite belongs now, and the roles of the favorites and of `copies`.
+    private func currentSources(
+        _ journal: SeriesDissolutionJournal, related: Set<String>, copies: [PhotoUID] = []
+    ) async throws -> (sources: [Source], roles: [PhotoUID: RemoteLinkVisibility]) {
         let main = journal.seriesMainUID
-        let copies = try journal.favorites.map(copyUID)
-        guard copies.allSatisfy({ $0.volumeID == main.volumeID && !$0.nodeID.isEmpty }) else {
-            throw SeriesDissolutionError.copyNotConfirmed
-        }
-        let members = Set(journal.seriesUIDs)
-        let roles = try await remote.memberRoles(of: Self.union(journal.favorites.map(\.memberUID), copies))
         let selected = journal.favorites.map(\.memberUID)
+        let roles = try await remote.memberRoles(of: Self.union(selected, copies))
         let omitted = Set((selected + copies).filter { roles[$0] == nil }.map(\.nodeID))
         if !omitted.isEmpty {
             let states = try await duplicateChecker.linkStateSnapshot(of: omitted.sorted())
@@ -467,14 +463,29 @@ public actor SeriesDissolutionOrchestrator {
         else {
             throw SeriesDissolutionError.invalidSelection
         }
-        let sources: [Source] = journal.favorites.map { favorite in
-            let member = favorite.memberUID
+        let sources: [Source] = selected.map { member in
             guard member != main, let role = roles[member], role.hasExplicitPhotoState else {
                 return (main, false, related.contains(member.nodeID) ? main.nodeID : member.nodeID)
             }
             guard let parent = role.mainPhotoLinkID else { return (member, true, member.nodeID) }
             return (PhotoUID(volumeID: main.volumeID, nodeID: parent), false, parent)
         }
+        return (sources, roles)
+    }
+
+    /// An old checkpoint names a copy without proving its current bytes or role. Verify both ends before
+    /// carrying tags or albums and again after the last write. A missing role keeps the burst's album rule.
+    /// The file itself must still be verified under its current parent or as a standalone main.
+    private func verifiedSources(
+        _ journal: inout SeriesDissolutionJournal, related: Set<String>
+    ) async throws -> [Source]? {
+        let main = journal.seriesMainUID
+        let copies = try journal.favorites.map(copyUID)
+        guard copies.allSatisfy({ $0.volumeID == main.volumeID && !$0.nodeID.isEmpty }) else {
+            throw SeriesDissolutionError.copyNotConfirmed
+        }
+        let members = Set(journal.seriesUIDs)
+        let (sources, roles) = try await currentSources(journal, related: related, copies: copies)
         let roots = Set(sources.map(\.root))
         let mains = roots.union(copies.filter { roles[$0]?.rootCopyAnswer == .activeMain }.map(\.nodeID))
         let read = try await duplicateChecker.libraryCompounds(of: mains.sorted())
