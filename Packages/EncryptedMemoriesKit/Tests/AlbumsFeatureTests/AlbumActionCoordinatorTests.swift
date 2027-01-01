@@ -70,15 +70,20 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=3#order=1")
         XCTAssertEqual(backend.listAlbumRequests, before + 9, "joining a manual refresh clears monitor proof")
 
-        let (manualRead, releaseManualRead) = await heldAlbumRead(backend, coordinator)
-        let local = Task.immediate { await coordinator.refreshCatalog(shared: false, afterChange: "c#media=4#order=1") }
-        releaseManualRead.finish()
-        _ = await manualRead.value
-        let localFresh = await local.value
-        XCTAssertTrue(localFresh)
-        XCTAssertEqual(backend.listAlbumRequests, before + 10, "manual read covers the known revision")
-        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=5#order=1")
-        XCTAssertEqual(backend.listAlbumRequests, before + 11, "manual read leaves no reusable proof")
+        for mediaRevision in [4, 5] {
+            let beforeManualRead = backend.listAlbumRequests
+            let (manualRead, releaseManualRead) = await heldAlbumRead(backend, coordinator)
+            let token = "c#media=\(mediaRevision)#order=1"
+            let local = Task.immediate { await coordinator.refreshCatalog(shared: false, afterChange: token) }
+            releaseManualRead.finish()
+            _ = await manualRead.value
+            let localFresh = await local.value
+            XCTAssertTrue(localFresh)
+            XCTAssertEqual(backend.listAlbumRequests, beforeManualRead + 1, "share the manual read")
+        }
+        let afterManualReads = backend.listAlbumRequests
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=6#order=1")
+        XCTAssertEqual(backend.listAlbumRequests, afterManualReads + 1, "later refresh reads again")
 
         let (old, release) = await heldAlbumRead(backend, coordinator)
         defer { release.finish() }

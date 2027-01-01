@@ -320,8 +320,15 @@ private final class AlbumList<Album: Sendable> {
     @ObservationIgnored private(set) var generation = 0
     @ObservationIgnored var lastAddition: UUID?
     @ObservationIgnored private var readingToken: String?
+    // Used only to identify the remote revision a running read can cover for its waiters.
+    @ObservationIgnored private var lastKnownReadToken: String?
 
     func invalidateProof() {
+        clearReusableProof()
+        lastKnownReadToken = nil
+    }
+
+    private func clearReusableProof() {
         if published.token != nil { published.token = nil }
         readingToken = nil
     }
@@ -339,8 +346,7 @@ private final class AlbumList<Album: Sendable> {
         if !isLoading, LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: published.token, to: token) {
             return true
         }
-        let previouslyPublishedToken = published.token
-        if token == nil { invalidateProof() }
+        if token == nil { clearReusableProof() }
         lastAddition = nil
         let started = generation
         let replacing = isLoading
@@ -363,9 +369,8 @@ private final class AlbumList<Album: Sendable> {
             }
         }
         readingToken = replacing ? nil : token
-        // A manual read can cover the previous remote revision for its current waiters.
-        // Its result still carries no proof for subsequent refreshes.
-        let coveredToken = token ?? (replacing ? nil : previouslyPublishedToken)
+        if let token { lastKnownReadToken = token }
+        let coveredToken = lastKnownReadToken
         isLoading = true
         do {
             let loaded = try await read()
