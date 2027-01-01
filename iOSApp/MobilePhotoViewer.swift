@@ -2197,7 +2197,8 @@ private struct MobileVideoPage: View {
             VideoPlaybackTuning.reportDuration(of: item, to: streamingAsset)
         }
         .onChange(of: transport?.failure) { _, failure in
-            if let failure { failPlayback(failure, observedError: transport?.player.currentItem?.error) }
+            guard let failure, let transport, transport.failure == failure else { return }
+            failPlayback(failure, observedError: transport.player.currentItem?.error)
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { note in
             guard let item = transport?.player.currentItem, note.object as? AVPlayerItem === item else { return }
