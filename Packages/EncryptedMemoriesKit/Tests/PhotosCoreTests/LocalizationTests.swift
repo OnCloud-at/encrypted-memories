@@ -199,7 +199,7 @@ final class LocalizationTests: XCTestCase {
                     + "diesem Gerät, außerhalb der Ende-zu-Ende-Verschlüsselung. Sie werden gelöscht, wenn du das "
                     + "ausschaltest."
             ),
-            ("widget.off", "Open the app to set up this widget.", "Öffne die App, um das Widget einzurichten."),
+            ("widget.off", "Open the app to see photos here.", "Öffne die App, um hier Fotos zu sehen."),
             (
                 "widget.onthisday.no_earlier_photos", "No memories from earlier years yet",
                 "Noch keine Erinnerungen aus früheren Jahren"
