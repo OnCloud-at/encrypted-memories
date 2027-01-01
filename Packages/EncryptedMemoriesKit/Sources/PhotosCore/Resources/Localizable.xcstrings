@@ -8819,8 +8819,8 @@
       "comment": "Shown in a widget while the Widgets switch in the app's privacy settings is off or nobody is signed in. A tap on the widget opens these privacy settings.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Open the app to set up this widget." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Öffne die App, um das Widget einzurichten." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Open the app to see photos here." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Öffne die App, um hier Fotos zu sehen." } }
       }
     },
     "widget.onthisday.open_app": {
