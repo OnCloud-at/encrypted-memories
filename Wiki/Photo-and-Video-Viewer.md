@@ -10,9 +10,9 @@ The Viewer opens photos, videos, Live Photos, and burst media without leaving th
 - Press and hold a Live Photo to play motion where supported.
 - Browse burst frames.
 - Favorite or unfavorite an item.
-- Share or export the original format. With **Remove location when sharing** on (the default), shared and exported copies have no standard GPS metadata.
+- Share or export the photo. With **Remove location when sharing** on (the default), the copy has no standard location details. A supported photo keeps portrait depth and spatial information. Formats the app cannot rewrite, such as RAW, are shared as JPEG. If the app cannot safely prepare the copy, it reports a problem. The original keeps its location.
 - Move an item to Recently Deleted, or restore it when opened from trash.
-- Open [[Media Information|Media-Information]].
+- Open [[Media Information|Media-Information]] to see photo details, people, and similar photos.
 
 Album changes are available from Library selection, not from the Viewer.
 

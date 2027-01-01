@@ -20,6 +20,8 @@ The checkmark shows which copy stays. Each device uses the same information from
 
 Select **Merge** to merge a group. Favorites and albums carry over to the copy that stays. The other copies move to [[Recently Deleted|Recently-Deleted]]. You can restore them there. Storage in Proton Drive becomes available when you empty Recently Deleted.
 
+Large groups of identical copies can also be merged if they pass the same checks.
+
 The app can transfer an attached file to the marked copy first. Each transfer waits for Low Data Mode to be off. Proton cannot add a file to a photo already in an album. The app can mark a copy that already has the file instead.
 
 ### Review Separately

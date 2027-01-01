@@ -1,6 +1,6 @@
 # Smart Search
 
-Smart Search builds an encrypted, on-device index for private discovery across the photo library.
+Smart Search builds an encrypted, on-device index for private discovery across the photo library. It also finds and groups the people in your photos on this device.
 
 ## Turn on Smart Search
 
@@ -12,7 +12,7 @@ You can choose the other model at any time. While the first model still download
 
 When the device has too little free space for the model, Smart Search shows how much space it needs. Free up space and select **Try again**.
 
-Turning Smart Search off deletes the model and the search index from this device.
+Turning Smart Search off deletes the models, the search index, and People data from this device, including names and corrections you added.
 
 ## Current search scopes
 
@@ -23,12 +23,22 @@ The app shows **Text** only when its local Apple Vision index is available. Init
 
 Descriptive searches, for example beaches or dogs, use the chosen search model. The models come from a signed model catalog. Document, barcode, and similar-image pipelines are not separate user-selectable scopes in the current app.
 
+## People
+
+With Smart Search on, open **People** in Collections on iPhone and iPad or in the sidebar on the Mac. People appear as the app checks your photos. The overview shows people found in at least three photos, plus people you have named.
+
+- Open a person to add a name and a birthday, or choose a contact. If the birthday includes a year, photo info can show how old the person was when the photo was taken.
+- Search by name. Select the suggestion with the person's picture to narrow the results, or add other search words.
+- Use **Merge With…** for two groups of the same person, or **Not This Person** for a wrong match. You can undo both.
+- Use **Set as Cover** to choose a picture. To take a person out of People, search, and photo info, choose **Hide**. Their photos stay in your library. Use **Hidden People** to show the person again.
+- The app can group someone incorrectly, especially when faces are small or people look alike.
+
 ## Work in the background
 
 - **iPhone and iPad:** The app continues the index and the search suggestions in the background only while the device charges and the system gives the app time.
 - **Mac:** The app continues them while it runs, also behind other apps.
 
-On iPhone and iPad, a model download in the background waits for Wi-Fi. While the app is open, it also uses mobile data.
+On iPhone and iPad, a search model download in the background waits for Wi-Fi. While the app is open, it can also use mobile data. The face model waits for a connection without mobile data, Personal Hotspot, or Low Data Mode.
 
 ## Search suggestions
 
@@ -51,8 +61,9 @@ Suggestion previews never show photos that the sensitive-content check did not c
 
 - Photos and search queries are not sent to a separate search service.
 - Place suggestions get their names from Apple MapKit. For this, the app sends only the rounded center of a group of photos, precise to about 1 km. See [[Settings, Cache, and Privacy|Settings-Cache-and-Privacy]].
-- Model artifacts and encrypted indexes remain on the device.
-- Signing out removes account-scoped local search data.
+- Model files and search data stay on this device. Photos, faces, and names are never uploaded for recognition.
+- When you choose a contact, the app copies their name, nickname, and birthday if available. Later changes to the contact stay in Contacts.
+- Signing out removes local search data and People data, including names and corrections.
 
 ## Hardware
 

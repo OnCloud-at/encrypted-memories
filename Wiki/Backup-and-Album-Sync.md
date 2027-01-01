@@ -49,9 +49,9 @@ The Backup page shows how many photos are not backed up yet. The orange line **N
 
 **Try again** appears while a retry can help a photo in the list. Select it to retry these photos. When nothing is left, the list shows **Nothing needs attention.**
 
-If the backup of a photo was removed from Proton Drive, select the photo in the list and choose what to do. **Back Up Again** uploads the photo again. **Keep Deleted** leaves it out of the backup.
+If a photo’s backup was removed from Proton Drive, select the photo in the list. **Back Up Again** schedules a new upload and tells you if it couldn’t add the photo. **Keep Deleted** leaves it out of the backup.
 
-On iPhone and iPad, background processing is scheduled with the operating system. iOS decides when background work runs, so backup is not guaranteed to be continuous after the app closes.
+On iPhone and iPad, the system decides when background backup runs, so it is not guaranteed to be continuous after the app closes. Backup takes priority over background search work. When the system lets a long backup continue after you leave the app, its progress appears on screen.
 
 Right after you leave the app on iPhone or iPad, backup only starts photos, including Live Photos. A video that is already uploading can still finish.
 
@@ -72,11 +72,8 @@ When iOS or iPadOS grants limited access, only selected library items can be bac
 
 ## Mac folder backup
 
-The Mac app can also watch user-selected folders. The first **Add Folder** click opens Full Disk
-Access settings. Grant access, return to Encrypted Memories, and click **Add Folder** again to
-choose the folder. The app stores a security-scoped bookmark for that selection. Renew access when
-macOS requests it. An unreadable folder or subtree stops the pass and appears as an error instead of
-being treated as empty.
+The Mac app can also watch folders that you choose. Open Settings > **Backup**, select **Add Folder**, and choose
+the folder. Renew access when macOS asks. If the app cannot read a folder, the backup shows the problem.
 
 Manual Mac photo or folder uploads are separate from continuous backup, but they use the same upload queue and duplicate protections.
 

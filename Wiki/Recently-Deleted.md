@@ -8,6 +8,8 @@ You can:
 - Restore selected items to the library.
 - Permanently delete items after confirmation when the backend permits it.
 
+When you delete or restore a backed-up edit, its original stays with it. When a backed-up photo is deleted on another device, the backup does not upload it again on its own.
+
 Photos that you take out of the backup do not appear here. Find them under **Excluded from Backup** in the Backup
 settings. An entry with a crossed-out cloud comes from an earlier version of the app and exists only on this device.
 **Restore** puts it back into the backup. **Empty Recently Deleted** only removes it from the list.

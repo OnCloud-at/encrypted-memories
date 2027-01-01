@@ -4,7 +4,7 @@ On This Day shows the photos and videos that you took on this day in earlier yea
 
 ## Open On This Day
 
-- **iPhone and iPad:** In the **Library** tab, select the calendar button **On This Day** in the top bar.
+- **iPhone and iPad:** Open **Library** and select the calendar button **On This Day** in the top bar.
 - **Mac:** With **All Photos** selected, click the calendar button **On This Day** in the toolbar.
 - **Shortcuts:** The action **Show On This Day** opens the memories of this day.
 
@@ -30,8 +30,8 @@ Select **Hide Memory** in the menu of a photo. The photo leaves On This Day at o
 
 To see your hidden memories again, open Settings:
 
-- **iPhone and iPad:** Open Settings with the account button, then **On This Day** in the **Features** section.
-- **Mac:** Open **Settings** and select **On This Day**.
+- **iPhone and iPad:** Open Settings with the account button, then **On This Day** under **Library**.
+- **Mac:** Open **Settings** > **Library** > **On This Day**.
 
 Under **Hidden Memories**, select **Show Again** next to a photo, or **Show All Again**.
 

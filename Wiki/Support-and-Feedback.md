@@ -14,12 +14,12 @@ Use the repository’s structured Bug Report form only when you can describe a r
 
 - Platform and exact device model
 - OS version
-- App version and build from Settings
+- App version and build from Settings > **About**
 - Short reproduction steps
 - Expected and actual result
 - Frequency and impact
 
-The in-app bug report screen can export a support report. Review it before attaching it.
+Open Settings > **About** > **Report a Problem** to export a support report. Review it before attaching it.
 
 Never include passwords, API keys, private links, session data, or private photo content.
 
