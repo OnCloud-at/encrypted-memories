@@ -18,16 +18,19 @@ public final class NetworkMonitor {
     /// subtle "connection restored" pulse without each platform view owning its own timer.
     public private(set) var didRecentlyRestoreConnection = false
 
+    private var observedRestorations: UInt64
     private var restoredPulseTask: Task<Void, Never>?
     private var observationTask: Task<Void, Never>?
 
     private init() {
-        apply(LibraryRuntimeState.shared.snapshot().network)
+        let snapshot = LibraryRuntimeState.shared.snapshot()
+        observedRestorations = snapshot.restoredConnections
+        apply(snapshot)
         let updates = LibraryRuntimeState.shared.updates()
         observationTask = Task { [weak self] in
             for await snapshot in updates {
                 guard !Task.isCancelled else { return }
-                self?.apply(snapshot.network)
+                self?.apply(snapshot)
             }
         }
     }
@@ -38,17 +41,18 @@ public final class NetworkMonitor {
         network.isReachable
     }
 
-    private func apply(_ network: LibraryNetworkState) {
-        let wasOnline = isOnline
-        isOnline = Self.isOnline(network)
-        canAttemptRequest = !network.isOffline
+    private func apply(_ snapshot: LibraryRuntimeSnapshot) {
+        let restored = observedRestorations != snapshot.restoredConnections
+        observedRestorations = snapshot.restoredConnections
+        isOnline = Self.isOnline(snapshot.network)
+        canAttemptRequest = !snapshot.network.isOffline
         guard isOnline else {
             restoredPulseTask?.cancel()
             didRecentlyRestoreConnection = false
             return
         }
 
-        if !wasOnline {
+        if restored {
             restoredPulseTask?.cancel()
             didRecentlyRestoreConnection = true
             restoredPulseTask = Task { @MainActor in

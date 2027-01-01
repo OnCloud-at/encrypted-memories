@@ -1,7 +1,6 @@
 import AVFoundation
 import AlbumCore
 import AppKit
-import DesignSystem
 import Foundation
 import MediaByteCache
 import MediaCache
@@ -71,6 +70,14 @@ public final class PhotoViewerModel {
     public private(set) var isLoadingAlbumMemberships = false
     public private(set) var albumMembershipFailure: ViewerAlbumMembershipFailure?
     public var canLoadAlbumMemberships: Bool { albumMembershipProvider != nil }
+    private var metadataReconnect: ConnectionLossWait.PublishedFailure?
+
+    var infoReconnect: ConnectionLossWait.PublishedFailure? {
+        guard showInfo else { return nil }
+        if metadataLoadState == .failed, metadataReconnect?.uid == current.uid { return metadataReconnect }
+        let membership = albumMembershipFailure?.reconnect
+        return membership?.uid == mutations.libraryItem.uid ? membership : nil
+    }
 
     /// Known GPS photos keep their two-line geometry while nearby metadata resolves. Photos without a proven
     /// location show their capture date immediately; normal navigation still promotes prefetched POI text.
@@ -238,17 +245,6 @@ public final class PhotoViewerModel {
         loadMetadata()
     }
 
-    func retryInfoRead(_ read: ViewerInfoRead) {
-        guard showInfo else { return }
-        switch read {
-        case .metadata:
-            placeTask?.cancel()
-            loadPhotoMetadata(afterConnectionReturn: true)
-        case .memberships:
-            loadAlbumMemberships(for: mutations.libraryItem.uid)
-        }
-    }
-
     public func refreshPlaceNames() {
         placeTask?.cancel()
         titleMetadataCoordinator.cancelAll()
@@ -273,7 +269,7 @@ public final class PhotoViewerModel {
             } catch {
                 titles = []
                 failure = ViewerAlbumMembershipFailure(
-                    cause: albumMembershipProvider.membershipReadFailureCause(error, source: source),
+                    uid: uid, cause: albumMembershipProvider.membershipReadFailureCause(error, source: source),
                     connection: connection)
             }
             guard !Task.isCancelled, let self, self.showInfo, self.mutations.libraryItem.uid == uid else { return }
@@ -286,17 +282,14 @@ public final class PhotoViewerModel {
     /// Loads metadata for the current item (only while the panel is open). Cancels on navigation.
     private func loadMetadata() {
         loadAlbumMemberships(for: mutations.libraryItem.uid)
-        loadPhotoMetadata()
-    }
-
-    private func loadPhotoMetadata(afterConnectionReturn: Bool = false) {
         metadataTask?.cancel()
+        metadataReconnect = nil
         let item = current
         // A cached failure is final only after the Info repeated the read; until then the Info reads once more.
-        if !afterConnectionReturn, let resolution = titleMetadataCoordinator.state(for: item.uid).resolution,
+        if let resolution = titleMetadataCoordinator.state(for: item.uid).resolution,
             !(resolution.metadataLoadFailed && titleMetadataCoordinator.canRereadForInfo(item.uid))
         {
-            metadataLoadState = resolution.metadataLoadState
+            publishInfoMetadata(resolution, for: item.uid)
             return
         }
         metadataLoadState = .loading
@@ -306,17 +299,17 @@ public final class PhotoViewerModel {
         }
         metadataTask = Task { [weak self, titleMetadataCoordinator] in
             guard infoIsOpen() else { return }
-            let resolution =
-                if afterConnectionReturn {
-                    await titleMetadataCoordinator.resolveAfterConnectionReturn(item)
-                } else {
-                    await titleMetadataCoordinator.resolveForInfo(item, infoIsOpen: infoIsOpen)
-                }
+            let resolution = await titleMetadataCoordinator.resolveForInfo(item, infoIsOpen: infoIsOpen)
             guard !Task.isCancelled, infoIsOpen(), let self else { return }
-            self.metadataLoadState = resolution.metadataLoadState
+            self.publishInfoMetadata(resolution, for: item.uid)
             // The title reads the same coordinator state: a repeat that succeeded gives it the place name too.
             self.titleMetadataState = .resolved(resolution)
         }
+    }
+
+    private func publishInfoMetadata(_ resolution: ViewerTitleMetadataResolution, for uid: PhotoUID) {
+        metadataLoadState = resolution.metadataLoadState
+        metadataReconnect = ConnectionLossWait.PublishedFailure(uid: uid, after: resolution.reconnectAfter)
     }
 
     /// Resolves the current headline and prefetches a bounded neighbor window. The coordinator owns the one

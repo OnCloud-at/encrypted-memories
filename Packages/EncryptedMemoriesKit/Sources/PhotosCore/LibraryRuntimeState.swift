@@ -134,7 +134,7 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
     public var isOnExternalPower: Bool
     public var network: LibraryNetworkState
     // Keep the transition in the latest snapshot so a delayed reader can still see it.
-    fileprivate(set) var restoredConnections: UInt64 = 0
+    public fileprivate(set) var restoredConnections: UInt64 = 0
     public var executionOpportunity: LibraryExecutionOpportunity
     /// The work that a background window runs now. Only `BackgroundWorkScheduler` writes it. In the background, work of
     /// the library runs only while its rank is in this set.
@@ -307,6 +307,7 @@ public final class LibraryRuntimeState: @unchecked Sendable {
                     generation: generation
                 )
                 : LibraryRuntimeSnapshot(generation: generation)
+            current.restoredConnections = old.restoredConnections
             for continuation in subscribers() { continuation.yield(current) }
             return current
         }

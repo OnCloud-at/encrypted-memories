@@ -253,13 +253,9 @@ public struct PhotoViewerView: View {
                         library: similarPhotos.library, search: similarPhotos.search, onOpen: similarPhotos.open)
                 }
             }
-            .retryViewerInfoOnConnectionReturn(
-                uid: model.current.uid,
-                metadata: model.showInfo ? model.titleMetadataState.resolution?.reconnectAfter : nil,
-                memberships: model.showInfo ? model.albumMembershipFailure?.reconnectAfter : nil
-            ) { [uid = model.current.uid] read in
-                if model.current.uid == uid { model.retryInfoRead(read) }
-            }
+            .retryOnConnectionReturn(
+                after: model.infoReconnect, current: { model.infoReconnect }, retry: model.retryMetadata
+            )
             .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
         }
         // Previous, Next and Close are native View menu commands with their key equivalents. While the

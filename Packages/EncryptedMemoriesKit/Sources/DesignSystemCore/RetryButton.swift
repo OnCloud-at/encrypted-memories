@@ -65,23 +65,16 @@ public struct RetryButton: View {
 }
 
 public extension View {
-    func retryViewerInfoOnConnectionReturn(
-        uid: PhotoUID, generation: UInt64 = 0, metadata: ConnectionLossWait.RestorationToken?,
-        memberships: ConnectionLossWait.RestorationToken?,
-        retry: @escaping @MainActor (ViewerInfoRead) async -> Void
+    func retryOnConnectionReturn(
+        after failure: ConnectionLossWait.PublishedFailure?,
+        current: @escaping @MainActor () -> ConnectionLossWait.PublishedFailure?,
+        retry: @escaping @MainActor () -> Void
     ) -> some View {
-        retryOnConnectionReturn(uid: uid, generation: generation, after: metadata) { await retry(.metadata) }
-            .retryOnConnectionReturn(uid: uid, generation: generation, after: memberships) { await retry(.memberships) }
-    }
-
-    private func retryOnConnectionReturn(
-        uid: PhotoUID, generation: UInt64, after token: ConnectionLossWait.RestorationToken?,
-        retry: @escaping @MainActor () async -> Void
-    ) -> some View {
-        task(id: ConnectionReturnTaskID(uid: uid, token: token, generation: generation)) {
-            guard let token, await ConnectionLossWait.shared.waitForRestoration(after: token), !Task.isCancelled
+        task(id: failure) { @MainActor in
+            guard let failure, await ConnectionLossWait.shared.waitForRestoration(after: failure.after),
+                !Task.isCancelled
             else { return }
-            await retry()
+            failure.retry(ifStillShown: current(), action: retry)
         }
     }
 
@@ -97,16 +90,4 @@ public extension View {
             Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
         }
     }
-}
-
-/// Each Info read owns its wait and only replaces its own result when the connection comes back.
-public enum ViewerInfoRead: Sendable {
-    case metadata
-    case memberships
-}
-
-private struct ConnectionReturnTaskID: Equatable {
-    let uid: PhotoUID
-    let token: ConnectionLossWait.RestorationToken?
-    let generation: UInt64
 }

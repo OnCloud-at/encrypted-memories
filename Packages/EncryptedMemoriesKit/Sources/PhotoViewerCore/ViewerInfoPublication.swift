@@ -3,16 +3,16 @@ import PhotosCore
 
 public struct ViewerAlbumMembershipFailure: Sendable {
     public let canRetry: Bool
-    public let reconnectAfter: ConnectionLossWait.RestorationToken?
+    public let reconnect: ConnectionLossWait.PublishedFailure?
 
-    public init(cause: FailureCause?, connection: ConnectionLossWait.RestorationToken?) {
+    public init(uid: PhotoUID, cause: FailureCause?, connection: ConnectionLossWait.RestorationToken?) {
         // The caller drops cancelled viewers. A provider that cancels a visible request still allows Try again.
         canRetry =
             FailurePolicy.resolve(
                 cause == .cancelled ? .unknown : cause ?? .unknown, situation: .awaitedByPerson, safety: .safeRead,
                 retriesExhausted: true
             ).retry == .manual
-        reconnectAfter = cause == .network ? connection : nil
+        reconnect = ConnectionLossWait.PublishedFailure(uid: uid, after: cause == .network ? connection : nil)
     }
 }
 

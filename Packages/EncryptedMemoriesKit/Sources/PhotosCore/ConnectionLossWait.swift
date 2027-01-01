@@ -15,6 +15,24 @@ public struct ConnectionLossWait: Sendable {
         fileprivate let returns: UInt64
     }
 
+    /// One failure as published by a viewer. Reads sharing a restoration counter still have distinct failures.
+    public struct PublishedFailure: Equatable, Sendable {
+        public let uid: PhotoUID
+        public let after: RestorationToken
+        private let publication = UUID()
+
+        public init?(uid: PhotoUID, after: RestorationToken?) {
+            guard let after else { return nil }
+            self.uid = uid
+            self.after = after
+        }
+
+        @MainActor public func retry(ifStillShown current: Self?, action: () -> Void) {
+            guard self == current else { return }
+            action()
+        }
+    }
+
     /// How long requests wait for the network, counted once from the loss.
     public static let limit: Duration = .seconds(20)
     /// The path monitor can report a loss after the first requests failed.

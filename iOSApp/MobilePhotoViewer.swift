@@ -86,6 +86,7 @@ struct MobilePhotoViewer: View {
     @State private var metadataLoadState: PhotoMetadataLoadState = .idle
     @State private var metadataRequestGeneration: UInt64 = 0
     @State private var activeInfoRun: MetadataTaskID?
+    @State private var metadataReconnect: ConnectionLossWait.PublishedFailure?
     @State private var albumAddRequest: AlbumAddRequest?
     @State private var albumTitles: [String] = []
     @State private var isLoadingAlbumMemberships = false
@@ -338,8 +339,6 @@ struct MobilePhotoViewer: View {
         // compact widths. The immersive viewer, its pager and its gestures stay mounted in both cases.
         .inspector(isPresented: $showInfo) {
             if let item = currentBaseItem {
-                let run = metadataTaskID
-                let canReconnect = showInfo && activeInfoRun == run
                 MobileViewerInfoSheet(
                     item: item,
                     metadataLoadState: metadataLoadState,
@@ -370,11 +369,9 @@ struct MobilePhotoViewer: View {
                         .disabled(selection.isBusy)
                     }
                 }
-                .retryViewerInfoOnConnectionReturn(
-                    uid: item.uid, generation: run.generation,
-                    metadata: canReconnect ? titleMetadataState.resolution?.reconnectAfter : nil,
-                    memberships: canReconnect ? albumMembershipFailure?.reconnectAfter : nil
-                ) { await retryInfoRead($0, run: run) }
+                .retryOnConnectionReturn(
+                    after: infoReconnect, current: { infoReconnect }, retry: retryCurrentMetadata
+                )
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
                 // A compact inspector is itself a sheet. Let it leave before presenting the viewer.
                 .onDisappear(perform: presentMatches)
@@ -880,9 +877,17 @@ struct MobilePhotoViewer: View {
         MetadataTaskID(uid: currentBaseItem?.uid, generation: metadataRequestGeneration)
     }
 
+    private var infoReconnect: ConnectionLossWait.PublishedFailure? {
+        guard showInfo, activeInfoRun == metadataTaskID, let uid = mutations?.libraryItem.uid else { return nil }
+        if metadataLoadState == .failed, metadataReconnect?.uid == uid { return metadataReconnect }
+        let membership = albumMembershipFailure?.reconnect
+        return membership?.uid == uid ? membership : nil
+    }
+
     private func resolveCurrentTitleMetadata() async {
         titleMetadataCoordinator.prepare(items: items, around: index)
         metadataLoadState = .idle
+        metadataReconnect = nil
         albumTitles = []
         albumMembershipFailure = nil
         guard let item = mutations?.libraryItem else { return }
@@ -907,7 +912,7 @@ struct MobilePhotoViewer: View {
             isCurrent: { metadataTaskID == run && mutations?.libraryItem.uid == uid },
             publishMetadata: { applyMetadataResolution($0, for: uid) },
             publishMemberships: {
-                applyAlbumMembershipResult($0, provider: albums, source: source, connection: connection)
+                applyAlbumMembershipResult($0, uid: uid, provider: albums, source: source, connection: connection)
             }
         )
     }
@@ -915,6 +920,7 @@ struct MobilePhotoViewer: View {
     private func applyMetadataResolution(_ resolution: ViewerTitleMetadataResolution, for uid: PhotoUID) {
         titleMetadataState = .resolved(resolution)
         metadataLoadState = resolution.metadataLoadState
+        metadataReconnect = ConnectionLossWait.PublishedFailure(uid: uid, after: resolution.reconnectAfter)
         guard let metadata = resolution.metadata else { return }
         let resolvedKind = VideoContentSniffer.kind(mimeType: metadata.mimeType)
         if resolvedKind != .unknown {
@@ -926,27 +932,6 @@ struct MobilePhotoViewer: View {
         guard let uid = currentBaseItem?.uid else { return }
         titleMetadataCoordinator.invalidate(uid)
         metadataRequestGeneration &+= 1
-    }
-
-    private func retryInfoRead(_ read: ViewerInfoRead, run: MetadataTaskID) async {
-        guard let item = mutations?.libraryItem else { return }
-        func canPublish() -> Bool {
-            !Task.isCancelled && showInfo && metadataTaskID == run && mutations?.libraryItem.uid == item.uid
-        }
-        guard canPublish() else { return }
-        switch read {
-        case .metadata:
-            let resolution = await titleMetadataCoordinator.resolveAfterConnectionReturn(item)
-            guard canPublish() else { return }
-            applyMetadataResolution(resolution, for: item.uid)
-        case .memberships:
-            let albums = libraryModel.facade?.albums
-            let source = libraryModel.backend
-            let connection = ConnectionLossWait.shared.restorationToken
-            let result = await Self.albumTitles(of: item.uid, in: albums)
-            guard canPublish() else { return }
-            applyAlbumMembershipResult(result, provider: albums, source: source, connection: connection)
-        }
     }
 
     private static func albumTitles(
@@ -962,7 +947,7 @@ struct MobilePhotoViewer: View {
 
     @MainActor
     private func applyAlbumMembershipResult(
-        _ result: Result<[String], Error>?, provider: (any PhotoAlbumMembershipProviding)?,
+        _ result: Result<[String], Error>?, uid: PhotoUID, provider: (any PhotoAlbumMembershipProviding)?,
         source: (any Sendable)?, connection: ConnectionLossWait.RestorationToken?
     ) {
         isLoadingAlbumMemberships = false
@@ -973,7 +958,7 @@ struct MobilePhotoViewer: View {
         case .failure(let error):
             albumTitles = []
             albumMembershipFailure = ViewerAlbumMembershipFailure(
-                cause: provider?.membershipReadFailureCause(error, source: source), connection: connection)
+                uid: uid, cause: provider?.membershipReadFailureCause(error, source: source), connection: connection)
         case nil:
             albumTitles = []
             albumMembershipFailure = nil
