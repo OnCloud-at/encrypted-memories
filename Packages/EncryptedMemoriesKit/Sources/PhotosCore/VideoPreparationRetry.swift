@@ -37,9 +37,12 @@ public enum VideoPreparationRetry {
             } catch {
                 try Task.checkCancellation()
                 guard !(error is VideoStreamError) else { throw error }
-                let delay = retriedAfterReturn ? nil : nextDelay(after: error, retries: retries, delays: delays)
-                if let restoration, let onConnectionFailure,
-                    ConnectionLossWait.readFailureCause(error, source: source) == .network,
+                let networkFailure =
+                    restoration != nil && ConnectionLossWait.readFailureCause(error, source: source) == .network
+                let delay =
+                    retriedAfterReturn && networkFailure
+                    ? nil : nextDelay(after: error, retries: retries, delays: delays)
+                if let restoration, let onConnectionFailure, networkFailure,
                     connection.isOfflineOrRestored(since: restoration) || delay == nil
                 {
                     onConnectionFailure()

@@ -90,6 +90,26 @@ final class VideoFailureRetryTests: XCTestCase {
     }
 
     @MainActor
+    func testARateLimitAfterTheConnectionReturnsStillRetriesSilently() async throws {
+        let runtime = LibraryRuntimeState.shared
+        let previousNetwork = runtime.snapshot().network
+        runtime.update { $0.network = .init(isReachable: false) }
+        defer { runtime.update { $0.network = previousNetwork } }
+        let streamer = ScriptedStreamProvider(steps: [
+            .returnConnection, .fail(Self.rateLimit), .fail(Self.codec),
+        ])
+        let wait = ControlledWait()
+        let model = try makeModel(streamer: streamer, wait: wait)
+        model.start()
+
+        for await count in Observations({ model.finishedLoadCount }) where count == 1 { break }
+        let calls = await streamer.calls
+        XCTAssertEqual(calls, 3)
+        XCTAssertEqual(wait.requested, [.seconds(3)])
+        XCTAssertEqual(model.videoState, .failed(.unsupportedCodec))
+    }
+
+    @MainActor
     func testAProviderCancellationLeavesTheVisibleVideoWithAnError() async throws {
         let streamer = ScriptedStreamProvider(failures: [CancellationError()])
         let wait = ControlledWait()
