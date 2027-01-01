@@ -11,7 +11,7 @@ body:
 
         GitHub Issues are only for reproducible bugs. For setup or usage questions, read the [Encrypted Memories Wiki](https://github.com/OnCloud-at/encrypted-memories/wiki).
 
-        Before you continue, [search open and closed issues](https://github.com/OnCloud-at/encrypted-memories/issues?q=is%3Aissue) for the same problem. Automated triage may send redacted excerpts from this public issue and selected public issues to the configured external HTTPS model endpoint. Never include personal, confidential, or sensitive data.
+        Before you continue, [search open and closed issues](https://github.com/OnCloud-at/encrypted-memories/issues?q=is%3Aissue) for the same problem. Never include personal, confidential, or sensitive data in this public issue.
 
   - type: checkboxes
     id: checks
@@ -21,8 +21,6 @@ body:
         - label: I searched open and closed issues and did not find the same problem.
           required: true
         - label: I removed personal, confidential, and sensitive data.
-          required: true
-        - label: I acknowledge that redacted excerpts from this public issue and selected public issues may be sent to the configured external HTTPS model endpoint for automatic triage.
           required: true
         - label: This is a reproducible bug, not a usage question.
           required: true

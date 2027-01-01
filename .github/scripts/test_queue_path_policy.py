@@ -117,7 +117,7 @@ class UiEndToEndTests(unittest.TestCase):
             ('iOSTests/ListTests.swift', False, 'the iOS hosted tests, not the UI tests'),
             ('CONTRIBUTING.md', False, 'repository documentation'),
             ('.github/ISSUE_TEMPLATE/bug.yml', False, 'an issue template'),
-            ('.github/scripts/test_triage_issue.py', False, 'a GitHub automation script'),
+            ('.github/scripts/test_check_test_rules.py', False, 'a GitHub automation script'),
         ]
         for path, needed, rule in rows:
             with self.subTest(path=path, rule=rule):
@@ -234,7 +234,7 @@ class UiRuleUnitTests(unittest.TestCase):
                      'BuildSupport/entitlements.plist', 'Branding/logo.svg', 'Tools/lint.py',
                      'TestFlight/notes.md', 'docs/guide.md',
                      '.github/ISSUE_TEMPLATE/bug.yml', '.github/PULL_REQUEST_TEMPLATE.md',
-                     '.github/scripts/test_triage_issue.py', '.github/actions/other/action.yml',
+                     '.github/scripts/test_check_test_rules.py', '.github/actions/other/action.yml',
                      'scripts/verify-swift-style.sh', 'scripts/another-tool.sh',
                      'Packages/EncryptedMemoriesKit/Sources/AccountStateCore/State.swift',
                      'Packages/EncryptedMemoriesKit/Sources/DeviceRootAppleAdapter/Adapter.swift',
