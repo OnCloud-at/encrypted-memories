@@ -1238,13 +1238,12 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal ["EncryptedMemoriesMobileTests", "EncryptedMemoriesMobileUITests"], scheme.fetch("test").fetch("targets")
   end
 
-  def test_xcode_cache_measurement_has_only_one_writer
+  def test_xcode_cache_has_only_one_writer
     ios = @workflow.fetch("jobs").fetch("ios-verification").fetch("steps")
       .find { |step| step["uses"] == "./.github/actions/prepare-apple-build" }
     macos = @workflow.fetch("jobs").fetch("macos-verification").fetch("steps")
       .find { |step| step["uses"] == "./.github/actions/prepare-apple-build" }
     assert_equal "false", macos.fetch("with").fetch("save-cache")
-    refute macos.fetch("with").fetch("measure-cache", false)
     # A queue run saves nothing: its cache would belong to its own temporary branch, which no other run reads.
     package = @workflow.fetch("jobs").fetch("package-verification").fetch("steps")
       .find { |step| step["uses"] == "./.github/actions/prepare-apple-build" }
@@ -1254,7 +1253,6 @@ class PullRequestWorkflowTests < Minitest::Test
         assert_equal expected, evaluate(saves, {"github.event_name" => event}), "#{event}: #{saves}"
       end
     end
-    assert_includes ios.fetch("with").fetch("measure-cache"), "inputs.measure_cache"
     action = YAML.load_file(File.join(WORKFLOWS, "../actions/prepare-apple-build/action.yml"), aliases: true)
     ["Save resolved SwiftPM dependencies", "Save resolved Xcode dependencies"].each do |name|
       save = action.fetch("runs").fetch("steps").find { |step| step["name"] == name }
@@ -1417,13 +1415,6 @@ class PullRequestWorkflowTests < Minitest::Test
     end
   end
 
-  def diagnostic_steps
-    steps = @workflow.fetch("jobs").fetch("ios-ui-verification").fetch("steps")
-    [steps.find { |step| step["name"] == "Configure UI latency diagnostics" },
-      steps.find { |step| step["id"] == "ui" },
-      steps.find { |step| step["name"] == "Retain UI latency diagnostics" }]
-  end
-
   # A deliberate, narrow exception to "do not search source files in tests": this CI contract finds the darwin-only
   # Python tests, so a new one cannot skip silently on Ubuntu. It reads decorator statements only, also when a
   # decorator is split over lines; parentheses inside its strings would confuse the line counting.
@@ -1525,54 +1516,6 @@ class PullRequestWorkflowTests < Minitest::Test
       refute item.key?("continue-on-error"), "The #{name} must not set continue-on-error"
     end
   end
-
-  def test_ui_diagnostics_default_to_disabled
-    inputs = (@workflow["on"] || @workflow.fetch(true)).fetch("workflow_dispatch").fetch("inputs")
-    diagnostics = inputs.fetch("collect_ui_diagnostics", {})
-    assert_equal "boolean", diagnostics["type"]
-    assert_equal false, diagnostics["default"]
-  end
-
-  def test_ui_diagnostics_skip_default_and_non_dispatch_runs
-    configure, ui, upload = diagnostic_steps
-    refute ui.fetch("env").key?("IOS_TEST_DIAGNOSTICS_PATH"), "The test command must not enable collection unconditionally"
-    refute_nil configure
-    ["pull_request", "merge_group", "workflow_dispatch"].each do |event|
-      [nil, false, true].each do |opt_in|
-        next if event == "workflow_dispatch" && opt_in == true
-        context = {"github.event_name" => event, "inputs.collect_ui_diagnostics" => opt_in}
-        refute evaluate(configure.fetch("if"), context), "Unexpected collector for #{event}, opt-in #{opt_in.inspect}"
-        refute evaluate(upload.fetch("if"), context), "Unexpected upload for #{event}, opt-in #{opt_in.inspect}"
-      end
-    end
-  end
-
-  def test_ui_diagnostics_collect_and_retain_only_on_opted_in_dispatch
-    configure, ui, upload = diagnostic_steps
-    refute_nil configure
-    refute_nil upload
-    context = {"github.event_name" => "workflow_dispatch", "inputs.collect_ui_diagnostics" => true}
-    assert evaluate(configure.fetch("if"), context)
-    assert evaluate(upload.fetch("if"), context)
-    assert_equal true, configure["continue-on-error"], "Diagnostic setup errors must not fail the UI job"
-    assert_equal true, upload.fetch("continue-on-error")
-    assert_equal 7, upload.fetch("with").fetch("retention-days")
-    assert_equal "warn", upload.fetch("with").fetch("if-no-files-found")
-    Dir.mktmpdir("ui-diagnostic-workflow") do |directory|
-      context["runner.temp"] = directory
-      environment_file = File.join(directory, "github-env")
-      variables = configure.fetch("env").transform_values do |value|
-        value.gsub(/\$\{\{.*?\}\}/) { |expression| evaluate(expression, context).to_s }
-      end
-      output, status = Open3.capture2e(variables.merge("GITHUB_ENV" => environment_file), "bash", "-c", configure.fetch("run"))
-      assert status.success?, output
-      exported = File.readlines(environment_file, chomp: true).to_h { |line| line.split("=", 2) }
-      expected_path = upload.fetch("with").fetch("path").gsub(/\$\{\{.*?\}\}/) { |expression| evaluate(expression, context).to_s }
-      assert_equal expected_path, exported.fetch("IOS_TEST_DIAGNOSTICS_PATH")
-      refute ui.fetch("env").key?("IOS_TEST_DIAGNOSTICS_PATH"), "The test command must retain the conditional exported value"
-    end
-  end
-
 
   # A GitHub outage or a package host that times out fails a setup step for a moment. The SDK restore and both package
   # graph resolves run up to three times with a delay; a failure that repeats still fails the step.
