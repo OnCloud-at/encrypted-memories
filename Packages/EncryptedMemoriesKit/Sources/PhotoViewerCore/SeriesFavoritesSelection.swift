@@ -66,6 +66,11 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
         favoriteUIDs = Set(recorded)
     }
 
+    /// The caller has successfully read that there is no committed choice. Keep the person's marks.
+    public mutating func unlockFavorites() {
+        favoritesLocked = false
+    }
+
     public mutating func toggleFavorite(_ uid: PhotoUID) {
         guard canKeepOnlyFavorites, !favoritesLocked, items.contains(where: { $0.uid == uid }) else { return }
         if favoriteUIDs.remove(uid) == nil { favoriteUIDs.insert(uid) }

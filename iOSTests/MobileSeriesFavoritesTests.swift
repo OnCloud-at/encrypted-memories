@@ -114,6 +114,25 @@ final class MobileSeriesFavoritesTests: XCTestCase {
         XCTAssertEqual(probe.keepOnlyCalls, [[original], [original]])
     }
 
+    @MainActor func testTryAgainUsesTheMarksAfterACommittedChoiceReturnsToCopying() async {
+        let probe = FlowProbe()
+        let marked = probe.items[0].uid
+        probe.committed = [marked]
+        probe.injectedFailure = SeriesDissolutionError.copyNotConfirmed
+        let model = probe.makeModel(canKeepOnlyFavorites: true)
+        await model.restoreCommittedFavorites()
+        XCTAssertTrue(model.selection.favoritesLocked)
+
+        await model.keepOnlyMarkedFavorites()
+
+        XCTAssertFalse(model.selection.favoritesLocked)
+        XCTAssertEqual(model.selection.orderedFavoriteUIDs, [marked])
+        probe.injectedFailure = nil
+        await model.keepOnlyMarkedFavorites()
+        XCTAssertEqual(probe.keepOnlyCalls, [[marked], [marked]])
+        XCTAssertEqual(probe.finished, [true])
+    }
+
     @MainActor func testFailureAlertUsesOnlyItsTypedReason() async {
         let probe = FlowProbe()
         probe.injectedFailure = SeriesDissolutionError.copyNotConfirmed
@@ -346,6 +365,7 @@ final class MobileSeriesFavoritesTests: XCTestCase {
                     throw SeriesDissolutionError.copyNotConfirmed
                 }
                 if injectedFailure as? SeriesDissolutionError == .trashNotConfirmed { committed = favoriteUIDs }
+                if injectedFailure as? SeriesDissolutionError == .copyNotConfirmed { committed = nil }
                 if let injectedFailure { throw injectedFailure }
                 // The model records each report on the main actor, so let those hops land before this call returns.
                 try? await Task.sleep(for: .milliseconds(50))

@@ -116,7 +116,11 @@ final class MobileSeriesFavoritesModel: Identifiable {
     func restoreCommittedFavorites() async {
         guard selection.canKeepOnlyFavorites else { return }
         do {
-            if let recorded = try await committedFavorites() { selection.lockFavorites(recorded) }
+            if let recorded = try await committedFavorites() {
+                selection.lockFavorites(recorded)
+            } else {
+                selection.unlockFavorites()
+            }
         } catch {
             selection.lockFavorites([])
             operation = .failed(SeriesFailurePresentation(error: SeriesDissolutionError.libraryUnavailable))
