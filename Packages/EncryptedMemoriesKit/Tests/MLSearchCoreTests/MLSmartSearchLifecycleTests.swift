@@ -3915,6 +3915,48 @@ import Vision
         #expect(!results.isEmpty)
     }
 
+    @MainActor @Test func similarPhotosResumeAfterTheIndexLosesAdmission() async throws {
+        let payload = Data("model-similar-photos".utf8)
+        let (entry, url) = downloadableEntry(id: "model-a", payload: payload)
+        let source = uid("a")
+        let match = uid("b")
+        let runtime = LibraryRuntimeState()
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [source, match],
+            runtime: runtime)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        harness.provider.embedder.setEmbeddingIndex(0, for: source)
+        harness.provider.embedder.setEmbeddingIndex(0, for: match)
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        try #require(await waitForCompleteIndex(harness, total: 2))
+
+        let photos = [source, match].map { PhotoItem(uid: $0, captureTime: .now, mediaType: "image/jpeg") }
+        let library = TimelineSnapshot(orderedItems: photos)
+        let controller = MLSmartSearchController(lifecycle: harness.lifecycle)
+        let attempts = CommitCounter()
+        let (interruption, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let lookup = Task {
+            defer { signal.finish() }
+            return await InMemoryMLIndexStore.$checkVectorAdmission.withValue({ check in
+                guard attempts.value == 0 else { return check() }
+                attempts.increment()
+                runtime.update { $0.memoryPressure = .critical }
+                let admitted = check()
+                #expect(!admitted)
+                signal.yield()
+                return admitted
+            }) {
+                await controller.similarPhotoUIDs(to: source, in: library)
+            }
+        }
+        var events = interruption.makeAsyncIterator()
+        #expect(await events.next() != nil)
+        runtime.update { $0.memoryPressure = .normal }
+        #expect(await lookup.value == [match])
+        await harness.lifecycle.shutdown()
+    }
+
     @Test func repeatedSimilarPhotosReuseOnlyTheCurrentLibraryAndIndex() async throws {
         let payload = Data("model-similar-photos".utf8)
         let (entry, url) = downloadableEntry(id: "model-a", payload: payload)

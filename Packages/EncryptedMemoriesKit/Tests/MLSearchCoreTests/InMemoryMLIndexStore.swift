@@ -15,6 +15,7 @@ public final class InMemoryMLIndexStore: MLIndexStore, @unchecked Sendable {
     private var failuresByDescriptor: [MLModelDescriptor: [PhotoUID: MLIndexFailureRecord]] = [:]
     private var generations: [MLModelDescriptor: UInt64] = [:]
     private var failureReads = 0
+    @TaskLocal static var checkVectorAdmission: (@Sendable (() -> Bool) -> Bool)?
     private let lock = NSLock()
 
     /// Library-wide failure reads, which a planned pass and the suppression state each cost once.
@@ -118,7 +119,10 @@ public final class InMemoryMLIndexStore: MLIndexStore, @unchecked Sendable {
                 block = MLVectorBlock(descriptor: descriptor)
                 block.reserveCapacity(maximumRows)
             }
-            if block.isEmpty, !shouldContinue() { throw CancellationError() }
+            if block.isEmpty {
+                let admitted = Self.checkVectorAdmission?(shouldContinue) ?? shouldContinue()
+                if !admitted { throw CancellationError() }
+            }
             _ = block.append(uid: record.uid, vector: record.vector)
         }
         if !block.isEmpty { try body(block) }
