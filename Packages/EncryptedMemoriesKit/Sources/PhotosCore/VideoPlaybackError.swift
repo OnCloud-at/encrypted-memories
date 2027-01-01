@@ -119,40 +119,15 @@ public enum VideoPlaybackError: Error, Equatable, Sendable {
     /// changes its network. An error outside the URL domain is decided by its class.
     public static func repeatCannotHelp(_ error: any Error) -> Bool {
         if FailureCancellation.isCancellation(error) { return true }
-        let outer = error as NSError
-        if firstURLError(in: outer, matching: { noNetworkURLErrorCodes.contains($0.code) }) != nil { return true }
-        return outer.domain == NSURLErrorDomain && !recoverableURLErrorCodes.contains(outer.code)
-    }
-
-    package static func classifyPlaybackFailure(_ error: any Error) -> Self {
-        let failure = classify(error)
-        if case .playerItemFailed = failure, isPlaybackConnectionFailure(error) { return .networkUnavailable }
-        return failure
-    }
-
-    /// Only a native failure that carries a URL connection loss can restart an already playing stream.
-    public static func reconnectFailure(
-        _ error: (any Error)?, uid: PhotoUID, after token: ConnectionLossWait.RestorationToken?
-    ) -> ConnectionLossWait.PublishedFailure? {
-        guard let error, let token, isPlaybackConnectionFailure(error),
-            classifyPlaybackFailure(error) == .networkUnavailable
-        else { return nil }
-        return ConnectionLossWait.PublishedFailure(uid: uid, after: token)
-    }
-
-    private static func isPlaybackConnectionFailure(_ error: any Error) -> Bool {
-        guard let cause = firstURLError(in: error as NSError, matching: { _ in true }) else { return false }
-        return ConnectionLossWait.isConnectionFailure(cause)
-    }
-
-    private static func firstURLError(in error: NSError, matching matches: (NSError) -> Bool) -> NSError? {
-        var current: NSError? = error
-        for _ in 0..<5 {
-            guard let cause = current else { return nil }
-            if cause.domain == NSURLErrorDomain, matches(cause) { return cause }
-            current = cause.userInfo[NSUnderlyingErrorKey] as? NSError
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let ns = current, depth < 5 {
+            if ns.domain == NSURLErrorDomain, noNetworkURLErrorCodes.contains(ns.code) { return true }
+            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
         }
-        return nil
+        let outer = error as NSError
+        return outer.domain == NSURLErrorDomain && !recoverableURLErrorCodes.contains(outer.code)
     }
 
     private static let noNetworkURLErrorCodes: Set<Int> = [

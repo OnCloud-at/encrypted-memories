@@ -3,26 +3,6 @@ import XCTest
 @testable import PhotosCore
 
 final class SharedFailureMappingTests: XCTestCase {
-    func testOnlyAProvenConnectionBreakClassifiesAnInterruptedPlayerAsOffline() {
-        func playerFailure(_ underlying: URLError.Code) -> NSError {
-            NSError(
-                domain: "AVFoundationErrorDomain", code: -11800,
-                userInfo: [NSUnderlyingErrorKey: URLError(underlying)])
-        }
-        XCTAssertEqual(
-            VideoPlaybackError.classifyPlaybackFailure(playerFailure(.networkConnectionLost)), .networkUnavailable)
-        XCTAssertEqual(
-            VideoPlaybackError.classify(playerFailure(.networkConnectionLost)), .playerItemFailed(detail: "AV-11800"))
-        for refusal in [URLError.Code.serverCertificateUntrusted, .userAuthenticationRequired, .timedOut] {
-            XCTAssertEqual(
-                VideoPlaybackError.classifyPlaybackFailure(playerFailure(refusal)),
-                .playerItemFailed(detail: "AV-11800"))
-        }
-        XCTAssertEqual(
-            VideoPlaybackError.classifyPlaybackFailure(NSError(domain: "AVFoundationErrorDomain", code: -11800)),
-            .playerItemFailed(detail: "AV-11800"))
-    }
-
     func testVideoAndExportCauses() {
         XCTAssertNil(VideoPlaybackError.timedOut.userMessage)
         XCTAssertEqual(VideoPlaybackError.authExpired.userMessage, L10n.string("auth.sign_in_again"))

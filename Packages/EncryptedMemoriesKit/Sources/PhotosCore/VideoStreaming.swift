@@ -21,6 +21,11 @@ public final class StreamingVideoAsset: @unchecked Sendable {
     /// The loader behind this asset, when it can size its read-ahead from the playback duration.
     public var readAheadTuning: (any VideoStreamReadAheadTuning)? { retained as? any VideoStreamReadAheadTuning }
 
+    /// The terminal failed block read of this asset, when the loader proved a lost connection.
+    public var playbackInterruption: ConnectionLossWait.PublishedFailure? {
+        (retained as? any VideoStreamInterruptionReporting)?.playbackInterruption
+    }
+
     /// Ends this player's loader work even when a running task still retains the loader.
     public func close() {
         let shouldClose = lock.withLock {
@@ -37,6 +42,11 @@ public final class StreamingVideoAsset: @unchecked Sendable {
 /// Closes only the work owned by one streaming asset, never its account's shared admission gate.
 public protocol VideoStreamLifetime: AnyObject, Sendable {
     func close()
+}
+
+/// Publishes connection evidence when a failed demand read is delivered to the player.
+public protocol VideoStreamInterruptionReporting: AnyObject, Sendable {
+    var playbackInterruption: ConnectionLossWait.PublishedFailure? { get }
 }
 
 /// A resource loader that sizes its read-ahead from the clip's own bitrate.

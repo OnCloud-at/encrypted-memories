@@ -44,8 +44,8 @@ public final class VideoPlaybackController {
     private var currentUID: PhotoUID?
     private var isStreaming = false
     private var hasStartedPlayback = false
-    private var playbackConnection: ConnectionLossWait.RestorationToken?
-    private let connection: ConnectionLossWait?
+    private var recovery = PlaybackRecoveryIntent()
+    private let recoverOnReconnect: Bool
     private var attachmentGeneration: UInt64 = 0
     /// The number of players that were ever attached. It only grows, so a test sees an attachment that a later
     /// teardown removed again.
@@ -68,7 +68,7 @@ public final class VideoPlaybackController {
         diagnostics: VideoPlaybackDiagnosticSink? = nil
     ) {
         startupDeadline = firstFrameDeadline
-        connection = recoverOnReconnect ? ConnectionLossWait(state: runtimeState) : nil
+        self.recoverOnReconnect = recoverOnReconnect
         playbackHold = LibraryRuntimeActivityHold(.videoPlayback, runtimeState: runtimeState)
         self.diagnostics = diagnostics
     }
@@ -215,7 +215,7 @@ public final class VideoPlaybackController {
         case .ready:
             if player.timeControlStatus != .playing { transition(.ready) }
         case .failed(let playbackError):
-            handleFailure(playbackError, uid: uid, identity: identity, observedError: error)
+            handleFailure(playbackError, uid: uid, identity: identity)
         default:
             break
         }
@@ -224,12 +224,17 @@ public final class VideoPlaybackController {
     /// `timeControlStatus` is authoritative for native play, pause, replay, and waiting. This handler only
     /// mirrors the native state. It never issues play or pause commands.
     private func onTimeControl(
-        _: Int,
+        _ observedStatus: Int,
         uid: PhotoUID,
         identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity), let player else { return }
         logPlayer(item: player.currentItem, player: player)
+        if recoverOnReconnect, observedStatus == player.timeControlStatus.rawValue,
+            let status = AVPlayer.TimeControlStatus(rawValue: observedStatus)
+        {
+            recovery.observe(status, interruption: (streamingAsset as? StreamingVideoAsset)?.playbackInterruption)
+        }
         switch player.timeControlStatus {
         case .waitingToPlayAtSpecifiedRate:
             setPlaysOrWaitsToPlay(true)
@@ -238,7 +243,6 @@ public final class VideoPlaybackController {
         case .playing:
             setPlaysOrWaitsToPlay(true)
             hasStartedPlayback = true
-            playbackConnection = connection?.restorationToken(for: uid)
             cancelWatchdog()
             transition(.playing)
         case .paused:
@@ -258,7 +262,8 @@ public final class VideoPlaybackController {
         guard isCurrent(uid: uid, identity: identity) else { return }
         handleFailure(
             error.map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"),
-            uid: uid, identity: identity, observedError: error
+            uid: uid,
+            identity: identity
         )
     }
 
@@ -275,6 +280,7 @@ public final class VideoPlaybackController {
         cancelWatchdog()
         setPlaysOrWaitsToPlay(false)
         hasPlayedToEnd = true
+        recovery.stop()
         transition(.ready)
     }
 
@@ -293,12 +299,10 @@ public final class VideoPlaybackController {
     private func handleFailure(
         _ error: VideoPlaybackError,
         uid: PhotoUID,
-        identity: VideoPlaybackAttachmentIdentity,
-        observedError: (any Error)? = nil
+        identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity) else { return }
-        let token = hasPlayedToEnd ? nil : playbackConnection
-        let reconnect = VideoPlaybackError.reconnectFailure(observedError, uid: uid, after: token)
+        let reconnect = recovery.failure(from: (streamingAsset as? StreamingVideoAsset)?.playbackInterruption)
         fail(reconnect == nil ? error : .networkUnavailable, uid: uid, reconnect: reconnect)
     }
 
@@ -351,7 +355,7 @@ public final class VideoPlaybackController {
         setPlaysOrWaitsToPlay(false)
         currentUID = nil
         hasStartedPlayback = false
-        playbackConnection = nil
+        recovery.stop()
         isStreaming = false
     }
 

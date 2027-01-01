@@ -7,6 +7,36 @@ import Testing
 
 @Suite("Video playback ownership", .serialized)
 struct VideoPlaybackOwnershipTests {
+    @Test @MainActor func nativePauseAndEndDisarmRecoveryUntilPlaybackResumes() throws {
+        let connection = ConnectionLossWait(state: LibraryRuntimeState())
+        let uid = PhotoUID(volumeID: "test", nodeID: "video")
+        let failure = try #require(
+            ConnectionLossWait.PublishedFailure(uid: uid, after: connection.restorationToken(for: uid)))
+        var intent = PlaybackRecoveryIntent()
+        var reloads = 0
+        let reload = { reloads += 1 }
+
+        intent.observe(.playing, interruption: nil)
+        intent.observe(.paused, interruption: nil)
+        intent.observe(.waitingToPlayAtSpecifiedRate, interruption: nil)
+        intent.failure(from: failure)?.retry(ifStillShown: failure, action: reload)
+        #expect(reloads == 0, "A seek while paused does not start playback")
+
+        intent.observe(.playing, interruption: nil)
+        intent.observe(.paused, interruption: failure)
+        intent.failure(from: failure)?.retry(ifStillShown: failure, action: reload)
+        #expect(reloads == 1, "The player's pause after a failed block preserves playback intent")
+
+        intent.stop()
+        intent.observe(.playing, interruption: failure)
+        intent.failure(from: failure)?.retry(ifStillShown: failure, action: reload)
+        #expect(reloads == 1, "A buffered playing status cannot rearm a failed stream")
+
+        intent.observe(.playing, interruption: nil)
+        intent.failure(from: failure)?.retry(ifStillShown: failure, action: reload)
+        #expect(reloads == 2, "Playing again after the end rearms recovery")
+    }
+
     @Test @MainActor func oldFailureCannotFailSameUIDReopenButCurrentFailureClosesOwner() async throws {
         let runtime = LibraryRuntimeState()
         let controller = VideoPlaybackController(runtimeState: runtime)

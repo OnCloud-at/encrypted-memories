@@ -9,7 +9,7 @@ import PhotosCore
 /// data and a small decrypted-block LRU avoid repeated fetches.
 final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, VideoStreamReadAheadTuning,
     VideoStreamLifetime,
-    @unchecked Sendable
+    @unchecked Sendable, VideoStreamInterruptionReporting
 {
     private let prepared: PreparedVideo
     private let source: PhotoVideoStreamSource
@@ -230,12 +230,22 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             ])
     }
 
+    private struct InterruptedBlock: Error {
+        let cause: any Error
+        let failure: ConnectionLossWait.PublishedFailure
+    }
+
+    private var interruptedRead: ConnectionLossWait.PublishedFailure?
+    var playbackInterruption: ConnectionLossWait.PublishedFailure? { lock.withLock { interruptedRead } }
+
     private func finishRequest(key: ObjectIdentifier, id: UUID, error: Error?) {
+        let interruption = error as? InterruptedBlock
         let completion = lock.withLock { () -> VideoLoadingRequestCompletion? in
             guard tasks[key]?.id == id else { return nil }
+            if interruptedRead == nil { interruptedRead = interruption?.failure }
             return tasks.removeValue(forKey: key)?.completion
         }
-        completion?.finish(error)
+        completion?.finish(interruption?.cause ?? error)
     }
 
     // MARK: - Serving
@@ -379,12 +389,21 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         ) {
             try checkOpen()
             let (start, together) = (ContinuousClock.now, lock.withLock { parallelLoads.count })
-            let encrypted = try await source.encryptedBlockData(
-                block, priority: priority, priorityHandle: priorityHandle)
-            let seconds = (ContinuousClock.now - start) / .seconds(1)
-            lock.withLock { parallelLoads.loaded(bytes: encrypted.count, seconds: seconds, together: together) }
-            try checkOpen()
-            return encrypted
+            let uid = prepared.revision.uid
+            let token = source.connectionLoss.restorationToken(for: uid)
+            do {
+                let encrypted = try await source.encryptedBlockData(
+                    block, priority: priority, priorityHandle: priorityHandle)
+                let seconds = (ContinuousClock.now - start) / .seconds(1)
+                lock.withLock { parallelLoads.loaded(bytes: encrypted.count, seconds: seconds, together: together) }
+                try checkOpen()
+                return encrypted
+            } catch {
+                guard ConnectionLossWait.isConnectionFailure(error),
+                    let failure = ConnectionLossWait.PublishedFailure(uid: uid, after: token)
+                else { throw error }
+                throw InterruptedBlock(cause: error, failure: failure)
+            }
         }
         try checkOpen()
         return result

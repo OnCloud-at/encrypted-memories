@@ -113,6 +113,7 @@ actor PhotoVideoStreamSource {
     private let session: DriveSession
     private let crypto: DriveCrypto
     private let shareID: String
+    nonisolated var connectionLoss: ConnectionLossWait { session.requestGovernor.connectionLoss }
 
     private var shareKey: UnlockableKey?
     private var nodeKeyCache: [String: UnlockableKey] = [:]

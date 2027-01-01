@@ -2198,14 +2198,17 @@ private struct MobileVideoPage: View {
         }
         .onChange(of: transport?.failure) { _, failure in
             guard let failure, let transport, transport.failure == failure else { return }
-            failPlayback(failure, observedError: transport.player.currentItem?.error)
+            failPlayback(failure)
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { note in
             guard let item = transport?.player.currentItem, note.object as? AVPlayerItem === item else { return }
-            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             failPlayback(
-                error.map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"),
-                observedError: error)
+                (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)
+                    .map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
+            guard let item = transport?.player.currentItem, note.object as? AVPlayerItem === item else { return }
+            transport?.stopRecovery()
         }
         .onChange(of: transport?.isPlaying) { _, _ in updatePlaybackHold() }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -2349,7 +2352,7 @@ private struct MobileVideoPage: View {
             }
             playbackSourceIdentity = requestedSourceIdentity
             playbackSourceRevision = requestedSourceRevision
-            let newTransport = ViewerVideoTransport(player: newPlayer, uidForReconnect: item.uid)
+            let newTransport = ViewerVideoTransport(player: newPlayer, stream: streaming)
             newTransport.play()
             transport = newTransport
             onTransportChange(newTransport, true)
@@ -2392,9 +2395,8 @@ private struct MobileVideoPage: View {
         retryCount += 1
     }
 
-    private func failPlayback(_ error: VideoPlaybackError, observedError: (any Error)?) {
-        let reconnect = VideoPlaybackError.reconnectFailure(
-            observedError, uid: item.uid, after: transport?.playbackConnection)
+    private func failPlayback(_ error: VideoPlaybackError) {
+        let reconnect = transport?.reconnect
         teardown()
         videoReconnect = reconnect
         failure = reconnect == nil ? error : .networkUnavailable

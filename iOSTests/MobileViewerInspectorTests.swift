@@ -175,7 +175,9 @@ final class MobileViewerInspectorTests: XCTestCase {
         let original = try XCTUnwrap(player())
         let item = try XCTUnwrap(original.currentItem)
 
+        let token = ConnectionLossWait.shared.restorationToken(for: video.uid)
         runtime.update { $0.network = .init(isReachable: false) }
+        lifetime.recordInterruption(ConnectionLossWait.PublishedFailure(uid: video.uid, after: token))
         let interruption = NSError(
             domain: "AVFoundationErrorDomain", code: -11800,
             userInfo: [NSUnderlyingErrorKey: URLError(.networkConnectionLost)])
@@ -626,13 +628,20 @@ private final class CompletionDroppingPlayer: AVPlayer {
     var error: (any Error)?
 }
 
-private final class ViewerVideoLifetimeProbe: VideoStreamLifetime, @unchecked Sendable {
+private final class ViewerVideoLifetimeProbe: VideoStreamLifetime, VideoStreamInterruptionReporting, @unchecked Sendable
+{
     private let lock = NSLock()
     private var loads: [PhotoUID] = []
     private var closes = 0
+    private var interruption: ConnectionLossWait.PublishedFailure?
 
+    var playbackInterruption: ConnectionLossWait.PublishedFailure? { lock.withLock { interruption } }
     var loadedUIDs: [PhotoUID] { lock.withLock { loads } }
     var closeCount: Int { lock.withLock { closes } }
+
+    func recordInterruption(_ failure: ConnectionLossWait.PublishedFailure?) {
+        lock.withLock { interruption = failure }
+    }
 
     func recordLoad(_ uid: PhotoUID) { lock.withLock { loads.append(uid) } }
     func close() { lock.withLock { closes += 1 } }

@@ -2,6 +2,25 @@ import AVFoundation
 import Observation
 import PhotosCore
 
+/// Native player status can pause when a failed block is delivered. That pause must not erase the previous intent.
+struct PlaybackRecoveryIntent {
+    private var armed = false
+
+    mutating func observe(
+        _ status: AVPlayer.TimeControlStatus, interruption: ConnectionLossWait.PublishedFailure?
+    ) {
+        guard interruption == nil else { return }
+        if status == .playing { armed = true }
+        if status == .paused { stop() }
+    }
+
+    mutating func stop() { armed = false }
+
+    func failure(from interruption: ConnectionLossWait.PublishedFailure?) -> ConnectionLossWait.PublishedFailure? {
+        armed ? interruption : nil
+    }
+}
+
 /// The playback state and the commands of one video page. The page owns the player and its stream; the viewer's
 /// controls read and command the player here.
 @MainActor
@@ -10,7 +29,6 @@ public final class ViewerVideoTransport: Equatable {
     @ObservationIgnored public let player: AVPlayer
     /// The person wants playback. It stays true while the video waits for data and while a finger scrubs.
     public private(set) var isPlaying = false
-    @ObservationIgnored public private(set) var playbackConnection: ConnectionLossWait.RestorationToken?
     public private(set) var isScrubbing = false
     public private(set) var duration: Double = 0
     public private(set) var failure: VideoPlaybackError?
@@ -20,14 +38,19 @@ public final class ViewerVideoTransport: Equatable {
     @ObservationIgnored private var seekID = 0
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private weak var stream: StreamingVideoAsset?
+    @ObservationIgnored private var recovery = PlaybackRecoveryIntent()
 
-    private let uidForReconnect: PhotoUID?
+    public var reconnect: ConnectionLossWait.PublishedFailure? { recovery.failure(from: stream?.playbackInterruption) }
 
-    public init(player: AVPlayer, uidForReconnect: PhotoUID? = nil) {
+    public init(player: AVPlayer, stream: StreamingVideoAsset? = nil) {
         self.player = player
-        self.uidForReconnect = uidForReconnect
+        self.stream = stream
         observations = [
-            player.observe(\.timeControlStatus) { [weak self] _, _ in Task { @MainActor in self?.followPlayer() } }
+            player.observe(\.timeControlStatus) { [weak self] observed, _ in
+                let status = observed.timeControlStatus.rawValue
+                Task { @MainActor in self?.followPlayer(status) }
+            }
         ]
         guard let item = player.currentItem else { return }
         observations += [
@@ -65,10 +88,12 @@ public final class ViewerVideoTransport: Equatable {
     }
 
     public func pause() {
-        playbackConnection = nil
+        stopRecovery()
         isPlaying = false
         player.pause()
     }
+
+    public func stopRecovery() { recovery.stop() }
 
     public func togglePlayback() { isPlaying ? pause() : play() }
 
@@ -122,11 +147,13 @@ public final class ViewerVideoTransport: Equatable {
     }
 
     /// The system can pause and resume the player too, for example at the end, in Picture in Picture or for a call.
-    private func followPlayer() {
-        isProgressing = player.timeControlStatus == .playing
-        if isProgressing, let uidForReconnect {
-            playbackConnection = ConnectionLossWait.shared.restorationToken(for: uidForReconnect)
+    private func followPlayer(_ observedStatus: Int) {
+        if observedStatus == player.timeControlStatus.rawValue,
+            let status = AVPlayer.TimeControlStatus(rawValue: observedStatus)
+        {
+            recovery.observe(status, interruption: stream?.playbackInterruption)
         }
+        isProgressing = player.timeControlStatus == .playing
         if !isScrubbing { isPlaying = player.timeControlStatus != .paused }
     }
 
