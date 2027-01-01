@@ -228,18 +228,7 @@ if [[ ${#IOS_TEST_EXTRA_ARGS[@]} -gt 0 ]]; then
   set -- "$@" "${IOS_TEST_EXTRA_ARGS[@]}"
 fi
 TEST_STATUS=0
-if [[ "$TEST_TARGET" == "EncryptedMemoriesMobileUITests" && -n "${IOS_TEST_DIAGNOSTICS_PATH:-}" ]]; then
-  if [[ "${IOS_TEST_PARALLEL_WORKERS:-1}" != "1" || -z "${SIMULATOR_UDID:-}" ]]; then
-    echo "[ios-tests] diagnostics require one simulator with an explicit device ID." >&2
-    exit 64
-  fi
-  DIAGNOSTIC_SIMULATOR="$SIMULATOR_UDID"
-  python3 "$ROOT/.github/scripts/collect_ui_wait_diagnostics.py" \
-    --simulator "$DIAGNOSTIC_SIMULATOR" --output "$IOS_TEST_DIAGNOSTICS_PATH" -- \
-    "$@" -parallel-testing-enabled NO "$ACTION" || TEST_STATUS=$?
-else
-  "$@" "$ACTION" || TEST_STATUS=$?
-fi
+"$@" "$ACTION" || TEST_STATUS=$?
 [[ "$TEST_STATUS" -eq 0 ]] || exit "$TEST_STATUS"
 
 # Both CI test steps require a passing result and consistent counts in the bundle, even if xcodebuild returned zero.

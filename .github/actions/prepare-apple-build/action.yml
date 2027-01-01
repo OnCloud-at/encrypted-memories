@@ -23,10 +23,6 @@ inputs:
     description: Publish resolved dependencies after a cache miss.
     required: false
     default: "true"
-  measure-cache:
-    description: Restore the populated dependency cache again to measure its cost.
-    required: false
-    default: "false"
 
 outputs:
   source-packages-path:
@@ -189,21 +185,3 @@ runs:
           ~/Developer/xcode/EncryptedMemories/SourcePackages.noindex
           ~/Developer/xcode/EncryptedMemories/XcodePackageCache.noindex
         key: ${{ steps.dependency-cache-key.outputs.key }}-xcode-v2
-
-    - name: Measure populated SwiftPM cache restore
-      if: ${{ inputs.measure-cache == 'true' && inputs.build-profile != 'app' }}
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/Developer/xcode/EncryptedMemories/SwiftPMCache.noindex
-        key: ${{ steps.dependency-cache-key.outputs.key }}-spm-v2
-        fail-on-cache-miss: true
-
-    - name: Measure populated Xcode cache restore
-      if: ${{ inputs.measure-cache == 'true' && inputs.build-profile != 'package' }}
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: |
-          ~/Developer/xcode/EncryptedMemories/SourcePackages.noindex
-          ~/Developer/xcode/EncryptedMemories/XcodePackageCache.noindex
-        key: ${{ steps.dependency-cache-key.outputs.key }}-xcode-v2
-        fail-on-cache-miss: true

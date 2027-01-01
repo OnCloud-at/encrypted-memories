@@ -5,15 +5,6 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
-    inputs:
-      measure_cache:
-        description: Measure populated dependency cache restores.
-        type: boolean
-        default: false
-      collect_ui_diagnostics:
-        description: Capture app and runner timing during deleted-backup UI waits.
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -151,7 +142,6 @@ jobs:
           python3 .github/scripts/test_require_merge_queue.py
           python3 .github/scripts/test_queue_path_policy.py
           python3 .github/scripts/test_cancel_superseded_queue_run.py
-          python3 -B .github/scripts/test_collect_ui_wait_diagnostics.py
           python3 .github/scripts/test_list_retried_tests.py
           python3 .github/scripts/test_ios_test_commands.py
           python3 .github/scripts/test_report_build_storage.py
@@ -329,7 +319,6 @@ jobs:
           build-profile: package
           # A queue run saves to its own temporary branch (gh-readonly-queue/...), which no other run can read.
           save-cache: ${{ github.event_name != 'merge_group' }}
-          measure-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_cache }}
       # Retry only the failed tests once. The helper verifies the selection and reports recovered tests.
       # A crash, a build error, an incomplete result or a second failure still fails the step.
       - name: Run all package and SDK tests
@@ -376,7 +365,6 @@ jobs:
           build-profile: app
           # A queue run saves to its own temporary branch (gh-readonly-queue/...), which no other run can read.
           save-cache: ${{ github.event_name != 'merge_group' }}
-          measure-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_cache }}
       - name: Verify iOS shared architecture
         id: architecture
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -513,12 +501,6 @@ jobs:
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
           IOS_TEST_PREPARED: "1"
         run: bash ./scripts/verify-ios-app-tests.sh
-      - name: Configure UI latency diagnostics
-        continue-on-error: true
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.collect_ui_diagnostics }}
-        env:
-          DIAGNOSTIC_ROOT: ${{ runner.temp }}/ios-ui-diagnostics
-        run: echo "IOS_TEST_DIAGNOSTICS_PATH=$DIAGNOSTIC_ROOT" >> "$GITHUB_ENV"
       - name: Run all UI tests without building
         id: ui
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
@@ -555,16 +537,6 @@ jobs:
           path: |
             ${{ runner.temp }}/ios-ui-attempt1.xcresult
             ${{ runner.temp }}/ios-ui-attempt1.log
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Retain UI latency diagnostics
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.collect_ui_diagnostics }}
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ios-ui-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ios-ui-diagnostics
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
