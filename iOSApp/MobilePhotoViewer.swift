@@ -2108,6 +2108,7 @@ private struct MobileVideoPage: View {
     @State private var streamingAsset: StreamingVideoAsset?
     /// The classified cause of the failure that the page shows; nil while nothing failed.
     @State private var failure: VideoPlaybackError?
+    @State private var preparationReconnect: ConnectionLossWait.PublishedFailure?
     /// Changes when the person taps Try again, so the preparation task starts again.
     @State private var retryCount = 0
     /// True while the failure card is taller than the page and scrolls.
@@ -2135,7 +2136,16 @@ private struct MobileVideoPage: View {
     var body: some View {
         ZStack {
             if let failure {
-                PlaybackFailedView(failure, needsNetwork: !item.uid.isLocalPending) { retryCount += 1 }
+                PlaybackFailedView(failure, needsNetwork: !item.uid.isLocalPending, retry: retryPlayback)
+                    .retryOnConnectionReturn(
+                        after: isCurrent ? preparationReconnect : nil,
+                        current: { [source = sourceIdentity, revision = libraryModel.scopePresentationRevision] in
+                            guard isCurrent, sourceIdentity == source,
+                                libraryModel.scopePresentationRevision == revision
+                            else { return nil }
+                            return preparationReconnect
+                        },
+                        retry: retryPlayback)
             } else {
                 if let transport {
                     MobileNativeVideoPlayer(
@@ -2318,27 +2328,16 @@ private struct MobileVideoPage: View {
         playbackGeneration &+= 1
         let generation = playbackGeneration
         failure = nil
-        var preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
+        preparationReconnect = nil
+        let reconnectAfter = item.uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
+        let preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
         defer { preparation.end() }
-        let showConnectionFailure: (() -> Void)? =
-            item.uid.isLocalPending
-            ? nil
-            : {
-                preparation.end()
-                failure = .networkUnavailable
-            }
         do {
-            let streaming = try await VideoPreparationRetry.run(
-                source: backend, onConnectionFailure: showConnectionFailure
-            ) {
+            let streaming = try await VideoPreparationRetry.run {
                 guard !Task.isCancelled, isCurrent, generation == playbackGeneration,
                     requestedSourceIdentity == sourceIdentity,
                     requestedSourceRevision == libraryModel.scopePresentationRevision
                 else { throw CancellationError() }
-                if failure != nil {
-                    failure = nil
-                    preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
-                }
                 return item.uid.isLocalPending
                     ? try await libraryModel.viewerMedia.makeStreamingAsset(for: item.uid)
                     : try await backend.makeStreamingAsset(for: item.uid)
@@ -2373,6 +2372,8 @@ private struct MobileVideoPage: View {
                 requestedSourceIdentity == sourceIdentity,
                 requestedSourceRevision == libraryModel.scopePresentationRevision
             else { return }
+            preparationReconnect = ConnectionLossWait.PublishedFailure(
+                uid: item.uid, after: reconnectAfter, error: error, source: backend)
             failure = VideoPlaybackError.classify(error)
         }
     }
@@ -2381,6 +2382,7 @@ private struct MobileVideoPage: View {
         playbackGeneration &+= 1
         playbackSourceIdentity = nil
         playbackSourceRevision = nil
+        preparationReconnect = nil
         if let transport {
             onTransportChange(transport, false)
             transport.pause()
@@ -2394,6 +2396,11 @@ private struct MobileVideoPage: View {
             VideoAudioSession.end()
             holdsVideoAudio = false
         }
+    }
+
+    private func retryPlayback() {
+        preparationReconnect = nil
+        retryCount += 1
     }
 
     private func failPlayback(_ error: VideoPlaybackError) {

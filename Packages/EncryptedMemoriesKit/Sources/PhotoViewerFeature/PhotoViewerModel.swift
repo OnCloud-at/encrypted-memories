@@ -816,50 +816,75 @@ public final class PhotoViewerModel {
     /// MIME type, so the streaming probe performs a lightweight metadata check and rejects images before key
     /// setup. Videos then use byte-range streaming while images continue through the original-data path.
     private func resolveMedia(for item: PhotoItem, needsDisplayFallback: Bool) async {
-        guard sessionIsCurrent() else { return }
+        let reconnectAfter = item.isVideo && !item.uid.isLocalPending ? ConnectionLossWait.shared.restorationToken : nil
+        var silentRetries = 0
+        while let delay = await resolveMediaOnce(
+            for: item, needsDisplayFallback: needsDisplayFallback, silentRetries: silentRetries,
+            reconnectAfter: reconnectAfter)
+        {
+            // The failure goes away by itself, for example a rate limit: wait behind the loading indicator and ask
+            // again. A new load of the viewer cancels this task, and so does the next item.
+            video.setResolving()
+            await silentRetryWait(delay)
+            guard !Task.isCancelled, isDisplaying(item), sessionIsCurrent() else { return }
+            silentRetries += 1
+        }
+    }
+
+    /// One attempt to resolve the media. Returns the wait before another attempt when the video failure should be
+    /// retried silently, otherwise nil.
+    private func resolveMediaOnce(
+        for item: PhotoItem, needsDisplayFallback: Bool, silentRetries: Int,
+        reconnectAfter: ConnectionLossWait.RestorationToken?
+    ) async -> Duration? {
+        guard sessionIsCurrent() else { return nil }
         guard let streamer else {
             if item.isVideo {
                 video.fail(.streamURLUnavailable, uid: item.uid)
             } else {
                 await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
             }
-            return
+            return nil
         }
-        let showConnectionFailure: (() -> Void)? =
-            item.isVideo && !item.uid.isLocalPending
-            ? { self.video.fail(.networkUnavailable, uid: item.uid) } : nil
+        video.setResolving()
+        logViewer(item, strategy: "resolving", kind: nil)
+        let preparationActivity = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
+        defer { preparationActivity.end() }
         do {
-            let stream = try await VideoPreparationRetry.run(
-                delays: item.isVideo ? silentRetryDelays : { _ in [] }, wait: silentRetryWait,
-                source: streamer, onConnectionFailure: showConnectionFailure
-            ) {
-                guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else {
-                    throw CancellationError()
-                }
-                video.setResolving()
-                logViewer(item, strategy: "resolving", kind: nil)
-                let preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
-                defer { preparation.end() }
-                return try await streamer.makeStreamingAsset(for: item.uid)
-            }
-            guard !Task.isCancelled, isDisplaying(item), sessionIsCurrent() else {
+            let stream = try await streamer.makeStreamingAsset(for: item.uid)
+            guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else {
                 stream.close()
-                return
+                return nil
             }
             isLoadingOriginal = false
             logViewer(item, strategy: "range", kind: .video)
             video.playStreaming(asset: stream.asset, retaining: stream, uid: item.uid)
-        } catch {
-            // A provider can cancel its request while this viewer is still waiting for the result.
-            guard !Task.isCancelled, isDisplaying(item), sessionIsCurrent() else { return }
+        } catch is VideoStreamError {
+            // A non-video server MIME uses the image path.
+            guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return nil }
             video.reset()
-            if error is VideoStreamError || !item.isVideo {
-                if error is VideoStreamError { logViewer(item, strategy: "image", kind: .image) }
-                await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
+            logViewer(item, strategy: "image", kind: .image)
+            await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
+        } catch {
+            // A real video (or unknown) whose stream setup failed stays failed rather than writing a
+            // decrypted full-video temp file.
+            guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return nil }
+            video.reset()
+            if item.isVideo {
+                let failure = VideoPlaybackError.classify(error)
+                if let delay = VideoPreparationRetry.nextDelay(
+                    after: error, retries: silentRetries, delays: silentRetryDelays)
+                {
+                    return delay
+                }
+                let reconnect = ConnectionLossWait.PublishedFailure(
+                    uid: item.uid, after: reconnectAfter, error: error, source: streamer)
+                video.fail(failure, uid: item.uid, reconnect: reconnect)
             } else {
-                video.fail(VideoPlaybackError.classify(error), uid: item.uid)
+                await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
             }
         }
+        return nil
     }
 
     /// Loads the bounded still of a Live Photo or of an item that needs the display fallback; any other item keeps

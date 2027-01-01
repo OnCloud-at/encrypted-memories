@@ -27,6 +27,11 @@ public struct ConnectionLossWait: Sendable {
             self.after = after
         }
 
+        public init?(uid: PhotoUID, after token: RestorationToken?, error: any Error, source: (any Sendable)?) {
+            guard let token, ConnectionLossWait.readFailureCause(error, source: source) == .network else { return nil }
+            self.init(uid: uid, after: token)
+        }
+
         @MainActor public func retry(ifStillShown current: Self?, action: () -> Void) {
             guard self == current else { return }
             action()

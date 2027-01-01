@@ -38,7 +38,7 @@ final class VideoFailureRetryTests: XCTestCase {
     // MARK: - Silent retries
 
     @MainActor
-    func testAVideoReadRecoversWhenTheConnectionReturnsBeforeTheOfflineErrorArrives() async throws {
+    func testAPublishedVideoFailureCanRetryAfterTheConnectionAlreadyReturned() async throws {
         let runtime = LibraryRuntimeState.shared
         let previousNetwork = runtime.snapshot().network
         runtime.update { $0.network = .init(isReachable: false) }
@@ -49,101 +49,19 @@ final class VideoFailureRetryTests: XCTestCase {
         model.start()
 
         for await count in Observations({ model.finishedLoadCount }) where count == 1 { break }
+        let attemptsBeforeRetry = await streamer.calls
+        XCTAssertEqual(attemptsBeforeRetry, 1)
+        XCTAssertEqual(model.videoState, .failed(.networkUnavailable))
+
+        let failure = try XCTUnwrap(model.video.reconnect)
+        let returned = await ConnectionLossWait.shared.waitForRestoration(after: failure.after)
+        XCTAssertTrue(returned)
+        failure.retry(ifStillShown: model.video.reconnect) { model.retry() }
+        failure.retry(ifStillShown: model.video.reconnect) { XCTFail("the first failure is no longer shown") }
+
+        for await count in Observations({ model.finishedLoadCount }) where count == 2 { break }
         XCTAssertEqual(model.videoState, .failed(.unsupportedCodec))
         XCTAssertTrue(wait.requested.isEmpty)
-    }
-
-    @MainActor
-    func testAVideoReadHasOneAttemptPerConnectionReturn() async throws {
-        let runtime = LibraryRuntimeState.shared
-        let previousNetwork = runtime.snapshot().network
-        runtime.update { $0.network = .init(isReachable: false) }
-        defer { runtime.update { $0.network = previousNetwork } }
-        let wait = ControlledWait()
-        var attempts = 0
-        var waitingForConnection = 0
-
-        let result = try? await VideoPreparationRetry.run(
-            wait: { await wait.wait($0) },
-            onConnectionFailure: {
-                waitingForConnection += 1
-                if waitingForConnection == 2 { runtime.update { $0.network = .init() } }
-            },
-            attempt: {
-                attempts += 1
-                if attempts == 1 {
-                    runtime.update { $0.network = .init() }
-                    throw URLError(.notConnectedToInternet)
-                }
-                if attempts == 2 {
-                    runtime.update { $0.network = .init(isReachable: false) }
-                    throw URLError(.networkConnectionLost)
-                }
-                return "played"
-            }
-        )
-
-        XCTAssertEqual(result, "played")
-        XCTAssertEqual(attempts, 3)
-        XCTAssertEqual(waitingForConnection, 2)
-        XCTAssertTrue(wait.requested.isEmpty)
-    }
-
-    @MainActor
-    func testARateLimitAfterTheConnectionReturnsStillRetriesSilently() async throws {
-        let runtime = LibraryRuntimeState.shared
-        let previousNetwork = runtime.snapshot().network
-        runtime.update { $0.network = .init(isReachable: false) }
-        defer { runtime.update { $0.network = previousNetwork } }
-        let streamer = ScriptedStreamProvider(steps: [
-            .returnConnection, .fail(Self.rateLimit), .fail(Self.codec),
-        ])
-        let wait = ControlledWait()
-        let model = try makeModel(streamer: streamer, wait: wait)
-        model.start()
-
-        for await count in Observations({ model.finishedLoadCount }) where count == 1 { break }
-        let calls = await streamer.calls
-        XCTAssertEqual(calls, 3)
-        XCTAssertEqual(wait.requested, [.seconds(3)])
-        XCTAssertEqual(model.videoState, .failed(.unsupportedCodec))
-    }
-
-    @MainActor
-    func testAnOnlineTimeoutAfterTheConnectionReturnsStillRetriesSilently() async throws {
-        let runtime = LibraryRuntimeState.shared
-        let previousNetwork = runtime.snapshot().network
-        runtime.update { $0.network = .init(isReachable: false) }
-        defer { runtime.update { $0.network = previousNetwork } }
-        let wait = ControlledWait()
-        var attempts = 0
-        var waitingForConnection = 0
-
-        let result = try await VideoPreparationRetry.run(
-            wait: { await wait.wait($0) },
-            source: TimeoutReadFailureSource(),
-            onConnectionFailure: {
-                waitingForConnection += 1
-                // Let an incorrect second reconnect wait finish so the test can count it.
-                if waitingForConnection > 1 {
-                    runtime.update { $0.network = .init(isReachable: false) }
-                    runtime.update { $0.network = .init() }
-                }
-            },
-            attempt: {
-                attempts += 1
-                if attempts == 1 {
-                    runtime.update { $0.network = .init() }
-                    throw URLError(.notConnectedToInternet)
-                }
-                if attempts <= 4 { throw URLError(.timedOut) }
-                return "played"
-            }
-        )
-
-        XCTAssertEqual(result, "played")
-        XCTAssertEqual(waitingForConnection, 1)
-        XCTAssertEqual(wait.requested, [.seconds(3), .seconds(8), .seconds(20)])
     }
 
     @MainActor
@@ -409,12 +327,6 @@ final class VideoFailureRetryTests: XCTestCase {
         }
         XCTFail("the viewer did not reach the expected state")
         throw CancellationError()
-    }
-}
-
-private struct TimeoutReadFailureSource: ReadFailureReporting {
-    func transportReadFailureCause(for error: any Error) -> FailureCause? {
-        (error as? URLError)?.code == .timedOut ? .network : nil
     }
 }
 
