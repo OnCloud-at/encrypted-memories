@@ -1,6 +1,5 @@
 import Foundation
 import PhotosCore
-import Synchronization
 
 public enum MLSmartSearchQueryError: Error, Equatable {
     /// Smart Search is disabled, has no active model, or has no indexed coverage yet.
@@ -1395,6 +1394,17 @@ public actor MLSmartSearchLifecycle {
 
     private struct QueryAdmissionInterrupted: Error {}
 
+    private final class QueryAdmissionLoss: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded = false
+
+        var occurred: Bool { lock.withLock { recorded } }
+
+        func record() {
+            lock.withLock { recorded = true }
+        }
+    }
+
     /// Runs one query that a person waits for, and returns it with the library inventory after it. Results from a
     /// superseded model generation are discarded, never returned. `run` also gets a check whether the coordinator would
     /// still admit the query; the lease itself would yield to the photo on screen.
@@ -1419,15 +1429,15 @@ public actor MLSmartSearchLifecycle {
                 if isViewerQuery, lease.currentRuntimeSnapshot().generation != runtimeGeneration {
                     throw MLSmartSearchQueryError.staleEpoch
                 }
-                let admissionLost = Mutex(false)
+                let admissionLoss = QueryAdmissionLoss()
                 do {
                     return try await run(session) {
                         let snapshot = lease.currentRuntimeSnapshot()
                         let admitted = policy.budget(for: request, snapshot: snapshot).isAdmitted
-                        if canRestart, !admitted { admissionLost.withLock { $0 = true } }
+                        if canRestart, !admitted { admissionLoss.record() }
                         return admitted && (!isViewerQuery || snapshot.generation == runtimeGeneration)
                     }
-                } catch is CancellationError where canRestart && !Task.isCancelled && admissionLost.withLock({ $0 }) {
+                } catch is CancellationError where canRestart && !Task.isCancelled && admissionLoss.occurred {
                     throw QueryAdmissionInterrupted()
                 }
             }
