@@ -565,7 +565,7 @@ struct DriveSDKRelatedFileTransferTests {
     }
 
     /// The blocks of an opened original load once until they are removed or damaged. Each open asks for the revision. A
-    /// file that is only copied stays out of the cache.
+    /// file that is only copied stays out of the cache and takes a block that is already there.
     @Test func anOpenedOriginalLoadsOnceAndACopiedFileKeepsItsNetworkRule() async throws {
         _ = relatedStreamCryptoReady
         let boot = DriveCrypto(addressKeys: [], signers: [])
@@ -584,8 +584,10 @@ struct DriveSDKRelatedFileTransferTests {
         #expect(keyError == nil)
         defer { _ = sessionKey.clear() }
         let encrypted = try sessionKey.encrypt(CryptoGo.CryptoNewPlainMessageFromString("abc"))
-        func link(_ id: String, mimeType: String = "video/quicktime", replacement: UnlockableKey? = nil) throws -> Data
-        {
+        func link(
+            _ id: String, mimeType: String = "video/quicktime", replacement: UnlockableKey? = nil,
+            under parent: UnlockableKey? = nil
+        ) throws -> Data {
             let node = replacement ?? node
             let ring = try crypto.ring([node])
             defer { ring.clearPrivateParams() }
@@ -594,9 +596,18 @@ struct DriveSDKRelatedFileTransferTests {
                 "Code": 1000,
                 "Link": [
                     "LinkID": id, "ParentLinkID": "root", "MIMEType": mimeType, "NodeKey": node.armored,
-                    "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: root),
+                    "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: parent ?? root),
                     "XAttr": try crypto.encrypt(text: #"{"Common":{"Size":3,"BlockSizes":[3]}}"#, to: node),
                     "FileProperties": ["ContentKeyPacket": packet, "ActiveRevision": ["ID": "revision"]],
+                ],
+            ])
+        }
+        func rootLink(_ root: UnlockableKey) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "Code": 1000,
+                "Link": [
+                    "LinkID": "root", "NodeKey": root.armored,
+                    "NodePassphrase": try crypto.encrypt(text: root.passphrase, to: share),
                 ],
             ])
         }
@@ -608,13 +619,7 @@ struct DriveSDKRelatedFileTransferTests {
                 "Code": 1000, "Key": share.armored,
                 "Passphrase": try crypto.encrypt(text: share.passphrase, to: address),
             ]),
-            "/drive/shares/fixture/links/root": try JSONSerialization.data(withJSONObject: [
-                "Code": 1000,
-                "Link": [
-                    "LinkID": "root", "NodeKey": root.armored,
-                    "NodePassphrase": try crypto.encrypt(text: root.passphrase, to: share),
-                ],
-            ]),
+            "/drive/shares/fixture/links/root": try rootLink(root),
             "/drive/shares/fixture/links/related": try link("related"),
             "/drive/shares/fixture/links/other": try link("other"),
             "/drive/shares/fixture/links/photo": try link("photo", mimeType: "image/heic"),
@@ -649,17 +654,39 @@ struct DriveSDKRelatedFileTransferTests {
         cache.clearAll()
         #expect(try await open() == [true, true, true], "link, block list and block")
 
-        // A damaged block on disk fails once and then loads again.
+        // A damaged block on disk loads again in the same run, for an opened original and for a copy.
         let owner = cache.captureOwnerGeneration()
-        cache.store(revision, block: 1, encrypted: Data([0]), ticket: owner, ownerGeneration: owner)
-        await #expect(throws: (any Error).self) { try await open() }
+        func damage() { cache.store(revision, block: 1, encrypted: Data([0]), ticket: owner, ownerGeneration: owner) }
+        damage()
         #expect(try await open() == [true, true, true])
-        // A damaged download of a copy does not touch the good block on disk.
-        RelatedFileBlockHTTP.reset(routes: routes.merging(["/block": Data([0])]) { $1 })
-        await #expect(throws: (any Error).self) {
-            try await stream.streamOriginalBytes(uid: uid, keepsBlocks: false, onChunk: { _ in }, onProgress: { _ in })
+        #expect(try await open() == [true, true, true], "the damaged block left the disk")
+        damage()
+        RelatedFileBlockHTTP.reset(routes: routes)
+        try await stream.streamOriginalBytes(
+            uid: uid, allowsExpensiveNetwork: false, keepsBlocks: false, onChunk: { _ in }, onProgress: { _ in })
+        #expect(RelatedFileBlockHTTP.policies == [true, true, false])
+        #expect(!cache.contains(revision, block: 1))
+        _ = try await open()
+        // A damaged block that cannot leave the disk does not fail the run either.
+        damage()
+        let stuck = try FileManager.default.contentsOfDirectory(at: cache.root, includingPropertiesForKeys: nil)
+        func allowRemoval(_ allowed: Bool) throws {
+            for folder in stuck {
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: allowed ? 0o700 : 0o500], ofItemAtPath: folder.path)
+            }
         }
+        try allowRemoval(false)
+        defer { try? allowRemoval(true) }
+        #expect(try await open() == [true, true, true])
         #expect(cache.contains(revision, block: 1))
+        try allowRemoval(true)
+        cache.clearAll()
+        _ = try await open()
+        // A copy takes the block on disk, so it does not download it.
+        RelatedFileBlockHTTP.reset(routes: routes.merging(["/block": Data([0])]) { $1 })
+        try await stream.streamOriginalBytes(uid: uid, keepsBlocks: false, onChunk: { _ in }, onProgress: { _ in })
+        #expect(RelatedFileBlockHTTP.policies.count == 2, "link and block list")
 
         // A failed prefetch leaves nothing on disk, and the playback after it still resolves the clip.
         for broken in [["/drive/shares/fixture/links/related": Data("abc".utf8)], ["/block": Data()]] {
@@ -673,10 +700,9 @@ struct DriveSDKRelatedFileTransferTests {
         try await stream.prefetchEncrypted(uid: uid)
         #expect(cache.contains(revision, block: 1))
         let other = PhotoUID(volumeID: "vol", nodeID: "other")
-        RelatedFileBlockHTTP.reset(routes: routes, deniedPath: "/drive/shares/fixture/links/root")
-        await #expect(throws: (any Error).self) { try await stream.prepare(uid: other) }
         RelatedFileBlockHTTP.reset(routes: routes)
         #expect(try await stream.prepare(uid: other).revision.uid == other)
+        #expect(RelatedFileBlockHTTP.policies.count == 2, "link and block list; the parent key is still known")
 
         // A photo is no video, which its link already tells, so the viewer asks for nothing else.
         RelatedFileBlockHTTP.reset(routes: routes)
@@ -692,13 +718,17 @@ struct DriveSDKRelatedFileTransferTests {
         #expect(RelatedFileBlockHTTP.policies == [true, true, false])
         #expect(!cache.contains(revision, block: 1), "a copied file is not kept")
 
+        // A known parent key that does not open a link reads the parent link again.
+        let renewed = try key()
         var updated = routes
-        updated["/drive/shares/fixture/links/related"] = try link("related", replacement: key())
+        updated["/drive/shares/fixture/links/root"] = try rootLink(renewed)
+        updated["/drive/shares/fixture/links/related"] = try link("related", replacement: key(), under: renewed)
         RelatedFileBlockHTTP.reset(routes: updated)
         let bytes = RelatedFileStreamBytes()
         try await stream.streamOriginalBytes(
             uid: uid, keepsBlocks: false, onChunk: { await bytes.append($0) }, onProgress: { _ in })
         #expect(await bytes.data == Data("abc".utf8))
+        #expect(RelatedFileBlockHTTP.policies.count == 4, "link, parent link, block list and block")
     }
 
     @Test func sdkSerializationDiscardsTheReasonAndBridgeDecodesOnlyURLNetworkCodes() async throws {

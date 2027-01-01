@@ -147,7 +147,7 @@ actor PhotoVideoStreamSource {
 
     /// Streams bounded decrypted blocks without aggregating the plaintext original. Viewer decoders consume each
     /// chunk immediately; the legacy `originalData` contract remains for callers that explicitly require `Data`.
-    /// `keepsBlocks` serves and stores the encrypted blocks on disk, for an original that a person opens.
+    /// Takes encrypted blocks from disk. `keepsBlocks` also stores the loaded ones, for an original that a person opens.
     func streamOriginalBytes(
         uid: PhotoUID,
         allowsExpensiveNetwork: Bool = true,
@@ -176,12 +176,17 @@ actor PhotoVideoStreamSource {
         for block in prepared.blocks {
             try Task.checkCancellation()
             guard block.clearSize > 0 else { continue }
-            let encrypted =
-                if let owner { try await storedBlock(block, of: prepared, ownerGeneration: owner) } else {
-                    VideoByteRangeCache.EncryptedBlock(
-                        data: try await encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork))
-                }
-            let clear = try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: cache)
+            let encrypted = try await storedBlock(
+                block, of: prepared, ownerGeneration: owner, allowsExpensiveNetwork: allowsExpensiveNetwork)
+            let clear: Data
+            do { clear = try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: cache) } catch
+                where encrypted.cached != nil
+            {
+                // The second try reads around the disk, so a damaged block that cannot be removed does not fail it.
+                let loaded = VideoByteRangeCache.EncryptedBlock(
+                    data: try await encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork))
+                clear = try prepared.decrypt(loaded, of: block, crypto: crypto, readFrom: cache)
+            }
             try await onChunk(Data(clear.prefix(block.clearSize)))
             streamed += block.clearSize
             onProgress(min(1, Double(streamed) / Double(total)))
@@ -193,10 +198,11 @@ actor PhotoVideoStreamSource {
     }
 
     private func storedBlock(
-        _ block: VideoBlock, of prepared: PreparedVideo, ownerGeneration: CacheWriterGeneration.Token
+        _ block: VideoBlock, of prepared: PreparedVideo, ownerGeneration: CacheWriterGeneration.Token?,
+        allowsExpensiveNetwork: Bool = true
     ) async throws -> VideoByteRangeCache.EncryptedBlock {
         try await cache.encryptedBlock(prepared.revision, block: block.index, ownerGeneration: ownerGeneration) {
-            try await encryptedBlockData(block)
+            try await encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork)
         }
     }
 
@@ -356,6 +362,13 @@ actor PhotoVideoStreamSource {
 
     private func nodeKey(for link: LinkBody) async throws -> UnlockableKey {
         if let cached = nodeKeyCache[link.linkID], cached.armored == link.nodeKey { return cached }
+        // A known parent key saves the read of the parent link. A key that does not open the link reads it again.
+        if let parentID = link.parentLinkID, let known = nodeKeyCache[parentID],
+            let key = try? crypto.unlockNode(key: link.nodeKey, passphrase: link.nodePassphrase, parent: known)
+        {
+            nodeKeyCache[link.linkID] = key
+            return key
+        }
         let parent: UnlockableKey
         if let parentID = link.parentLinkID, !parentID.isEmpty {
             let parentLink = try await fetchLink(parentID)
