@@ -49,7 +49,7 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         if !content.isEmpty { req.httpBody = content }
         Self.applyDriveJSONHeaders(&req, hasContent: !content.isEmpty)
 
-        let isRead = Self.isReadMethod(method)
+        let isRead = BufferedHTTPExecutor.isReadMethod(method)
         let result = await perform(
             req,
             credentialGeneration: credentialGeneration,
@@ -285,13 +285,6 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         guard scope == .api else { return .storage(method: method) }
         // The encoded path: a decoded segment could take the shape of a route word and be kept.
         return .api(method: method, path: request.url?.path(percentEncoded: true) ?? "")
-    }
-
-    private static func isReadMethod(_ method: String) -> Bool {
-        switch method.uppercased() {
-        case "GET", "HEAD": true
-        default: false
-        }
     }
 
     static func applyDriveJSONHeaders(_ request: inout URLRequest, hasContent: Bool) {

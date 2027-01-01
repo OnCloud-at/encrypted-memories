@@ -109,7 +109,6 @@ final class DriveSession: @unchecked Sendable {
             return .init(request: request, credentialGeneration: auth.generation)
         }
 
-        let isRead = method == "GET" || method == "HEAD"
         let result: BufferedHTTPExecutor.Response
         do {
             result = try await BufferedHTTPExecutor.perform(
@@ -124,7 +123,7 @@ final class DriveSession: @unchecked Sendable {
                     switch outcome {
                     case .refreshed:
                         return try makeRequest()
-                    case .unavailable(let failure) where isRead:
+                    case .unavailable(let failure) where BufferedHTTPExecutor.isReadMethod(method):
                         try Task.checkCancellation()
                         throw failure
                     case .rejected, .unavailable:

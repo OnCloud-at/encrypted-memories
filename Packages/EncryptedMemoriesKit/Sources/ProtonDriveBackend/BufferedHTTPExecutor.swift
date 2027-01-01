@@ -17,6 +17,13 @@ enum BufferedHTTPExecutor {
         case invalidResponse
     }
 
+    static func isReadMethod(_ method: String) -> Bool {
+        switch method.uppercased() {
+        case "GET", "HEAD": true
+        default: false
+        }
+    }
+
     static func perform(
         _ initial: Request,
         urlSession: URLSession,

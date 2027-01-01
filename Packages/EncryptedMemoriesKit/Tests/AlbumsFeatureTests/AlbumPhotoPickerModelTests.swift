@@ -117,17 +117,22 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
 
     // MARK: Library source
 
-    func testAReachableConnectionDoesNotRepeatAPermissionRefusal() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-        let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
-        library.failure = .init(message: "", cause: .permission)
-        library.beforeReturn = { model.connectionRestored() }
+    func testAConnectionReturnDoesNotRepeatAnUnrelatedFailure() async {
+        for (cause, canRetry) in [(FailureCause.permission, false), (.serviceTemporary, true)] {
+            let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
+            let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
+            let expected = WholeLibraryLoadFailure(message: "", cause: cause)
+            library.failure = expected
+            library.beforeReturn = { model.connectionRestored() }
 
-        await model.loadLibrary(from: library, isOnline: { true })
-        await model.update(from: library, albumItems: [])
+            await model.loadLibrary(from: library, isOnline: { true })
+            await model.update(from: library, albumItems: [])
 
-        XCTAssertEqual(library.reads, 1)
-        XCTAssertEqual(model.content, .failed(.init(message: "", cause: .permission)))
+            guard case .failed(let failure) = model.content else { return XCTFail("Expected a visible failure") }
+            XCTAssertEqual(library.reads, 1)
+            XCTAssertEqual(failure, expected)
+            XCTAssertEqual(failure.canRetry, canRetry)
+        }
     }
 
     func testProviderAbortWhileThePickerIsOpenKeepsAUsefulRetry() async {

@@ -185,18 +185,23 @@ struct AccountDataRefreshRetryTests {
     }
 
     @Test(arguments: [
-        (AccountDataRefreshFixture.RefreshReply.transport(.networkConnectionLost), FailureCause.network),
-        (.http(503), .serviceTemporary),
-        (.http(401), .authentication),
+        (AccountDataRefreshFixture.RefreshReply.transport(.networkConnectionLost), FailureCause.network, false),
+        (.http(503), .serviceTemporary, false),
+        (.http(401), .authentication, false),
+        (.http(503), .serviceTemporary, true),
     ])
     func aPhotosReadKeepsTheRefreshOutcome(
-        reply: AccountDataRefreshFixture.RefreshReply, cause: FailureCause
+        reply: AccountDataRefreshFixture.RefreshReply, cause: FailureCause, lowercaseMethod: Bool
     ) async throws {
         let fixture = try AccountDataRefreshFixture(refresh: reply)
         defer { fixture.close() }
         let error = try #require(
             await fixture.failure {
-                _ = try await fixture.session.fetchPhotosList(volumeID: "fixture-volume")
+                if lowercaseMethod {
+                    _ = try await fixture.session.send(AccountDataRefreshFixture.photosPath, method: "get")
+                } else {
+                    _ = try await fixture.session.fetchPhotosList(volumeID: "fixture-volume")
+                }
             })
 
         let readCause = ProtonFailureClassifier.requestFailure(error)
