@@ -47,13 +47,24 @@ extension AlbumPhotoPickerModel {
         guard content != .choose else { return }
         libraryLoadGeneration &+= 1
         let generation = libraryLoadGeneration
+        let connection = libraryReconnectGeneration
         libraryLoadFailure = nil
-        let failure = await library.loadWholeLibraryIfNeeded()
-        guard !Task.isCancelled, generation == libraryLoadGeneration, failure?.cause != .cancelled else { return }
-        libraryLoadFailure = failure
+        var failure = await library.loadWholeLibraryIfNeeded()
+        guard !Task.isCancelled, generation == libraryLoadGeneration else { return }
+        if failure?.cause == .network, connection != libraryReconnectGeneration {
+            failure = await library.loadWholeLibraryIfNeeded()
+            guard !Task.isCancelled, generation == libraryLoadGeneration else { return }
+        }
+        // An abort from the provider can be retried while the picker itself is still open.
+        if let failure, failure.cause == .cancelled {
+            libraryLoadFailure = .init(message: failure.message, cause: .localTransient)
+        } else {
+            libraryLoadFailure = failure
+        }
     }
 
     func connectionRestored(from library: any AlbumPhotoPickerLibrarySource) async {
+        libraryReconnectGeneration &+= 1
         guard libraryLoadFailure?.cause == .network else { return }
         await loadLibrary(from: library)
     }

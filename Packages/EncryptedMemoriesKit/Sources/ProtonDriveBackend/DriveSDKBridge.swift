@@ -647,13 +647,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
     }
 
-    nonisolated func wholeLibraryLoadFailureCause(for error: any Error) -> FailureCause {
-        if FailureCancellation.isCancellation(error) || ProtonFailureClassifier.containsSDKCancellation(error) {
-            return .cancelled
-        }
-        if error is any LibraryChangeTerminalError { return .permission }
-        return (error as? any FailureClassifiable)?.failureCause ?? ProtonFailureClassifier.requestFailure(error)
-            ?? .unknown
+    nonisolated func wholeLibraryTransportFailureCause(for error: any Error) -> FailureCause? {
+        if ProtonFailureClassifier.containsSDKCancellation(error) { return .cancelled }
+        return ProtonFailureClassifier.requestFailure(error)
     }
 
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot {

@@ -25,7 +25,7 @@ public struct WholeLibraryLoadFailure: Hashable, Sendable {
     public let cause: FailureCause
 
     public init(message: String, cause: FailureCause) {
-        self.message = message
+        self.message = cause == .authentication ? LibraryLoadFailureMessage.rejectedSession : message
         self.cause = cause
     }
 
