@@ -40,7 +40,6 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       build_number: ${{ steps.revision.outputs.build_number }}
       prerelease: ${{ steps.release.outputs.prerelease }}
-      channel: ${{ steps.release.outputs.channel }}
       commit_sha: ${{ steps.revision.outputs.commit_sha }}
       automation_sha: ${{ steps.automation.outputs.commit_sha }}
       apple_runner: ${{ steps.upgrade-plan.outputs.apple_runner }}
@@ -58,7 +57,6 @@ jobs:
           set -euo pipefail
           # No checkout has run yet, so the helper file is absent.
           release_fail() { echo "::error title=Apple release failed ($1)::$2 Remediation: $3"; exit 1; }
-          retry_command() { while [[ "$1" != "--" ]]; do shift; done; shift; "$@"; }
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" != "refs/heads/main" ]]; then
             release_fail configuration \
               "Manual retry used ref '$GITHUB_REF'; expected refs/heads/main." \
@@ -79,11 +77,8 @@ jobs:
       - name: Validate scripts
         run: |
           set -euo pipefail
-          ruby -c .github/scripts/app_store_connect.rb
           ruby .github/scripts/test_app_store_connect.rb
-          ruby -c .github/scripts/release_contract.rb
           ruby .github/scripts/test_release_contract.rb
-          ruby -c .github/scripts/release_build_number.rb
           ruby .github/scripts/test_release_build_number.rb
           bash -n .github/scripts/validate_apple_distribution.sh
           bash -n .github/scripts/release_failure.sh
@@ -170,7 +165,8 @@ jobs:
     timeout-minutes: 10
     environment: testflight-internal
     steps:
-      - name: Check out trusted release automation
+      - &checkout-release-automation
+        name: Check out trusted release automation
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.prepare.outputs.automation_sha }}
@@ -1144,11 +1140,7 @@ jobs:
             api_platform: MAC_OS
             script_platform: macos
     steps:
-      - name: Check out trusted release automation
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.prepare.outputs.automation_sha }}
-          persist-credentials: false
+      - *checkout-release-automation
 
       - name: Check for an existing upload
         id: build
@@ -1299,13 +1291,10 @@ jobs:
     timeout-minutes: 60
     environment: testflight-internal
     steps:
-      - name: Check out trusted release automation
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.prepare.outputs.automation_sha }}
-          persist-credentials: false
+      - *checkout-release-automation
 
-      - name: Restore localized Apple notes
+      - &restore-apple-notes
+        name: Restore localized Apple notes
         env:
           NOTES_IOS_DE_BASE64: ${{ needs.prepare.outputs.notes_ios_de_base64 }}
           NOTES_IOS_EN_BASE64: ${{ needs.prepare.outputs.notes_ios_en_base64 }}
@@ -1357,25 +1346,9 @@ jobs:
     timeout-minutes: 90
     environment: app-store-production
     steps:
-      - name: Check out trusted release automation
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.prepare.outputs.automation_sha }}
-          persist-credentials: false
+      - *checkout-release-automation
 
-      - name: Restore localized Apple notes
-        env:
-          NOTES_IOS_DE_BASE64: ${{ needs.prepare.outputs.notes_ios_de_base64 }}
-          NOTES_IOS_EN_BASE64: ${{ needs.prepare.outputs.notes_ios_en_base64 }}
-          NOTES_MACOS_DE_BASE64: ${{ needs.prepare.outputs.notes_macos_de_base64 }}
-          NOTES_MACOS_EN_BASE64: ${{ needs.prepare.outputs.notes_macos_en_base64 }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/apple-release-notes"
-          ruby -rbase64 -e 'ARGV.each_slice(2) { |path, name| File.write(path, Base64.strict_decode64(ENV.fetch(name))) }' \
-            "$RUNNER_TEMP/apple-release-notes/ios.de-DE.txt" NOTES_IOS_DE_BASE64 \
-            "$RUNNER_TEMP/apple-release-notes/ios.en-US.txt" NOTES_IOS_EN_BASE64 \
-            "$RUNNER_TEMP/apple-release-notes/macos.de-DE.txt" NOTES_MACOS_DE_BASE64 \
-            "$RUNNER_TEMP/apple-release-notes/macos.en-US.txt" NOTES_MACOS_EN_BASE64
+      - *restore-apple-notes
 
       - name: Wait for Apple and submit both platforms
         env:

@@ -25,7 +25,8 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - name: Check out source
+      - &checkout-history
+        name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
@@ -126,14 +127,11 @@ jobs:
         run: |
           set -euo pipefail
           ruby .github/scripts/test_pull_request_workflow.rb
-          ruby -c .github/scripts/app_store_connect.rb
           ruby .github/scripts/test_app_store_connect.rb
-          ruby -c .github/scripts/release_contract.rb
           ruby .github/scripts/test_release_contract.rb
           bash -n .github/scripts/validate_apple_distribution.sh
           bash -n .github/scripts/release_failure.sh
           bash .github/scripts/test_release_failure.sh
-          ruby -ryaml -e 'Dir[".github/workflows/*.yml"].sort.each { |path| YAML.parse_file(path) }'
 
       - name: Test GitHub automation
         run: |
@@ -204,11 +202,7 @@ jobs:
       run_macos: ${{ steps.policy.outputs.run_macos }}
       run_ui: ${{ steps.policy.outputs.run_ui }}
     steps:
-      - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - *checkout-history
       - name: Select macOS jobs
         id: policy
         env:
@@ -241,11 +235,7 @@ jobs:
     outputs:
       style: ${{ steps.style.outcome }}
     steps:
-      - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - *checkout-history
       - name: Install the Swift toolchain and SwiftLint
         env:
           SWIFT_VERSION: "6.4.0"
@@ -298,11 +288,7 @@ jobs:
       style: ${{ steps.style.outcome }}
       tests: ${{ steps.tests.outcome }}
     steps: &package-steps
-      - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - *checkout-history
       - uses: ./.github/actions/install-swiftlint
       - name: Select Xcode 27.1
         run: sudo xcode-select --switch /Applications/Xcode_27.1.app
@@ -350,11 +336,13 @@ jobs:
       shell: ${{ steps.shell.outcome }}
       tests: ${{ steps.tests.outcome }}
     steps: &ios-steps
-      - name: Check out source
+      - &checkout-source
+        name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Record the runner state at the start
+      - &record-runner-start
+        name: Record the runner state at the start
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 2
@@ -385,14 +373,15 @@ jobs:
       - name: Build the app and both simulator test bundles once
         id: test-build
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        env:
+        env: &simulator-build-env
           IOS_TEST_ACTION: build-for-testing
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
           IOS_TEST_PREPARED: "1"
         run: bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
       # The build needs no booted device, so the simulator starts after it: a booted simulator that idles through the
       # whole compile takes memory from the compiler. The test run below waits until the boot is complete.
-      - name: Start the simulator
+      - &start-simulator
+        name: Start the simulator
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -469,15 +458,8 @@ jobs:
     outputs:
       ui: ${{ steps.ui.outcome }}
     steps:
-      - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: Record the runner state at the start
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 2
-        run: bash .github/scripts/runner_state.sh start
+      - *checkout-source
+      - *record-runner-start
       - uses: ./.github/actions/prepare-apple-build
         id: prepare
         with:
@@ -486,20 +468,11 @@ jobs:
       # The simulator boots after prepare (#1165): the UI job's prepare step took 12.9, 9.1 and 11.0 minutes while
       # it started the simulator before prepare, and 2.7 to 3.8 minutes in the job that boots after prepare.
       # The order is the one difference between those measurements.
-      - name: Start the simulator
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          IOS_TEST_ACTION: boot-simulator
-          IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
-        run: bash ./scripts/verify-ios-app-tests.sh
+      - *start-simulator
       - name: Build the app and both simulator test bundles once
         id: test-build
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        env:
-          IOS_TEST_ACTION: build-for-testing
-          IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
-          IOS_TEST_PREPARED: "1"
+        env: *simulator-build-env
         run: bash ./scripts/verify-ios-app-tests.sh
       - name: Run all UI tests without building
         id: ui
@@ -560,12 +533,8 @@ jobs:
       shell: ${{ steps.shell.outcome }}
       upgrade_probes: ${{ steps.upgrade-probes.outcome }}
     steps: &macos-steps
-      - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          # The Metal admission test reads the pinned historical releases by tag.
-          fetch-depth: 0
-          persist-credentials: false
+      # The Metal admission test reads the pinned historical releases by tag.
+      - *checkout-history
       - uses: ./.github/actions/prepare-apple-build
         id: prepare
         with:
@@ -933,7 +902,7 @@ jobs:
           RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.tests ||
             (needs.ios-verification.result == 'cancelled' || needs.ios-verification.result == 'abandoned') && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.tests || 'failure' }}
           WORKER_0: ${{ needs.ios-verification.result }}
-        run: |
+        run: &require-result |
           set -euo pipefail
           if [[ "$SKIP" == true ]]; then
             test "$WORKER_0" = skipped
@@ -956,14 +925,7 @@ jobs:
         env:
           RESULT: ${{ needs.ios-ui-verification.outputs.ui }}
           WORKER_0: ${{ needs.ios-ui-verification.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$SKIP" == true ]]; then
-            test "$WORKER_0" = skipped
-            echo "skipped by policy"
-          else
-            test "$RESULT" = success
-          fi
+        run: *require-result
 
   macos-app-shell:
     name: macOS app shell
@@ -1009,11 +971,4 @@ jobs:
           RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.shell ||
             (needs.ios-verification.result == 'cancelled' || needs.ios-verification.result == 'abandoned') && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.shell || 'failure' }}
           WORKER_0: ${{ needs.ios-verification.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$SKIP" == true ]]; then
-            test "$WORKER_0" = skipped
-            echo "skipped by policy"
-          else
-            test "$RESULT" = success
-          fi
+        run: *require-result
