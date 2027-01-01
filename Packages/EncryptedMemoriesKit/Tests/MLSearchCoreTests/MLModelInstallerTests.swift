@@ -713,7 +713,8 @@ import Testing
         #expect(transport.downloadCount(url) == 1)
     }
 
-    @Test func fullDiskDuringTransferReportsInsufficientStorage() async throws {
+    @Test(arguments: [false, true])
+    func fullDiskDuringTransferReportsInsufficientStorage(corruptStagingFile: Bool) async throws {
         final class FullDiskTransport: MLModelArtifactTransport, @unchecked Sendable {
             func download(
                 from url: URL,
@@ -732,8 +733,15 @@ import Testing
         let url = URL(string: "https://example.test/full.bin")!
         let testEntry = entry(id: "model-full", plan: plan(files: [("weights.bin", payload, url)]))
         let required = Int64(payload.count) + MLModelInstaller.storageReserveBytes
-        // Enough space when the download starts; another app fills the disk during the transfer.
-        let capacity = ScriptedCapacity([required, 10])
+        if corruptStagingFile {
+            let staged = layout.stagingDirectory(for: testEntry.id, revision: "rev1")
+                .appendingPathComponent("Model.mlmodelc/weights.bin")
+            try FileManager.default.createDirectory(
+                at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 2, count: payload.count).write(to: staged)
+        }
+        // Preflight can skip a full-size file; a failed replacement still checks capacity.
+        let capacity = ScriptedCapacity(corruptStagingFile ? [10] : [required, 10])
         let installer = MLModelInstaller(
             layout: layout, transport: FullDiskTransport(), availableCapacity: { capacity.next($0) })
 

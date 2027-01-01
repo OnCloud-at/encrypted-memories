@@ -667,17 +667,16 @@ public actor MLModelInstaller {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         }
         // Resumed bytes already occupy the disk; only the rest of the transfer needs new space.
-        func insufficientStorage() -> MLModelInstallError? {
+        func insufficientStorage(replacing invalidFile: URL? = nil) -> MLModelInstallError? {
             let remainingBytes = plan.items.reduce(Int64(0)) { total, item in
                 let destination = staging.appendingPathComponent(item.artifact.relativePath)
-                let present = max(
-                    (try? fileSize(of: destination)) ?? 0,
-                    (try? fileSize(of: destination.appendingPathExtension("partial"))) ?? 0
-                )
-                return total + max(0, item.artifact.byteCount - present)
+                let stagedBytes = destination == invalidFile ? 0 : (try? fileSize(of: destination)) ?? 0
+                let partialBytes = (try? fileSize(of: destination.appendingPathExtension("partial"))) ?? 0
+                return total + max(0, item.artifact.byteCount - max(stagedBytes, partialBytes))
             }
             let requiredBytes = remainingBytes + storageReserveBytes
-            guard remainingBytes > 0, let available = availableCapacity(staging), available < requiredBytes
+            guard invalidFile != nil || remainingBytes > 0,
+                let available = availableCapacity(staging), available < requiredBytes
             else { return nil }
             return .insufficientStorage(requiredBytes: requiredBytes, availableBytes: available)
         }
@@ -712,7 +711,7 @@ public actor MLModelInstaller {
                     } catch {
                         // A full disk surfaces through several URLSession and POSIX error shapes.
                         // Measure again instead of guessing from the error.
-                        throw insufficientStorage() ?? error
+                        throw insufficientStorage(replacing: destination) ?? error
                     }
                     if let failure = try verifyFile(at: partial, against: item.artifact, cancellable: true) {
                         // A completed but invalid transfer must not poison future resumes.
