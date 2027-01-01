@@ -19,7 +19,7 @@ Use the repository’s structured Bug Report form only when you can describe a r
 - Expected and actual result
 - Frequency and impact
 
-Open Settings > **About** > **Report a Problem** to export a support report. Review it before attaching it.
+Open Settings > **About** > **Report a Problem** to export a support report. Read it before attaching it.
 
 Never include passwords, API keys, private links, session data, or private photo content.
 
