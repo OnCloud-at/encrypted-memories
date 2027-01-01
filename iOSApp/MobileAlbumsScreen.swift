@@ -157,7 +157,7 @@ struct MobileCollectionsScreen: View {
             MobileAlbumOverviewScreen(route: route, open: open)
         case .people:
             PeopleScreen(
-                model: people, thumbnail: model.peopleThumbnail,
+                model: people, search: model.smartSearch, thumbnail: model.peopleThumbnail,
                 openSettings: {
                     sceneContext.settingsPath = [.smartSearch]
                     sceneContext.settingsPresented = true

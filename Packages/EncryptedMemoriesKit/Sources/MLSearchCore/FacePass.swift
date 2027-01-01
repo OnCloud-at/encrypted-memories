@@ -24,6 +24,7 @@ public protocol FaceAnalyzer: Sendable {
 public actor FacePass {
     private let store: SQLiteFaceStore
     private let analyzer: any FaceAnalyzer
+    private let access: FaceRecognitionAccess
     /// The photos without a current analysis, next one last.
     private var due: [PhotoUID] = [] {
         didSet { revision &+= 1 }
@@ -39,9 +40,10 @@ public actor FacePass {
     private(set) var interrupted: PhotoUID?
     private var batchLimit: Int?
 
-    package init(store: SQLiteFaceStore, analyzer: any FaceAnalyzer) {
+    package init(store: SQLiteFaceStore, analyzer: any FaceAnalyzer, access: FaceRecognitionAccess) {
         self.store = store
         self.analyzer = analyzer
+        self.access = access
     }
 
     /// Keep a cursor into the immutable inventory. A step opens at most one page of markers.
@@ -72,7 +74,7 @@ public actor FacePass {
         @Sendable func check() async throws {
             try Task.checkCancellation()
             guard await isCurrent(), shouldContinue() else { throw Stopped() }
-            try Task.checkCancellation()
+            try access.check()
         }
         if due.isEmpty && !pending.isEmpty {
             let initial = revision
@@ -132,7 +134,8 @@ public actor FacePass {
                 try await check()
                 guard queue == revision else { return remaining > 0 }
                 if batch.isEmpty { break }
-                if let damaged = try store.writeBatch(batch, version: analyzer.version, in: libraryUIDs) {
+                if let damaged = try store.writeBatch(batch, version: analyzer.version, in: libraryUIDs, access: access)
+                {
                     skipped += damaged
                     break
                 }

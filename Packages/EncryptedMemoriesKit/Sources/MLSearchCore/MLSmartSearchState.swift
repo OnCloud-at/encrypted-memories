@@ -180,6 +180,14 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     /// The last switch-on or switch-off intent the lifecycle applied. Hosts keep showing the person's newer intent
     /// until a snapshot with that number arrives.
     public let startIntent: UInt64
+    public internal(set) var faceRecognitionEnabled = false
+    package var faceSaveFailed = false
+    var faceIntent: UInt64 = 0
+    var faceAccess: FaceRecognitionAccess.Session?
+    package var peopleSession: UUID? {
+        guard let faceAccess, faceAccess.presentation.valid else { return nil }
+        return faceAccess.id
+    }
     /// A verified signed catalog is present: a fresh one or the last verified copy. The switch is offered only then.
     public let hasVerifiedCatalog: Bool
     /// The gate of the signed catalog for Smart Search.
@@ -330,6 +338,8 @@ public enum MLSmartSearchPendingOperation: Sendable, Equatable, Codable {
 /// Minimal persisted lifecycle state (crash recovery only; everything else is derived).
 public struct MLSmartSearchPersistentState: Sendable, Equatable, Codable {
     public var isEnabled: Bool
+    /// Existing accounts have never opted in to face recognition.
+    public var faceRecognitionEnabled: Bool?
     public var selectedModelID: MLModelID?
     /// Revision of the activated installation, so relaunches load exactly what was verified.
     public var activatedRevision: String?
@@ -343,13 +353,15 @@ public struct MLSmartSearchPersistentState: Sendable, Equatable, Codable {
         selectedModelID: MLModelID? = nil,
         activatedRevision: String? = nil,
         activatedDescriptor: MLModelDescriptor? = nil,
-        pendingOperation: MLSmartSearchPendingOperation? = nil
+        pendingOperation: MLSmartSearchPendingOperation? = nil,
+        faceRecognitionEnabled: Bool? = nil
     ) {
         self.isEnabled = isEnabled
         self.selectedModelID = selectedModelID
         self.activatedRevision = activatedRevision
         self.activatedDescriptor = activatedDescriptor
         self.pendingOperation = pendingOperation
+        self.faceRecognitionEnabled = faceRecognitionEnabled
     }
 }
 
@@ -410,11 +422,18 @@ public struct MLSmartSearchStartSwitch: Sendable, Equatable {
     }
 
     public mutating func apply(_ snapshot: MLSmartSearchSnapshot) {
-        guard snapshot.startIntent >= lastIntent else { return }
+        apply(intent: snapshot.startIntent)
+    }
+
+    mutating func apply(intent: UInt64) {
+        guard intent >= lastIntent else { return }
         override = nil
         // A lifecycle that outlived an earlier controller counts on from its own number.
-        lastIntent = snapshot.startIntent
+        lastIntent = intent
     }
+
+    func value(_ saved: Bool) -> Bool { override ?? saved }
+    var pending: Bool { override != nil }
 
     /// The lifecycle refused the switch-on outright.
     public mutating func refused(_ intent: UInt64) {
@@ -423,6 +442,6 @@ public struct MLSmartSearchStartSwitch: Sendable, Equatable {
 
     /// Smart Search is on its way: the person switched it on and it is not enabled yet.
     public func isStarting(_ snapshot: MLSmartSearchSnapshot) -> Bool {
-        !snapshot.isEnabled && (override ?? snapshot.isStartPending)
+        !snapshot.isEnabled && value(snapshot.isStartPending)
     }
 }

@@ -9050,11 +9050,11 @@
         "de": { "stringUnit": { "state": "translated", "value": "Alben stehen oben und zeigen ihr Titelbild. Darunter Medienarten und Werkzeuge." } }
       }
     },
-    "intro.smart %@ %@": {
+    "people.recognition": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "They fill by themselves: %@, %@. The app now recognises faces on your device and groups your photos by person. None of this leaves your device." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Füllen sich von selbst: %@, %@. Die App erkennt jetzt Gesichter auf deinem Gerät und gruppiert deine Fotos nach Personen. Nichts davon verlässt dein Gerät." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Face Recognition" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Gesichtserkennung" } }
       }
     },
     "intro.people_collections": {
@@ -9067,8 +9067,15 @@
     "intro.recognition": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "With Smart Search, the app recognizes people, cats, dogs and documents. You can turn it on under Smart Search in Settings." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Mit der intelligenten Suche erkennt die App Menschen, Katzen, Hunde und Dokumente. Du kannst sie in den Einstellungen unter „Intelligente Suche“ einschalten." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Group photos by person." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Gruppiere Fotos nach Personen." } }
+      }
+    },
+    "intro.recognition_requires_search": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Requires Smart Search." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Benötigt die intelligente Suche." } }
       }
     },
     "action.open_settings": {

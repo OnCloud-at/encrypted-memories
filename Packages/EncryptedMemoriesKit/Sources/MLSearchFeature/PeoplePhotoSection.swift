@@ -13,9 +13,14 @@ public struct PeoplePhotoSection: View {
     @State private var result: (request: Request, faces: PeopleRead<[FaceInPhoto]>)?
     @State private var readFailed = false
 
-    private struct Request: Equatable {
-        let source: ObjectIdentifier?
+    struct Request: Equatable {
+        let source: UUID?
         let uid: PhotoUID
+
+        @MainActor init(search: MLSmartSearchController?, uid: PhotoUID) {
+            source = PeopleModel.sourceID(search)
+            self.uid = uid
+        }
     }
 
     public init(
@@ -29,13 +34,8 @@ public struct PeoplePhotoSection: View {
         self.open = open
     }
 
-    private var source: MLSmartSearchController? {
-        guard PeopleModel.sourceID(search) != nil else { return nil }
-        return search
-    }
-
     public var body: some View {
-        let request = Request(source: source.map(ObjectIdentifier.init), uid: item.uid)
+        let request = Request(search: search, uid: item.uid)
         let faces = result?.request == request ? result?.faces.retainedMembers(identifiedBy: \.person) ?? [] : []
         VStack(alignment: .leading) {
             if !faces.isEmpty, request.source != nil {
@@ -59,7 +59,7 @@ public struct PeoplePhotoSection: View {
             }
         }
         .padding(.top, request.source != nil && (!faces.isEmpty || readFailed) ? sectionSpacing : 0)
-        .task(id: request) { await follow(request, search: source) }
+        .task(id: request) { await follow(request, search: request.source == nil ? nil : search) }
         .personSheets(model, thumbnail: thumbnail, picker: picker)
     }
 

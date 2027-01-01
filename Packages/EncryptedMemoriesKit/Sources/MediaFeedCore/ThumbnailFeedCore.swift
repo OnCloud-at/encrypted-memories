@@ -673,8 +673,10 @@ public actor ThumbnailFeedCore {
     /// already revoked. A surface that left the screen must not appear here.
     public nonisolated var openVisibleThumbnailAccessUIDs: [PhotoUID] { visibleAccessLifetime.openUIDs }
 
-    public func cachedDecoded(for uid: PhotoUID, access: VisibleThumbnailAccess? = nil) async -> DecodedThumbnail? {
-        guard readAllowed(uid, access: access) else { return nil }
+    public func cachedDecoded(
+        for uid: PhotoUID, access: VisibleThumbnailAccess? = nil, mayDecode: @escaping @Sendable () -> Bool = { true }
+    ) async -> DecodedThumbnail? {
+        guard mayDecode(), readAllowed(uid, access: access) else { return nil }
         guard ownerLeaseIsCurrent() else {
             decoded.removeAll()
             return nil
@@ -693,20 +695,20 @@ public actor ThumbnailFeedCore {
             // The library grid keeps the cache's own retention check; only a foreground access replaces it.
             let data: Data?
             if let access {
-                data = cache.diskData(
-                    for: uid, ifCurrent: generation, authorizing: { [self] in cacheReadAuthorized(uid, access: access) }
-                )
+                data = cache.diskData(for: uid, ifCurrent: generation) { [self] in
+                    mayDecode() && cacheReadAuthorized(uid, access: access)
+                }
             } else {
-                data = cache.diskData(for: uid)
+                data = cache.diskData(for: uid, ifAllowed: mayDecode)
             }
-            guard let data else { return (false, nil) }
+            guard let data, mayDecode() else { return (false, nil) }
             return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
         }
         guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
             decoded.removeAll()
             return nil
         }
-        guard readAllowed(uid, access: access) else { return nil }
+        guard mayDecode(), readAllowed(uid, access: access) else { return nil }
         if result.0 {
             diskPresence.set(uid, present: true)
             diagnostics.increment("thumb.diskCacheHit")
@@ -818,18 +820,21 @@ public actor ThumbnailFeedCore {
     /// LRU or emit redraw callbacks. A miss never starts a network request; the caller can retry
     /// after the normal thumbnail crawl has populated the encrypted disk tier.
     public nonisolated func backgroundThumbnailDecodeResult(
-        for uid: PhotoUID, pixels: CGFloat? = nil, identifyRejectedPreview: Bool = false
+        for uid: PhotoUID, pixels: CGFloat? = nil, identifyRejectedPreview: Bool = false,
+        mayDecode: @escaping @Sendable () -> Bool = { true }
     ) async -> BackgroundThumbnailDecodeResult {
         let cache = self.cache
         let maxPixels = pixels ?? configuration.targetPixels
         return await backgroundThumbnailDecodeResult(for: uid, readsDecodedTier: pixels == nil) { uid in
-            guard let data = cache.diskData(for: uid) else { return .missing }
+            guard let data = cache.diskData(for: uid, ifAllowed: mayDecode) else {
+                return mayDecode() ? .missing : nil
+            }
             // The read and decrypt are done; a cancelled reader skips the downsample.
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled, mayDecode() else { return nil }
             if let image = ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels) { return .decoded(image) }
             // An opted-in version must identify the same bytes that failed to decode.
-            guard identifyRejectedPreview, let version = cache.diskPreviewVersion(for: uid),
-                cache.diskData(for: uid) == data, cache.diskPreviewVersion(for: uid) == version
+            guard identifyRejectedPreview, mayDecode(), let version = cache.diskPreviewVersion(for: uid),
+                cache.diskData(for: uid, ifAllowed: mayDecode) == data, cache.diskPreviewVersion(for: uid) == version
             else { return .undecodable(version: nil) }
             return .undecodable(version: version)
         }

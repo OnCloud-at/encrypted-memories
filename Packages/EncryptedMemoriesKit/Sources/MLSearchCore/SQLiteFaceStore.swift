@@ -428,7 +428,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
 
     /// Nil while sampling groups. A commit reports photos deferred because a face could not be verified.
     package func writeBatch(
-        _ analyses: [FaceAnalysis], version: FaceAnalysisVersion, in library: Set<PhotoUID>? = nil
+        _ analyses: [FaceAnalysis], version: FaceAnalysisVersion, in library: Set<PhotoUID>? = nil,
+        access: FaceRecognitionAccess? = nil
     ) throws -> [PhotoUID]? {
         try connection.withLock {
             if groups?.version != version || groups?.library != library { groups = nil }
@@ -452,18 +453,23 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             }
             var deferred: [PhotoUID] = []
             var changesFaces = false
-            try transaction {
-                for item in analyses {
-                    guard !refused.contains(item.uid), let prior = try priorForAnalysis(item.uid) else {
-                        deferred.append(item.uid)
-                        continue
+            do {
+                var release: (() -> Void)?
+                defer { release?() }
+                try transaction {
+                    for item in analyses {
+                        guard !refused.contains(item.uid), let prior = try priorForAnalysis(item.uid) else {
+                            deferred.append(item.uid)
+                            continue
+                        }
+                        try replace(item, prior: prior, version: version, groups: &sample.value)
+                        changesFaces =
+                            changesFaces || !prior.active.isEmpty
+                            || !prior.retained.rows.isEmpty || !item.faces.isEmpty
                     }
-                    try replace(item, prior: prior, version: version, groups: &sample.value)
-                    changesFaces =
-                        changesFaces || !prior.active.isEmpty
-                        || !prior.retained.rows.isEmpty || !item.faces.isEmpty
+                    try Task.checkCancellation()
+                    release = try access?.holdForCommit()
                 }
-                try Task.checkCancellation()
             }
             groups = sample
             if changesFaces { invalidateObservedPeople(notify: true) }

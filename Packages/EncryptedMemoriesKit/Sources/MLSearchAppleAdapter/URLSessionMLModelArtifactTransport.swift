@@ -25,11 +25,20 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
     private let downloadClient: RangeDownloadClient
     private let runtimeState: LibraryRuntimeState
     private let automaticWork: (@Sendable () -> Bool)?
+    private let access: FaceRecognitionAccess?
 
     public init(
         session: URLSession = MLModelNetworkSession.shared, runtimeState: LibraryRuntimeState = .shared,
         automaticWork: (@Sendable () -> Bool)? = nil
     ) {
+        self.init(session: session, runtimeState: runtimeState, access: nil, automaticWork: automaticWork)
+    }
+
+    package init(
+        session: URLSession = MLModelNetworkSession.shared, runtimeState: LibraryRuntimeState = .shared,
+        access: FaceRecognitionAccess?, automaticWork: (@Sendable () -> Bool)?
+    ) {
+        self.access = access
         self.runtimeState = runtimeState
         self.automaticWork = automaticWork
         let configuration = session.configuration
@@ -78,7 +87,7 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
                 if automaticWork?() == false { throw CancellationError() }
                 return try await downloadClient.download(
                     for: chunk, startingOffset: start, expectedByteCount: expectedByteCount,
-                    rangeByteCount: end - start + 1, runtime: runtimeState, progress: progress)
+                    rangeByteCount: end - start + 1, runtime: runtimeState, access: access, progress: progress)
             }
             defer { try? fm.removeItem(at: temporaryURL) }
             try Task.checkCancellation()
@@ -240,12 +249,18 @@ private final class RangeTask: @unchecked Sendable {
 
     init(_ task: URLSessionTask) { self.task = task }
 
-    func start() {
-        let (task, cancelled) = lock.withLock {
+    func start(access: FaceRecognitionAccess?) {
+        let refused: URLSessionTask? = lock.withLock {
             isStarted = true
-            return (task, isCancelled)
+            guard !isCancelled else { return task }
+            if let access {
+                if !access.start({ task.resume() }) { return task }
+            } else {
+                task.resume()
+            }
+            return nil
         }
-        if cancelled { task.cancel() } else { task.resume() }
+        refused?.cancel()
     }
 
     func replace(with task: URLSessionTask) {
@@ -296,6 +311,7 @@ private final class RangeDownloadClient: @unchecked Sendable {
         expectedByteCount: Int64,
         rangeByteCount: Int64,
         runtime: LibraryRuntimeState,
+        access: FaceRecognitionAccess?,
         progress: @escaping @Sendable (Int64, Int64?) async -> Void
     ) async throws -> (URL, URLResponse) {
         try Task.checkCancellation()
@@ -334,7 +350,7 @@ private final class RangeDownloadClient: @unchecked Sendable {
                         control: control, byteLimit: isBackground ? rangeByteCount : nil,
                         allowsFullResponse: startingOffset == 0 && expectedByteCount <= rangeByteCount)
                 )
-                control.start()
+                control.start(access: access)
             }
         } onCancel: {
             control.cancel()

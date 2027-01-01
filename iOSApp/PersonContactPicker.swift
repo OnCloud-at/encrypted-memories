@@ -38,6 +38,8 @@ struct PersonContactPicker: UIViewControllerRepresentable {
 
 extension MobileLibraryModel {
     var peopleThumbnail: PeopleThumbnail {
-        { await self.thumbnailFeed?.feedCore.cachedDecoded(for: $0)?.image }
+        PeoplePortrait.reader(for: smartSearch) { [thumbnailFeed] in
+            await thumbnailFeed?.feedCore.cachedDecoded(for: $0, mayDecode: $1)?.image
+        }
     }
 }

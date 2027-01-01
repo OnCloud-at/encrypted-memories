@@ -45,7 +45,9 @@ import Testing
 
     private func uid(_ node: String) -> PhotoUID { PhotoUID(volumeID: "volume", nodeID: node) }
 
-    private func withPass(_ body: (FacePass, SQLiteFaceStore) async throws -> Void) async throws {
+    private func withPass(
+        access: FaceRecognitionAccess = .init(), _ body: (FacePass, SQLiteFaceStore) async throws -> Void
+    ) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("face-pass-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try #require(
@@ -53,11 +55,13 @@ import Testing
                 url: directory.appendingPathComponent(SQLiteFaceStore.databaseFileName), accountIdentifier: "account",
                 cipher: TestDerivedCipher(key: 0x5A)))
         defer { store.close() }
-        try await body(FacePass(store: store, analyzer: Analyzer()), store)
+        access.enable()
+        try await body(FacePass(store: store, analyzer: Analyzer(), access: access), store)
     }
 
     @Test func aDormantPhotoSurvivesStorageRefusalAndCancellationUntilTheAnalysisCommits() async throws {
-        try await withPass { pass, store in
+        let access = FaceRecognitionAccess()
+        try await withPass(access: access) { pass, store in
             let photo = uid("restored")
             try await pass.prepare(library: [photo])
             #expect(try await !pass.runStep(maximumPhotos: 1) { true })
@@ -85,8 +89,16 @@ import Testing
                 }
             }
             await #expect(throws: CancellationError.self) { try await cancelled.value }
+            await #expect(throws: CancellationError.self) {
+                try await TestDerivedCipher.$didSeal.withValue({ context in
+                    if context.artifactNamespace == "face-photo-identity" { _ = access.revoke() }
+                }) {
+                    try await pass.runStep(maximumPhotos: 1) { true }
+                }
+            }
             #expect(try store.analyzedPhotos().isEmpty)
             #expect(try store.photos(ofPeopleNamed: "Anna").isEmpty)
+            access.enable()
             #expect(try await !pass.runStep(maximumPhotos: 1) { true })
             #expect(try store.faces(in: photo).first?.person == person.id)
             #expect(try store.photos(ofPeopleNamed: "Anna") == [photo])

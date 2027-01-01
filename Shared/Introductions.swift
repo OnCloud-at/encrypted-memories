@@ -127,7 +127,7 @@ struct ReleaseIntroductionSheet: ViewModifier {
         content
             .sheet(isPresented: $isPresented, onDismiss: releaseClaim) {
                 ReleasePage(
-                    pictures: pictures, isFirstTour: isFirstTour,
+                    pictures: pictures, isFirstTour: isFirstTour, search: smartSearch(),
                     backup: backup,
                     close: { isPresented = false }
                 )
