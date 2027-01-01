@@ -1362,21 +1362,23 @@ public actor MLSmartSearchLifecycle {
         }
         let isEligible: @Sendable (PhotoUID) -> Bool = { library.index(of: $0) != nil }
         let cached = lastSimilarPhotos.flatMap { $0.query == query ? $0.answer : nil }
-        let answer = try await viewerSimilarPhotos(to: uid, isEligible: isEligible, cached: cached)
+        let restart = ViewerQueryRestart()
+        let answer = try await viewerSimilarPhotos(to: uid, isEligible: isEligible, cached: cached, restart: restart)
         try Task.checkCancellation()
         if let query, suggestionCacheLeaseIsCurrent(identity: query.index, generation: query.session) {
             lastSimilarPhotos = (query, answer)
         } else if cached != nil {
             // The index changed while admission was suspended. Read the current index through the same gate.
-            return try await viewerSimilarPhotos(to: uid, isEligible: isEligible, cached: nil)
+            return try await viewerSimilarPhotos(to: uid, isEligible: isEligible, cached: nil, restart: restart)
         }
         return answer
     }
 
     private func viewerSimilarPhotos(
-        to uid: PhotoUID, isEligible: @escaping @Sendable (PhotoUID) -> Bool, cached: [PhotoUID]?
+        to uid: PhotoUID, isEligible: @escaping @Sendable (PhotoUID) -> Bool,
+        cached: [PhotoUID]?, restart: ViewerQueryRestart
     ) async throws -> [PhotoUID] {
-        try await guardedQuery(resumesAfterInterruption: true) { session, isAdmitted in
+        try await guardedQuery(viewerRestart: restart) { session, isAdmitted in
             try Task.checkCancellation()
             guard isAdmitted() else { throw CancellationError() }
             if let cached { return cached }
@@ -1386,13 +1388,18 @@ public actor MLSmartSearchLifecycle {
         }.answer
     }
 
+    /// One restart for the whole viewer lookup, including a fall back from a stale cached answer.
+    private final class ViewerQueryRestart {
+        var isAvailable = true
+    }
+
     private struct QueryAdmissionInterrupted: Error {}
 
     /// Runs one query that a person waits for, and returns it with the library inventory after it. Results from a
     /// superseded model generation are discarded, never returned. `run` also gets a check whether the coordinator would
     /// still admit the query; the lease itself would yield to the photo on screen.
     private func guardedQuery<Answer: Sendable>(
-        resumesAfterInterruption: Bool = false,
+        viewerRestart: ViewerQueryRestart? = nil,
         _ run: @escaping @Sendable (any MLSmartSearchSession, @escaping @Sendable () -> Bool) async throws -> Answer
     ) async throws -> (answer: Answer, inventory: MLAssetInventorySnapshot) {
         guard !isShutDown, persistent.isEnabled, let session, lastCoverage.indexed > 0 else {
@@ -1404,11 +1411,12 @@ public actor MLSmartSearchLifecycle {
             throw MLSmartSearchQueryError.staleEpoch
         }
         let request = LibraryWorkRequest(workload: .mlInference, intent: .interactive, memoryClass: .small)
+        let isViewerQuery = viewerRestart != nil
         let runtimeGeneration = deps.runtime.snapshot().generation
         let policy = LibraryResourcePolicy()
         func requestAnswer(canRestart: Bool) async throws -> Answer {
             try await deps.resourceCoordinator.withHeavyPermit(request) { lease in
-                if resumesAfterInterruption, lease.currentRuntimeSnapshot().generation != runtimeGeneration {
+                if isViewerQuery, lease.currentRuntimeSnapshot().generation != runtimeGeneration {
                     throw MLSmartSearchQueryError.staleEpoch
                 }
                 let admissionLost = Mutex(false)
@@ -1417,7 +1425,7 @@ public actor MLSmartSearchLifecycle {
                         let snapshot = lease.currentRuntimeSnapshot()
                         let admitted = policy.budget(for: request, snapshot: snapshot).isAdmitted
                         if canRestart, !admitted { admissionLost.withLock { $0 = true } }
-                        return admitted && (!resumesAfterInterruption || snapshot.generation == runtimeGeneration)
+                        return admitted && (!isViewerQuery || snapshot.generation == runtimeGeneration)
                     }
                 } catch is CancellationError where canRestart && !Task.isCancelled && admissionLost.withLock({ $0 }) {
                     throw QueryAdmissionInterrupted()
@@ -1426,8 +1434,9 @@ public actor MLSmartSearchLifecycle {
         }
         let answer: Answer
         do {
-            answer = try await requestAnswer(canRestart: resumesAfterInterruption)
+            answer = try await requestAnswer(canRestart: viewerRestart?.isAvailable == true)
         } catch is QueryAdmissionInterrupted {
+            viewerRestart?.isAvailable = false
             try Task.checkCancellation()
             guard generation == sessionGeneration, !isShutDown, deps.runtime.snapshot().generation == runtimeGeneration
             else { throw MLSmartSearchQueryError.staleEpoch }
@@ -1440,7 +1449,7 @@ public actor MLSmartSearchLifecycle {
         let currentInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, !isShutDown,
             currentInventory.sourceEpoch == initialInventory.sourceEpoch,
-            !resumesAfterInterruption || deps.runtime.snapshot().generation == runtimeGeneration
+            !isViewerQuery || deps.runtime.snapshot().generation == runtimeGeneration
         else { throw MLSmartSearchQueryError.staleEpoch }
         return (answer, currentInventory)
     }
