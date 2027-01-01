@@ -2095,7 +2095,7 @@ private struct MobileVideoPage: View {
     @State private var streamingAsset: StreamingVideoAsset?
     /// The classified cause of the failure that the page shows; nil while nothing failed.
     @State private var failure: VideoPlaybackError?
-    @State private var preparationReconnect: ConnectionLossWait.PublishedFailure?
+    @State private var videoReconnect: ConnectionLossWait.PublishedFailure?
     /// Changes when the person taps Try again, so the preparation task starts again.
     @State private var retryCount = 0
     /// True while the failure card is taller than the page and scrolls.
@@ -2125,12 +2125,12 @@ private struct MobileVideoPage: View {
             if let failure {
                 PlaybackFailedView(failure, needsNetwork: !item.uid.isLocalPending, retry: retryPlayback)
                     .retryOnConnectionReturn(
-                        after: isCurrent ? preparationReconnect : nil,
+                        after: isCurrent ? videoReconnect : nil,
                         current: { [source = sourceIdentity, revision = libraryModel.scopePresentationRevision] in
                             guard isCurrent, sourceIdentity == source,
                                 libraryModel.scopePresentationRevision == revision
                             else { return nil }
-                            return preparationReconnect
+                            return videoReconnect
                         },
                         retry: retryPlayback)
             } else {
@@ -2197,13 +2197,14 @@ private struct MobileVideoPage: View {
             VideoPlaybackTuning.reportDuration(of: item, to: streamingAsset)
         }
         .onChange(of: transport?.failure) { _, failure in
-            if let failure { failPlayback(failure) }
+            if let failure { failPlayback(failure, observedError: transport?.player.currentItem?.error) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { note in
             guard let item = transport?.player.currentItem, note.object as? AVPlayerItem === item else { return }
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             failPlayback(
-                (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)
-                    .map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"))
+                error.map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"),
+                observedError: error)
         }
         .onChange(of: transport?.isPlaying) { _, _ in updatePlaybackHold() }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -2315,7 +2316,7 @@ private struct MobileVideoPage: View {
         playbackGeneration &+= 1
         let generation = playbackGeneration
         failure = nil
-        preparationReconnect = nil
+        videoReconnect = nil
         let reconnectAfter = ConnectionLossWait.shared.restorationToken(for: item.uid)
         let preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
         defer { preparation.end() }
@@ -2347,7 +2348,7 @@ private struct MobileVideoPage: View {
             }
             playbackSourceIdentity = requestedSourceIdentity
             playbackSourceRevision = requestedSourceRevision
-            let newTransport = ViewerVideoTransport(player: newPlayer)
+            let newTransport = ViewerVideoTransport(player: newPlayer, uidForReconnect: item.uid)
             newTransport.play()
             transport = newTransport
             onTransportChange(newTransport, true)
@@ -2359,7 +2360,7 @@ private struct MobileVideoPage: View {
                 requestedSourceIdentity == sourceIdentity,
                 requestedSourceRevision == libraryModel.scopePresentationRevision
             else { return }
-            preparationReconnect = ConnectionLossWait.PublishedFailure(
+            videoReconnect = ConnectionLossWait.PublishedFailure(
                 uid: item.uid, after: reconnectAfter, error: error, source: backend)
             failure = VideoPlaybackError.classify(error)
         }
@@ -2369,7 +2370,7 @@ private struct MobileVideoPage: View {
         playbackGeneration &+= 1
         playbackSourceIdentity = nil
         playbackSourceRevision = nil
-        preparationReconnect = nil
+        videoReconnect = nil
         if let transport {
             onTransportChange(transport, false)
             transport.pause()
@@ -2386,13 +2387,16 @@ private struct MobileVideoPage: View {
     }
 
     private func retryPlayback() {
-        preparationReconnect = nil
+        videoReconnect = nil
         retryCount += 1
     }
 
-    private func failPlayback(_ error: VideoPlaybackError) {
-        failure = error
+    private func failPlayback(_ error: VideoPlaybackError, observedError: (any Error)?) {
+        let reconnect = VideoPlaybackError.reconnectFailure(
+            observedError, uid: item.uid, after: transport?.playbackConnection)
         teardown()
+        videoReconnect = reconnect
+        failure = reconnect == nil ? error : .networkUnavailable
     }
 }
 

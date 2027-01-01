@@ -207,7 +207,7 @@ public final class PhotoViewerModel {
         self.sessionCache = originalsCache ?? previewCache
         self.sessionLease = (originalsCache ?? previewCache)?.captureSessionLease()
         Self.prepareFullImageCache(cache: self.sessionCache, lease: self.sessionLease)
-        self.video = VideoPlaybackController { event in
+        self.video = VideoPlaybackController(recoverOnReconnect: true) { event in
             PhotoDiagnostics.shared.emit(event.name, event.fields, throttleSeconds: event.throttleSeconds)
         }
     }

@@ -10,6 +10,7 @@ public final class ViewerVideoTransport: Equatable {
     @ObservationIgnored public let player: AVPlayer
     /// The person wants playback. It stays true while the video waits for data and while a finger scrubs.
     public private(set) var isPlaying = false
+    @ObservationIgnored public private(set) var playbackConnection: ConnectionLossWait.RestorationToken?
     public private(set) var isScrubbing = false
     public private(set) var duration: Double = 0
     public private(set) var failure: VideoPlaybackError?
@@ -20,8 +21,11 @@ public final class ViewerVideoTransport: Equatable {
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
 
-    public init(player: AVPlayer) {
+    private let uidForReconnect: PhotoUID?
+
+    public init(player: AVPlayer, uidForReconnect: PhotoUID? = nil) {
         self.player = player
+        self.uidForReconnect = uidForReconnect
         observations = [
             player.observe(\.timeControlStatus) { [weak self] _, _ in Task { @MainActor in self?.followPlayer() } }
         ]
@@ -61,6 +65,7 @@ public final class ViewerVideoTransport: Equatable {
     }
 
     public func pause() {
+        playbackConnection = nil
         isPlaying = false
         player.pause()
     }
@@ -119,6 +124,9 @@ public final class ViewerVideoTransport: Equatable {
     /// The system can pause and resume the player too, for example at the end, in Picture in Picture or for a call.
     private func followPlayer() {
         isProgressing = player.timeControlStatus == .playing
+        if isProgressing, let uidForReconnect {
+            playbackConnection = ConnectionLossWait.shared.restorationToken(for: uidForReconnect)
+        }
         if !isScrubbing { isPlaying = player.timeControlStatus != .paused }
     }
 

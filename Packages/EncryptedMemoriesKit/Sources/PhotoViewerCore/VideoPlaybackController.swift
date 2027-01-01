@@ -44,6 +44,8 @@ public final class VideoPlaybackController {
     private var currentUID: PhotoUID?
     private var isStreaming = false
     private var hasStartedPlayback = false
+    private var playbackConnection: ConnectionLossWait.RestorationToken?
+    private let connection: ConnectionLossWait?
     private var attachmentGeneration: UInt64 = 0
     /// The number of players that were ever attached. It only grows, so a test sees an attachment that a later
     /// teardown removed again.
@@ -62,9 +64,11 @@ public final class VideoPlaybackController {
     public init(
         firstFrameDeadline: TimeInterval = 30,
         runtimeState: LibraryRuntimeState = .shared,
+        recoverOnReconnect: Bool = false,
         diagnostics: VideoPlaybackDiagnosticSink? = nil
     ) {
         startupDeadline = firstFrameDeadline
+        connection = recoverOnReconnect ? ConnectionLossWait(state: runtimeState) : nil
         playbackHold = LibraryRuntimeActivityHold(.videoPlayback, runtimeState: runtimeState)
         self.diagnostics = diagnostics
     }
@@ -211,7 +215,7 @@ public final class VideoPlaybackController {
         case .ready:
             if player.timeControlStatus != .playing { transition(.ready) }
         case .failed(let playbackError):
-            handleFailure(playbackError, uid: uid, identity: identity)
+            handleFailure(playbackError, uid: uid, identity: identity, observedError: error)
         default:
             break
         }
@@ -234,6 +238,7 @@ public final class VideoPlaybackController {
         case .playing:
             setPlaysOrWaitsToPlay(true)
             hasStartedPlayback = true
+            playbackConnection = connection?.restorationToken(for: uid)
             cancelWatchdog()
             transition(.playing)
         case .paused:
@@ -253,8 +258,7 @@ public final class VideoPlaybackController {
         guard isCurrent(uid: uid, identity: identity) else { return }
         handleFailure(
             error.map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"),
-            uid: uid,
-            identity: identity
+            uid: uid, identity: identity, observedError: error
         )
     }
 
@@ -289,11 +293,13 @@ public final class VideoPlaybackController {
     private func handleFailure(
         _ error: VideoPlaybackError,
         uid: PhotoUID,
-        identity: VideoPlaybackAttachmentIdentity
+        identity: VideoPlaybackAttachmentIdentity,
+        observedError: (any Error)? = nil
     ) {
         guard isCurrent(uid: uid, identity: identity) else { return }
-        teardownKeepingState()
-        transition(.failed(error))
+        let token = hasPlayedToEnd ? nil : playbackConnection
+        let reconnect = VideoPlaybackError.reconnectFailure(observedError, uid: uid, after: token)
+        fail(reconnect == nil ? error : .networkUnavailable, uid: uid, reconnect: reconnect)
     }
 
     // MARK: - Watchdog
@@ -345,6 +351,7 @@ public final class VideoPlaybackController {
         setPlaysOrWaitsToPlay(false)
         currentUID = nil
         hasStartedPlayback = false
+        playbackConnection = nil
         isStreaming = false
     }
 

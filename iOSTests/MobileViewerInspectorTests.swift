@@ -28,12 +28,14 @@ import XCTest
 final class MobileViewerInspectorTests: XCTestCase {
     /// A library model over `fixture` whose video streams the local clip.
     @MainActor private func installedModel(
-        streaming clip: URL, from fixture: MobileSignedInFixture
+        streaming clip: URL, from fixture: MobileSignedInFixture, lifetime: ViewerVideoLifetimeProbe? = nil
     ) -> MobileLibraryModel {
         var backend = fixture.backend
-        backend.streamingAssetLoader = { _ in
+        backend.streamingAssetLoader = { uid in
+            lifetime?.recordLoad(uid)
             let asset = AVURLAsset(url: clip)
-            return StreamingVideoAsset(asset: asset, retaining: asset)
+            let owner = lifetime.map { $0 as AnyObject } ?? asset
+            return StreamingVideoAsset(asset: asset, retaining: owner)
         }
         let model = MobileLibraryModel()
         fixture.install(
@@ -137,6 +139,58 @@ final class MobileViewerInspectorTests: XCTestCase {
         }
         XCTAssertTrue(returned, "Uncovering must attach the same player again")
         XCTAssertEqual(player.rate, 0, "Uncovering alone must not resume playback")
+    }
+
+    @MainActor func testInterruptedPlaybackReloadsTheSameVideoWhenTheConnectionReturns() async throws {
+        let runtime = LibraryRuntimeState.shared
+        let previousNetwork = runtime.snapshot().network
+        runtime.update { $0.network = .init() }
+        defer { runtime.update { $0.network = previousNetwork } }
+        let clip = try await makeVideoClip(frameCount: 60)
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
+        let fixture = try await MobileSignedInFixture(itemsPerSection: 2, includesVideo: true)
+        defer { fixture.removeCache() }
+        let video = try XCTUnwrap(fixture.items.first(where: \.isVideo))
+        let lifetime = ViewerVideoLifetimeProbe()
+        let model = installedModel(streaming: clip, from: fixture, lifetime: lifetime)
+        let router = MobileViewerRouter()
+        let hosted = HostedTestWindow(scene: scene)
+        let window = hosted.window
+        let root = UIHostingController(rootView: ViewerPresentationHost(router: router, libraryModel: model))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            root.presentedViewController?.dismiss(animated: false)
+            hosted.close()
+        }
+        try presentVideo(of: fixture, in: router)
+        func player() -> AVPlayer? {
+            firstViewController(AVPlayerViewController.self, in: root.presentedViewController)?.player
+        }
+        try await waitForVideo("The video is playing before the loss") {
+            guard let video = player() else { return false }
+            return video.timeControlStatus == .playing && video.currentTime().seconds > 0
+        }
+        let original = try XCTUnwrap(player())
+        let item = try XCTUnwrap(original.currentItem)
+
+        runtime.update { $0.network = .init(isReachable: false) }
+        let interruption = NSError(
+            domain: "AVFoundationErrorDomain", code: -11800,
+            userInfo: [NSUnderlyingErrorKey: URLError(.networkConnectionLost)])
+        NotificationCenter.default.post(
+            name: .AVPlayerItemFailedToPlayToEndTime, object: item,
+            userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: interruption])
+        try await waitForVideo("The failed player is detached while offline") { original.currentItem == nil }
+        XCTAssertEqual(lifetime.loadedUIDs, [video.uid])
+
+        runtime.update { $0.network = .init() }
+        try await waitForVideo("A new player starts the same video after the return") {
+            guard let replacement = player() else { return false }
+            return replacement !== original && replacement.timeControlStatus == .playing
+        }
+        XCTAssertEqual(lifetime.loadedUIDs, [video.uid, video.uid])
     }
 
     @MainActor func testPausedVideoKeepsPlayerStreamAndSeekTimeAcrossResizes() async throws {
