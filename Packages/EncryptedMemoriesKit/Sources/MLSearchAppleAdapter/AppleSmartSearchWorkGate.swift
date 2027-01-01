@@ -23,6 +23,7 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
     private var wakePolicy: SmartSearchGateWakePolicy?
     private var runtimeObservation: Task<Void, Never>?
     private var cacheArrivalWakeRegistration: ThumbnailFeedWakeRegistration?
+    private var previewSubscriptions: [ThumbnailFeedWakeRegistration] = []
 
     public init(
         feed: ThumbnailFeedCore,
@@ -40,6 +41,17 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
             let wake = self.indexingWakeLock.withLock { self.indexingWake }
             wake?()
         }
+    }
+
+    /// A preview can only wake the existing indexing loop. It needs no catalog or transfer refresh.
+    func observePreviews(
+        of feed: ThumbnailFeedCore, access: FaceRecognitionAccess, wake: @escaping @Sendable () -> Void
+    ) {
+        let tokens = [
+            feed.onStoredThumbnail { if access.isEnabled, access.previews.arrived($0) { wake() } },
+            feed.onThumbnailReadmission { if access.isEnabled, access.previews.reopened($0) { wake() } },
+        ]
+        indexingWakeLock.withLock { previewSubscriptions = tokens }
     }
 
     init(
@@ -119,7 +131,9 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
     }
 
     func permitsAutomaticDownload() -> Bool {
-        runtimeState.snapshot().network.permitsAutomaticModelTransfer
+        let current = runtimeState.snapshot()
+        return current.network.permitsAutomaticModelTransfer
+            && LibraryResourcePolicy.lanes(for: .modelDownload, current) > 0
     }
 
     public var preparationRuntime: LibraryRuntimeState? { runtimeState }

@@ -2,10 +2,11 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
-import MLSearchAppleAdapter
 import MediaDecodingCore
 import Testing
 
+@testable import MLSearchAppleAdapter
+@testable import MLSearchCore
 @testable import MediaByteCache
 @testable import MediaFeedCore
 @testable import PhotosCore
@@ -4455,13 +4456,24 @@ struct ThumbnailFeedCoreTests {
                 retention: change.thumbnailRetentionScope)
         }
 
+        let grants = Counter()
+        let subscription = feed.onThumbnailReadmission { admitted in
+            guard admitted.contains(returning) else { return }
+            #expect(cache.diskData(for: returning) != nil)
+            grants.increment()
+        }
         #expect(try await install([retained, returning]) == .deferred)
         try #require(await feed.cachedDecoded(for: returning) != nil)
+        #expect(grants.value() == 1)
+        #expect(try await install([retained, returning, Self.uid("other")]) == .deferred)
+        #expect(grants.value() == 1, "An unrelated addition does not reopen a photo")
         #expect(try await install([retained]) == .deferred)
         #expect(feed.memoryDecoded(for: returning) == nil, "the current scope must still refuse access")
         #expect(try await install([retained, returning]) == .deferred)
         #expect(
             feed.memoryDecoded(for: returning) != nil, "the returning photo must be available without another decode")
+        #expect(grants.value() == 2)
+        subscription.end()
     }
 
     #if DEBUG
@@ -4830,7 +4842,7 @@ struct ThumbnailFeedCoreTests {
                 }) != nil)
         let checks = Counter()
         guard
-            case .missing = await feed.backgroundThumbnailDecodeResult(
+            case .interrupted = await feed.backgroundThumbnailDecodeResult(
                 for: present, pixels: 16,
                 mayDecode: {
                     checks.increment()
@@ -4841,43 +4853,134 @@ struct ThumbnailFeedCoreTests {
             return
         }
         cache.storeToDisk(Data("invalid preview".utf8), for: present)
-        guard case .undecodable(let ordinary) = await feed.backgroundThumbnailDecodeResult(for: present, pixels: 16)
-        else {
+        guard case .undecodable = await feed.backgroundThumbnailDecodeResult(for: present, pixels: 16) else {
             Issue.record("The ordinary sized reader must report an undecodable cache entry")
             return
         }
-        #expect(ordinary == nil, "a caller requesting a size alone does not identify rejected previews")
-        guard
-            case .undecodable(let rejected) = await feed.backgroundThumbnailDecodeResult(
-                for: present, pixels: 16, identifyRejectedPreview: true)
-        else {
-            Issue.record("The rejected cached bytes must supply a preview version")
-            return
-        }
-        let version = try #require(rejected)
-        #expect(feed.analysisThumbnailPreviewVersion(for: present) == version)
-        // Let the first read, decode and version lookup start. The permission ends during that lookup.
-        // Decrypting the replacement during the second read would remove it.
+        let rejected = ValueBox<Data>()
+        // A replacement at the end of the read must neither be decrypted nor identified as the broken image.
         let file = cache.diskURL(for: present)
         let replacementBlob = Data("unreadable".utf8)
-        let versionChecks = Counter()
-        let lastGrant = diskChecks.value() + 2
+        let grants = Counter()
         _ = await feed.backgroundThumbnailDecodeResult(
-            for: present, pixels: 16, identifyRejectedPreview: true,
+            for: present, pixels: 16, onRejection: { rejected.set($0) },
             mayDecode: {
-                versionChecks.increment()
-                if versionChecks.value() == lastGrant {
+                grants.increment()
+                if grants.value() == diskChecks.value() + 1 {
                     do { try replacementBlob.write(to: file, options: .atomic) } catch { Issue.record(error) }
                 }
-                return versionChecks.value() <= lastGrant
+                return true
             })
+        let version = try #require(rejected.value)
         #expect((try? Data(contentsOf: file)) == replacementBlob)
-        cache.storeToDisk(Self.pngData(width: 12, height: 24), for: present)
-        let replacement = try #require(feed.analysisThumbnailPreviewVersion(for: present))
-        #expect(replacement != version)
+        cache.storeToDisk(Data("invalid preview".utf8), for: present)
+        let rewritten = ValueBox<Data>()
+        _ = await feed.backgroundThumbnailDecodeResult(for: present, pixels: 16, onRejection: { rewritten.set($0) })
+        #expect(rewritten.value == version, "Identical bytes keep their rejection after an atomic rewrite")
+        cache.storeToDisk(Data("truncated".utf8), for: present)
+        _ = await feed.backgroundThumbnailDecodeResult(
+            for: present, pixels: 16, rejecting: version, onRejection: { rewritten.set($0) })
+        let second = try #require(rewritten.value)
+        #expect(second != version)
+        let valid = Self.pngData(width: 12, height: 24)
+        cache.storeToDisk(valid, for: present)
+        // If the decoder ran here, this valid PNG would give an image.
+        guard
+            case .undecodable = await feed.backgroundThumbnailDecodeResult(
+                for: present, pixels: 16, rejecting: Data(SHA256.hash(data: valid)))
+        else {
+            Issue.record("Previously rejected bytes must not reach the decoder again")
+            return
+        }
+        guard case .decoded = await feed.backgroundThumbnailDecodeResult(for: present, pixels: 16, rejecting: second)
+        else {
+            Issue.record("The changed preview must be decoded")
+            return
+        }
         #expect(await Self.backgroundDecoded(feed, present)?.pixelHeight == 16)
         #expect(await loader.requestCount() == 0)
     }
+
+    /// Reads the preview as the face analysis does and finds no face in it.
+    private struct CachedPreviewFaces: FaceAnalyzer {
+        let version = FaceAnalysisVersion(
+            detectorRevision: "r", model: MLModelDescriptor(identifier: "faces", version: 1, embeddingDimension: 2))
+        let feed: ThumbnailFeedCore
+        let mayDecode: @Sendable () -> Bool
+
+        func faces(
+            in input: FaceAnalysisInput, check: @Sendable () async throws -> Void
+        ) async throws -> [DetectedFace]? {
+            try await AppleFaceAnalyzer.preview(for: input, in: feed, mayDecode: mayDecode).map { _ in [] }
+        }
+
+        func releaseMemory() async {}
+    }
+
+    #if DEBUG
+        @Test(arguments: [true, false])
+        func aRepairedPreviewSurvivesARemovalDuringItsConfirmation(beforeTheRead: Bool) async throws {
+            let repaired = Self.uid("face-repaired")
+            let removed = Self.uid("face-removed")
+            let cache = Self.cache("face-repaired")
+            let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
+            await feed.setPrefetchEnabled(false)
+            let graph = LibrarySourceGraph()
+            let source = LibrarySource(id: SourceID("face-repaired"), capabilities: .readThumbnail)
+            _ = graph.commitSourceSet([source], using: graph.beginSourceSetRefresh())
+            func commit(_ uids: [PhotoUID]) throws -> ThumbnailRetentionDerivedDataScope {
+                let refresh = try #require(graph.beginRefresh(source.id))
+                _ = graph.commit(Self.sourceItems(uids), validationToken: nil, using: refresh)
+                return graph.snapshot().thumbnailRetentionScope
+            }
+            let both = try commit([repaired, removed])
+            #expect(cache.bindDerivedDataEpoch(graph.runtimeEpoch, sessionLease: cache.captureSessionLease()))
+            _ = cache.reconcile(with: both)
+            let one = try commit([repaired])
+
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("faces-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let keys = MLSearchKeyDerivation.localDerivedDataKeys(accountUID: "fixture", keyPassword: "fixture")
+            let store = try #require(
+                SQLiteFaceStore(
+                    url: root.appendingPathComponent(SQLiteFaceStore.databaseFileName), accountIdentifier: "fixture",
+                    cipher: CryptoKitMLDerivedDataCipher(keys: keys)))
+            defer { store.close() }
+            let removal = Counter()
+            let remove: @Sendable () -> Void = {
+                removal.increment()
+                if removal.value() == 1 { _ = cache.reconcile(with: one) }
+            }
+            let confirming = Counter()
+            let analyzer = CachedPreviewFaces(
+                feed: feed,
+                mayDecode: {
+                    if !beforeTheRead, confirming.value() == 1 { remove() }
+                    return true
+                })
+            let access = FaceRecognitionAccess()
+            access.enable()
+            let start = MLSmartSearchLifecycle.Configuration().retryNow()
+            let minutes = Counter()
+            let pass = FacePass(
+                store: store, analyzer: analyzer, access: access,
+                clock: { start + .seconds(60 * minutes.value()) })
+            try await pass.prepare(library: [repaired])
+            _ = try await pass.runStep(maximumPhotos: 1, shouldContinue: { true })
+
+            // The repair arrives without a notification. The confirmation is due a minute later.
+            cache.storeToDisk(Self.pngData(width: 24, height: 12), for: repaired)
+            minutes.increment()
+            confirming.increment()
+            if beforeTheRead { feed.setBackgroundReadCaptureHookForTesting(remove) }
+            _ = try await pass.runStep(maximumPhotos: 1, shouldContinue: { true })
+            _ = try await pass.runStep(maximumPhotos: 1, shouldContinue: { true })
+
+            #expect(removal.value() > 0)
+            #expect(try store.current([repaired][...], version: analyzer.version) == [repaired])
+        }
+    #endif
 
     @Test func aBackgroundDecodeThatIsCancelledBeforeItStartsReadsNothing() async {
         let uid = Self.uid("background-cancelled-before-start")
@@ -4891,13 +4994,13 @@ struct ThumbnailFeedCoreTests {
             await gate.wait()
             return await feed.backgroundThumbnailDecodeResult(for: uid) { _ in
                 reads.increment()
-                return .undecodable(version: nil)
+                return .undecodable
             }
         }
         cancelled.cancel()
         await gate.open()
 
-        guard case .missing = await cancelled.value else {
+        guard case .interrupted = await cancelled.value else {
             Issue.record("a cancelled reader gets no answer for a stored thumbnail")
             return
         }
@@ -4930,13 +5033,13 @@ struct ThumbnailFeedCoreTests {
                     readerSawCancel.set()
                     return nil
                 }
-                return .undecodable(version: nil)
+                return .undecodable
             }
         }
         cancelCaller.set { decode.cancel() }
         await start.open()
 
-        guard case .missing = await decode.value else {
+        guard case .interrupted = await decode.value else {
             Issue.record("a reader cancelled while it reads gets no answer")
             return
         }
@@ -5684,6 +5787,77 @@ struct ThumbnailFeedCoreTests {
         #expect(!cache.has(missing))
         #expect(await loader.requestCount() == 1)
     }
+
+    #if DEBUG
+        @Test func aWriteCompletedAfterTimeoutWakesOnlyItsCache() async throws {
+            let uid = Self.uid("late-write")
+            let runtime = LibraryRuntimeState()
+            let cache = Self.cache("late-write", runtimeState: runtime)
+            let bytes = Self.pngData(width: 8, height: 8)
+            let loader = ControlledLateLoader(payloads: [uid: bytes])
+            let feed = ThumbnailFeedCore(
+                cache: cache, loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 1))
+            let wakes = Counter()
+            let access = FaceRecognitionAccess()
+            access.enable()
+            let gate = AppleSmartSearchWorkGate(feed: feed, runtimeState: runtime)
+            let indexing = Counter()
+            gate.observePreviews(of: feed, access: access) { indexing.increment() }
+            defer { withExtendedLifetime(gate) {} }
+            cache.storeToDisk(bytes, for: Self.uid("unrelated"))
+            #expect(indexing.value() == 0)
+            _ = access.previews.begin(uid)
+            let registration = feed.onStoredThumbnail { stored in
+                #expect(stored == uid)
+                #expect(cache.diskData(for: stored) == bytes)
+                wakes.increment()
+            }
+            let deadline = await Self.controlBatchDeadline(for: feed)
+            await feed.startPrefetch([uid])
+            try #require(await Self.waitForTurns { await loader.isWaiting() })
+            let pool = feed.decodePermits
+            try #require(await pool.acquire(priority: .visibleNow))
+            await loader.release()
+            await pool.waitUntilQueuedForTesting()
+            deadline.finish()
+            #expect(await Self.waitForTurns { await feed.timedOutLoaderCountForTesting() == 1 })
+            #expect(wakes.value() == 0)
+            await pool.release()
+            await feed.stopPrefetchAndWait()
+            #expect(cache.diskData(for: uid) == bytes)
+            #expect(wakes.value() == 1)
+            #expect(indexing.value() == 1)
+            #expect(await loader.requestCount() == 1)
+
+            let shared = ThumbnailFeedCore(cache: cache, loader: loader)
+            let other = Counter()
+            let token = shared.onStoredThumbnail { _ in other.increment() }
+            let generation = cache.captureWriterGeneration()
+            #expect(cache.storeToDisk(bytes, for: uid, ifCurrent: generation, authorizing: { true }) == .stored)
+            await cache.store(bytes, for: uid)
+            cache.storeToDisk(bytes, for: uid)
+            #expect(wakes.value() == 4 && other.value() == 3)
+            #expect(indexing.value() == 1, "Only the first pending write needs to wake the loop")
+            #expect(access.previews.takeArrivals() == [uid])
+            _ = access.previews.begin(uid)
+            _ = access.revoke()
+            token.end()
+            runtime.update { $0.storagePressure = .critical }
+            await cache.store(bytes, for: uid)
+            runtime.update { $0.storagePressure = .normal }
+            await cache.clear()
+            #expect(cache.storeToDisk(bytes, for: uid, ifCurrent: generation) == .stale)
+            #expect(wakes.value() == 4)
+            cache.storeToDisk(bytes, for: uid)
+            cache.configure(accountUID: "acct-B", key: feedCacheTestKey)
+            cache.storeToDisk(bytes, for: uid)
+            registration.end()
+            #expect(wakes.value() == 5 && other.value() == 3)
+            #expect(indexing.value() == 1)
+            #expect(access.previews.takeArrivals().isEmpty, "Nothing is recorded while recognition is off")
+        }
+    #endif
 
     @Test func lateTimedOutDeliveryIsReusedWithoutAnotherDownload() async throws {
         let uid = Self.uid("timeout")

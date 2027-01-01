@@ -7,7 +7,9 @@ import PhotosCore
 public enum BackgroundThumbnailDecodeResult: Sendable {
     case decoded(DecodedThumbnail)
     case missing
-    case undecodable(version: String?)
+    case undecodable
+    /// The read was cancelled or lost its access on the way. It says nothing about the preview.
+    case interrupted
 }
 
 public struct ThumbnailFeedCoreConfiguration: Sendable, Equatable {
@@ -65,27 +67,7 @@ public protocol ThumbnailCoverageCheckpointStore: Sendable {
     func recordMissing(_ uids: [PhotoUID], for key: String)
 }
 
-/// Handle to one feed arrival-wake subscription. The registration is safe to end from any executor and is
-/// idempotent, so a platform host can release its observer during deterministic teardown without racing a wake.
-public final class ThumbnailFeedWakeRegistration: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancel: (() -> Void)?
-
-    fileprivate init(cancel: @escaping () -> Void) {
-        self.cancel = cancel
-    }
-
-    /// Remove only this observer. Calling `end()` more than once has no effect.
-    public func end() {
-        let action = lock.withLock {
-            defer { cancel = nil }
-            return cancel
-        }
-        action?()
-    }
-
-    deinit { end() }
-}
+public typealias ThumbnailFeedWakeRegistration = ThumbnailWakeRegistration
 
 public final class FileThumbnailCoverageCheckpointStore: ThumbnailCoverageCheckpointStore, @unchecked Sendable {
     private let directory: URL
@@ -497,6 +479,8 @@ public actor ThumbnailFeedCore {
     /// The membership last published to this feed. The first one is the baseline; photos that join later are
     /// recorded in `unfetchable`.
     private var knownMembership: Set<PhotoUID>?
+    private var joining: Set<PhotoUID> = []
+    private nonisolated let thumbnailAccess = ThumbnailObservers<Set<PhotoUID>>()
     /// Wakes the hosts when a refusal lapses, so an idle grid asks for its visible tiles again.
     private var refusalLapseWake: (due: Date, task: Task<Void, Never>)?
     private var skippedUnfetchable = 0
@@ -561,8 +545,8 @@ public actor ThumbnailFeedCore {
     /// This is the platform-neutral analogue of the macOS `MetalGridDataSource.onImagesAvailable` wake: the
     /// crawl worker stores network arrivals to disk only, so without this signal a host that has gone idle (or
     /// whose visible warm set is unchanged) never learns the bytes arrived. Each platform host owns one token.
-    private nonisolated let imagesAvailableWake = ImagesAvailableWakeBox()
-    private nonisolated let cacheArrivalWake = ImagesAvailableWakeBox()
+    private nonisolated let imagesAvailableWake = ThumbnailObservers<Void>()
+    private nonisolated let cacheArrivalWake = ThumbnailObservers<Void>()
     #if DEBUG
         /// Deterministic test-only gate for a disk probe. It is absent from release builds.
         private nonisolated let testingHooks = ThumbnailFeedCoreTestingHooks()
@@ -618,7 +602,7 @@ public actor ThumbnailFeedCore {
     public nonisolated func setOnImagesAvailableWake(
         _ callback: @escaping @Sendable () -> Void
     ) -> ThumbnailFeedWakeRegistration {
-        imagesAvailableWake.add(callback)
+        imagesAvailableWake.add { _ in callback() }
     }
 
     /// Fires when downloaded thumbnail bytes become durable in the encrypted cache. Unlike the grid wake,
@@ -627,7 +611,24 @@ public actor ThumbnailFeedCore {
     public nonisolated func setOnCacheArrivalWake(
         _ callback: @escaping @Sendable () -> Void
     ) -> ThumbnailFeedWakeRegistration {
-        return cacheArrivalWake.add(callback)
+        return cacheArrivalWake.add { _ in callback() }
+    }
+
+    /// Includes writes whose enclosing download timed out and direct writes sharing this cache.
+    /// The subscription is tied to this account and grants no permission to read the bytes.
+    package nonisolated func onStoredThumbnail(
+        _ callback: @escaping @Sendable (PhotoUID) -> Void
+    ) -> ThumbnailFeedWakeRegistration {
+        cache.stored.add { [weak cache, ownerSessionLease] uid in
+            guard cache?.isCurrentSessionLease(ownerSessionLease) == true else { return }
+            callback(uid)
+        }
+    }
+
+    package nonisolated func onThumbnailReadmission(
+        _ callback: @escaping @Sendable (Set<PhotoUID>) -> Void
+    ) -> ThumbnailFeedWakeRegistration {
+        thumbnailAccess.add(callback)
     }
 
     /// A generous "a live viewport is (or was very recently) waiting on content" gate for the arrival wake: wide
@@ -805,12 +806,6 @@ public actor ThumbnailFeedCore {
         return isCurrent() ? isCurrent : nil
     }
 
-    package nonisolated func analysisThumbnailPreviewVersion(for uid: PhotoUID) -> String? {
-        guard let isCurrent = analysisThumbnailLease(for: uid) else { return nil }
-        let version = cache.diskPreviewVersion(for: uid)
-        return isCurrent() ? version : nil
-    }
-
     /// Cache-only decode for low-priority consumers such as local ML indexing. The result tells a thumbnail that may
     /// still arrive from bytes that are present but cannot be decoded. With `pixels`, the thumbnail always decodes at
     /// that size and skips the decoded tier.
@@ -820,7 +815,8 @@ public actor ThumbnailFeedCore {
     /// LRU or emit redraw callbacks. A miss never starts a network request; the caller can retry
     /// after the normal thumbnail crawl has populated the encrypted disk tier.
     public nonisolated func backgroundThumbnailDecodeResult(
-        for uid: PhotoUID, pixels: CGFloat? = nil, identifyRejectedPreview: Bool = false,
+        for uid: PhotoUID, pixels: CGFloat? = nil, rejecting: Data? = nil,
+        onRejection: (@Sendable (Data) -> Void)? = nil,
         mayDecode: @escaping @Sendable () -> Bool = { true }
     ) async -> BackgroundThumbnailDecodeResult {
         let cache = self.cache
@@ -829,19 +825,19 @@ public actor ThumbnailFeedCore {
             guard let data = cache.diskData(for: uid, ifAllowed: mayDecode) else {
                 return mayDecode() ? .missing : nil
             }
-            // The read and decrypt are done; a cancelled reader skips the downsample.
+            // Only a reader that previously rejected this photo needs a digest on the success path.
+            let digest = rejecting.map { _ in Data(SHA256.hash(data: data)) }
+            if let digest, digest == rejecting { return .undecodable }
             guard !Task.isCancelled, mayDecode() else { return nil }
             if let image = ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels) { return .decoded(image) }
-            // An opted-in version must identify the same bytes that failed to decode.
-            guard identifyRejectedPreview, mayDecode(), let version = cache.diskPreviewVersion(for: uid),
-                cache.diskData(for: uid, ifAllowed: mayDecode) == data, cache.diskPreviewVersion(for: uid) == version
-            else { return .undecodable(version: nil) }
-            return .undecodable(version: version)
+            // Record the actual input even if a replacement arrives or the reader stops before the next check.
+            onRejection?(digest ?? Data(SHA256.hash(data: data)))
+            return .undecodable
         }
     }
 
     /// `readDisk` reads, decrypts and downsamples the stored thumbnail off the caller's task. It answers nil when its
-    /// task was cancelled before it finished: a cancelled reader gets `.missing` and records nothing about the disk.
+    /// task was cancelled before it finished: such a reader gets `.interrupted` and records nothing about the disk.
     package nonisolated func backgroundThumbnailDecodeResult(
         for uid: PhotoUID, readsDecodedTier: Bool = true,
         readDisk: @escaping @Sendable (PhotoUID) -> BackgroundThumbnailDecodeResult?
@@ -849,6 +845,9 @@ public actor ThumbnailFeedCore {
         guard readAllowed(uid) else { return .missing }
         let cache = self.cache
         let generation = cache.captureWriterGeneration()
+        #if DEBUG
+            testingHooks.afterBackgroundReadCapture()
+        #endif
         func canRead() -> Bool {
             guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
                 decoded.removeAll()
@@ -857,12 +856,13 @@ public actor ThumbnailFeedCore {
             return readAllowed(uid)
         }
 
-        guard canRead() else { return .missing }
+        // A cache change since the capture is no verdict. A refused photo is.
+        guard canRead() else { return cache.isCurrentWriterGeneration(generation) ? .missing : .interrupted }
         if readsDecodedTier, let image = decoded.image(for: uid) {
-            return canRead() ? .decoded(image) : .missing
+            return canRead() ? .decoded(image) : .interrupted
         }
 
-        guard !Task.isCancelled else { return .missing }
+        guard !Task.isCancelled else { return .interrupted }
         // The handler is in place before the read starts, and a cancel that arrives first still stops the read.
         let reader = CancellableReadBox<BackgroundThumbnailDecodeResult?>()
         let answer = await withTaskCancellationHandler {
@@ -875,13 +875,13 @@ public actor ThumbnailFeedCore {
         } onCancel: {
             reader.cancel()
         }
-        guard let result = answer, canRead() else { return .missing }
+        guard let result = answer, canRead() else { return .interrupted }
         if case .missing = result {
             diskPresence.set(uid, present: false)
         } else {
             diskPresence.set(uid, present: true)
         }
-        return canRead() ? result : .missing
+        return canRead() ? result : .interrupted
     }
 
     public nonisolated func memoryDecoded(for uid: PhotoUID, access: VisibleThumbnailAccess? = nil) -> DecodedThumbnail?
@@ -1586,7 +1586,7 @@ public actor ThumbnailFeedCore {
         // Nothing arrived on disk, so nothing wakes and a caller that asks again waits first.
         guard stored == .stored || stored == .storagePaused else { return nil }
         if stored == .stored { diskPresence.set(uid, present: true) }
-        cacheArrivalWake.call()
+        cacheArrivalWake.call(())
         guard let image else {
             // Keep trying cached bytes on later loads, but do not download them again in this crawl.
             unfetchable.holdForCrawl(uid)
@@ -1618,7 +1618,9 @@ public actor ThumbnailFeedCore {
     /// Records the photos that joined since the previous membership. The first membership only sets the baseline.
     private func noteMembership(_ uids: Set<PhotoUID>) {
         if let knownMembership {
-            unfetchable.noteJoined(uids.subtracting(knownMembership).filter { !$0.isLocalPending })
+            let joined = uids.subtracting(knownMembership)
+            unfetchable.noteJoined(joined.filter { !$0.isLocalPending })
+            if lastRetentionScope != nil { joining.formUnion(joined) }
         }
         knownMembership = uids
     }
@@ -1933,7 +1935,7 @@ public actor ThumbnailFeedCore {
                 }
                 // Both native hosts already re-warm on this Core wake. In particular, UIKit's awaited
                 // warm pass may have completed while authorization was still empty or workers were joined.
-                imagesAvailableWake.call()
+                imagesAvailableWake.call(())
             }
             // A replacement keeps the same wait through the cache commit and worker restart.
             // An empty or rejected listing may leave no worker to signal the end.
@@ -2004,6 +2006,10 @@ public actor ThumbnailFeedCore {
                 break
             }
 
+            // Both the feed and the disk reader now see the grant. Keep joins across superseded requests.
+            let admitted = lastRetentionScope == nil ? retentionScope.uids : joining.intersection(retentionScope.uids)
+            joining.removeAll()
+            if !admitted.isEmpty, ownerLeaseIsCurrent() { thumbnailAccess.call(admitted) }
             lastSelectedScope = request.selectedScope
             lastAnalysisScope = request.analysisScope
             lastRetentionScope = request.retentionScope
@@ -2696,10 +2702,10 @@ public actor ThumbnailFeedCore {
             // Arrival wake: bytes just landed on disk. If a viewport is recently live, tell the host to
             // re-warm missing visible cells from disk and redraw.
             if completed > 0 {
-                cacheArrivalWake.call()
+                cacheArrivalWake.call(())
                 replayVisibleDiskDecodeDemand()
                 if hostArrivalWakeIsLive(now: clock()) {
-                    imagesAvailableWake.call()
+                    imagesAvailableWake.call(())
                 }
             }
             emitPrefetchSummary()
@@ -3724,14 +3730,14 @@ public actor ThumbnailFeedCore {
         }
         localFailedAttempts[uid] = nil
         guard storeDecoded(image, for: uid, decodePixelCap: pixels) != nil else { return }
-        cacheArrivalWake.call()
+        cacheArrivalWake.call(())
         // An iCloud download can outlast the host wake window; the grid must still learn about the image.
         wakeHostsForLocalArrival()
     }
 
     private func wakeHostsForLocalArrival() {
         visibleDiskDemandInbox.invalidate()
-        imagesAvailableWake.call()
+        imagesAvailableWake.call(())
     }
 
     private func noteLocalFailure(_ uid: PhotoUID) {
@@ -3798,7 +3804,7 @@ public actor ThumbnailFeedCore {
     private func notifyHostOfAvailableImageIfVisible() {
         visibleDiskDemandInbox.invalidate()
         guard hostArrivalWakeIsLive(now: clock()) else { return }
-        imagesAvailableWake.call()
+        imagesAvailableWake.call(())
     }
 
     private func recordError(_ message: String) {
@@ -3862,6 +3868,16 @@ public actor ThumbnailFeedCore {
         private var permitWaitHook: (@Sendable () -> Void)?
         private var coverageStepHook: (@Sendable () -> Void)?
         private var sourceCacheReconciliationHook: (@Sendable (UInt64, MediaCacheReconciliationResult) -> Void)?
+        private var backgroundReadHook: (@Sendable () -> Void)?
+
+        func setAfterBackgroundReadCapture(_ hook: (@Sendable () -> Void)?) {
+            lock.withLock { backgroundReadHook = hook }
+        }
+
+        func afterBackgroundReadCapture() {
+            let hook = lock.withLock { backgroundReadHook }
+            hook?()
+        }
 
         func setAfterSourceCacheReconciliation(
             _ hook: (@Sendable (UInt64, MediaCacheReconciliationResult) -> Void)?
@@ -3926,6 +3942,11 @@ public actor ThumbnailFeedCore {
             _ hook: (@Sendable (UInt64, MediaCacheReconciliationResult) -> Void)?
         ) {
             testingHooks.setAfterSourceCacheReconciliation(hook)
+        }
+
+        /// Debug-only seam between a background read's cache capture and its first access check.
+        nonisolated func setBackgroundReadCaptureHookForTesting(_ hook: (@Sendable () -> Void)?) {
+            testingHooks.setAfterBackgroundReadCapture(hook)
         }
 
         /// Debug-only seam for installing a synchronous gate before a disk probe starts.
@@ -4632,31 +4653,6 @@ private final class InteractionStateBox: @unchecked Sendable {
 
     func activeOwnerCount() -> Int {
         lock.withLock { activeOwners.count }
-    }
-}
-
-/// Synchronous registration closes the first-viewport race where tiny cached images could finish before a
-/// fire-and-forget actor task installed the host wake. Invocation copies all callbacks under lock and calls them
-/// outside the critical section, so observers may safely end or add registrations while a wake is in flight.
-private final class ImagesAvailableWakeBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var callbacks: [UUID: @Sendable () -> Void] = [:]
-
-    func add(_ callback: @escaping @Sendable () -> Void) -> ThumbnailFeedWakeRegistration {
-        let id = UUID()
-        lock.withLock { callbacks[id] = callback }
-        return ThumbnailFeedWakeRegistration { [weak self] in
-            self?.remove(id)
-        }
-    }
-
-    private func remove(_ id: UUID) {
-        _ = lock.withLock { callbacks.removeValue(forKey: id) }
-    }
-
-    func call() {
-        let current: [@Sendable () -> Void] = lock.withLock { Array(callbacks.values) }
-        for callback in current { callback() }
     }
 }
 

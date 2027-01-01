@@ -142,7 +142,7 @@ public final class PeopleModel {
             if followsOverview || editing != nil {
                 let overview = try await lifecycle.peopleDirectory(retaining: directoryRead)
                 guard current == request, !Task.isCancelled, isCurrent(search), overview.revision.valid else { return }
-                if overview.isAuthoritative || directoryRead == nil { directoryRead = overview }
+                present(overview)
             }
             failed = false
         } catch {
@@ -150,6 +150,14 @@ public final class PeopleModel {
             if error as? FaceStoreError != .changed {
                 failed = true
             }
+        }
+    }
+
+    func present(_ overview: PeopleDirectory) {
+        if overview.isAuthoritative || directoryRead == nil {
+            directoryRead = overview
+        } else {
+            directoryRead?.suspendProgress()
         }
     }
 

@@ -22,31 +22,35 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
         version = FaceAnalysisVersion(detectorRevision: AppleFaceFinder.revision, model: embedder.descriptor)
     }
 
-    public func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
+    public func faces(
+        in input: FaceAnalysisInput, check: @Sendable () async throws -> Void
+    ) async throws -> [DetectedFace]? {
         try await check()
-        switch await feed.backgroundThumbnailDecodeResult(
-            for: uid, pixels: Self.imagePixels, identifyRejectedPreview: true, mayDecode: mayDecode)
-        {
-        case .missing: return nil
-        case .undecodable(let version):
+        guard let image = try await Self.preview(for: input, in: feed, mayDecode: mayDecode) else { return nil }
+        var faces: [DetectedFace] = []
+        for face in try await AppleFaceFinder.faces(in: image, check: check) {
             try await check()
-            guard let version else { return nil }
-            throw FacePreviewFailure.undecodable(version: version)
-        case .decoded(let thumbnail):
-            var faces: [DetectedFace] = []
-            for face in try await AppleFaceFinder.faces(in: thumbnail.image, check: check) {
-                try await check()
-                faces.append(
-                    DetectedFace(
-                        box: face.box, quality: face.quality, vector: try await embedder.embed(face.crop, check: check))
-                )
-            }
-            return faces
+            faces.append(
+                DetectedFace(
+                    box: face.box, quality: face.quality, vector: try await embedder.embed(face.crop, check: check))
+            )
         }
+        return faces
     }
 
-    public func previewHasChanged(for uid: PhotoUID, since version: String) -> Bool {
-        feed.analysisThumbnailPreviewVersion(for: uid).map { $0 != version } ?? false
+    /// The preview of one input, from the cache alone. Nil without one. An interrupted read counts as cancelled.
+    static func preview(
+        for input: FaceAnalysisInput, in feed: ThumbnailFeedCore, mayDecode: @escaping @Sendable () -> Bool
+    ) async throws -> CGImage? {
+        switch await feed.backgroundThumbnailDecodeResult(
+            for: input.uid, pixels: imagePixels, rejecting: input.rejected, onRejection: input.reject,
+            mayDecode: mayDecode)
+        {
+        case .missing: return nil
+        case .interrupted: throw CancellationError()
+        case .undecodable: throw FacePreviewFailure.undecodable
+        case .decoded(let thumbnail): return thumbnail.image
+        }
     }
 
     public func releaseMemory() async { await embedder.releaseModel() }

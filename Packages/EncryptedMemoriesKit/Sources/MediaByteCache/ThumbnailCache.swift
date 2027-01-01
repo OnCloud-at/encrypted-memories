@@ -174,6 +174,7 @@ public actor ThumbnailCache {
     public nonisolated let runtimeState: LibraryRuntimeState
     private nonisolated(unsafe) var storageTask: Task<Void, Never>?
     private nonisolated let crypto: CryptoBox
+    package nonisolated let stored = ThumbnailObservers<PhotoUID>()
     /// Fence for loaders and detached writers that can outlive a destructive clear or session change.
     private nonisolated let writerGeneration = CacheWriterGeneration()
     private nonisolated let retentionScopeFence =
@@ -394,21 +395,6 @@ public actor ThumbnailCache {
             for: uid, authorizing: { [retentionAuthorization] in permitted() && retentionAuthorization.isAllowed(uid) })
     }
 
-    /// Atomic thumbnail replacement changes the file identity. LRU touches do not change this version.
-    package nonisolated func diskPreviewVersion(for uid: PhotoUID) -> String? {
-        let generation = writerGeneration.capture()
-        guard retentionAuthorization.isAllowed(uid) else { return nil }
-        let (cipher, account) = crypto.snapshot()
-        guard cipher != nil else { return nil }
-        let url = directory.appendingPathComponent(filename(uid: uid, account: account))
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-            let fileNumber = attributes[.systemFileNumber] as? NSNumber,
-            let created = attributes[.creationDate] as? Date,
-            writerGeneration.isCurrent(generation), retentionAuthorization.isAllowed(uid)
-        else { return nil }
-        return "\(fileNumber.uint64Value):\(created.timeIntervalSinceReferenceDate.bitPattern)"
-    }
-
     /// A foreground surface owns this revocable, identity-specific read independently of the grid inventory.
     /// The session and writer fences still apply before plaintext can leave the cache.
     package nonisolated func diskData(
@@ -536,6 +522,7 @@ public actor ThumbnailCache {
         // Never persist plaintext while the cache is locked.
         guard let cipher, let sealed = try? cipher.seal(data, uid: uid) else { return .ioFailure }
         let name = filename(uid: uid, account: account)
+        var arrivals: [ThumbnailObservers<PhotoUID>.Callback] = []
         let result: ThumbnailCacheStoreResult =
             writerGeneration.performIfCurrent(generation) {
                 guard authorizing() else {
@@ -554,12 +541,15 @@ public actor ThumbnailCache {
 
                     diskUsage.record(name, from: previousBytes, to: Int64(sealed.count))
                     validated.record(CacheFileIdentity(at: url), for: name, generation: generation)
+                    if storageKind == .thumbnail { arrivals = stored.snapshot() }
                     return ThumbnailCacheStoreResult.stored
                 } catch {
                     validated.remove(name, generation: generation)
                     return ThumbnailCacheStoreResult.ioFailure
                 }
             } ?? .stale
+        // Invoke outside both locks. A listener may read the same cache or end its own registration.
+        for callback in arrivals { callback(uid) }
         // Every stored blob counts, including caches whose cap is enforced explicitly (originals).
         if result == .stored { diskUsage.add(Int64(sealed.count)) }
         if result == .stored, let automaticDiskCapBytes, let automaticDiskCapScheduler {
