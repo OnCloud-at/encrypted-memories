@@ -1013,9 +1013,6 @@
                 scheduleInsetFollowUp()
             }
             let resizePosition = captureViewportResizePositionIfNeeded()
-            let resizeStartedAtNewest =
-                fillOrder == .library && resizePosition != nil && placement != .fitted && !isSelectionBarSwap
-                && abs(scrollView.contentOffset.y - maxContentOffsetY) <= 2
             super.layoutSubviews()
             metalView.frame = bounds
             scrollView.frame = bounds
@@ -1033,7 +1030,7 @@
             {
                 refreshContentSize()
             }
-            restoreViewportResizePosition(placement == .fitted && resizeStartedAtNewest ? .newest : resizePosition)
+            restoreViewportResizePosition(resizePosition)
             lastLaidOutViewportSize = bounds.size
             lastLaidOutSafeAreaInsets = safeAreaInsets
             reservedRegionLayout = currentReservedRegionLayout()
