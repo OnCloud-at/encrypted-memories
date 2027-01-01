@@ -234,7 +234,7 @@ public struct TimelineView: View {
         .task(id: projectionQuery) {
             await photoNames.load(forQuery: projectionQuery, from: metadataProvider)
         }
-        .task(id: searchProjectionRequest) { await resolveSearchProjection() }
+        .taskForIdentity(searchProjectionRequest) { await resolveSearchProjection($0) }
         .task(id: markerRequest) { await resolveMonthMarkers(for: markerRequest) }
         .onChange(of: hasSearchQuery) { _, hasQuery in
             guard !hasQuery else { return }
@@ -384,8 +384,8 @@ public struct TimelineView: View {
         )
     }
 
-    private func resolveSearchProjection() async {
-        guard let key = searchProjectionRequest else { return }
+    private func resolveSearchProjection(_ key: TimelineSearchProjectionKey) async {
+        guard !Task.isCancelled, searchProjectionRequest == key else { return }
         let listID = scrollDateLabelListID
         let sections = model.currentSections
         guard let projection = await searchCoordinator.resolve(sections: sections, key: key),
