@@ -1001,7 +1001,7 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         let key = PendingSourceKey(source)
         let states = try XCTUnwrap(
             pending.exclude(
-                [PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: modified))
+                [PendingExclusionRequest(key: key, presentation: nil)], at: modified))
         try executeSQL("UPDATE source_state SET desired='invalid';", at: pendingURL)
         let recorder = PendingBackupEventRecorder(store: pending)
         recorder.replacementLedger.record(
@@ -1046,8 +1046,8 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         XCTAssertEqual(settled, 1)
         XCTAssertNil(try reopenedQueue.entry(for: entry.source, revision: entry.revision))
         XCTAssertEqual(identities.records.count, 1)
-        XCTAssertTrue(reopenedPending.sourceState(for: key)?.needsRemoteTrash ?? false)
-        XCTAssertEqual(reopenedPending.sourceState(for: key)?.remote?.nodeID, "remote-primary")
+        XCTAssertEqual(reopenedPending.sourceStates(), states, "the upload stays and the source stays excluded")
+        XCTAssertEqual(reopenedPending.unacknowledgedHandoffs().map(\.remote.nodeID), ["remote-primary"])
         XCTAssertEqual(resolver.callCount, 0)
     }
 

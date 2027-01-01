@@ -186,9 +186,9 @@ public final class PhotoLibraryBackupController {
     @ObservationIgnored private(set) var accessiblePhotos: @Sendable ([String]) async -> Set<String>
     /// The earlier uploads of edited photos, so the pending grid shows an edit in place of its earlier photo.
     public let pendingReplacementJournal: (any EditReplacementJournaling)?
-    /// The identity manifest of the edit replacement, so a delete never trashes a photo that another source needs.
-    public let pendingIdentities: (any UploadIdentityStore)?
-    /// The server lookup of related files, so a delete never trashes a related file that another source needs.
+    /// The identity manifest of the edit replacement, for the recheck of settled photos.
+    private let pendingIdentities: (any UploadIdentityStore)?
+    /// The server evidence for settled photos and for earlier pending decisions.
     public let pendingRelations: (any UploadDuplicateChecking)?
     private let pendingStore: (any PendingBackupStore)?
     private let requiresPendingStore: Bool

@@ -75,7 +75,6 @@ struct InertPendingEffects: PendingBackupEffects {
     func removeFromBackup(kind: UploadSourceIdentity.Kind, identifiers: [String]) async -> Bool { true }
     func returnToBackup(_ keys: [PendingSourceKey]) async -> Set<PendingSourceKey> { Set(keys) }
     func photosVolumeID() async -> String? { "volume" }
-    func trashRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
     func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult { .done }
     func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult { .done }
@@ -83,7 +82,6 @@ struct InertPendingEffects: PendingBackupEffects {
 
 /// Remote pending effects that succeed without doing anything.
 struct NoRemoteEffects: PendingRemoteEffects {
-    func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
     func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult { .done }
     func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult { .done }

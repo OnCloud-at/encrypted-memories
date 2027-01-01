@@ -134,10 +134,14 @@ import XCTest
                 let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: "released-asset")
                 let old = try XCTUnwrap(reopened.sourceState(for: key))
                 XCTAssertEqual(old.remoteOperation, .remoteTrash)
-                let second = PhotoUID(volumeID: "photos", nodeID: "newer-main")
+                XCTAssertTrue(reopened.settlePriorTrash(old, observation: .removed, at: old.updatedAt))
+                let settled = try XCTUnwrap(reopened.sourceState(for: key))
+                XCTAssertNil(settled.remote, "no binding identifies the request in an older database")
+                XCTAssertFalse(settled.remoteTrashed)
+                XCTAssertFalse(settled.needsRemoteTrash)
                 XCTAssertNotNil(
                     reopened.exclude(
-                        [PendingExclusionRequest(key: key, presentation: nil, remote: second)], at: old.updatedAt))
+                        [PendingExclusionRequest(key: key, presentation: nil)], at: old.updatedAt))
                 XCTAssertNotEqual(
                     reopened.completeEffectResult(
                         .remoteTrash, for: key, generation: old.generation, remoteLinkID: "released-main",
@@ -145,8 +149,8 @@ import XCTest
                     .failed)
                 let current = try XCTUnwrap(reopened.sourceState(for: key))
                 XCTAssertNil(current.remoteOperation, "legacy unknown ownership keeps the previous contract")
-                XCTAssertEqual(current.remote, second)
-                XCTAssertTrue(current.needsRemoteTrash)
+                XCTAssertNil(current.remote)
+                XCTAssertFalse(current.needsRemoteTrash)
             }
         }
 

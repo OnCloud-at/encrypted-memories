@@ -399,14 +399,17 @@ extension DriveSessionStubSuite {
             StubURLProtocol.route(
                 route, json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
             try await fixture.bridge.trash([main])
-            #expect(await fixture.effects.trash([main]) == .done)
             StubURLProtocol.route(
                 route,
                 json:
                     #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}},{"LinkID":"refused","Response":{"Code":2001}}]}"#
             )
-            #expect(await fixture.effects.trash([main, refused, missing]) == .retrying([missing]))
-            #expect(StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }.count == 3)
+            let error = await #expect(throws: DriveBatchActionError.self) {
+                try await fixture.bridge.trash([main, refused, missing])
+            }
+            #expect(error?.refused == ["refused"])
+            #expect(error?.retryableLinkIDs == ["missing"])
+            #expect(StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }.count == 2)
             try #require(sqlite3_exec(db, "DROP TRIGGER blocked", nil, nil, nil) == SQLITE_OK)
             #expect(try records(directory.url).count == 1)
             await fixture.bridge.shutdown()

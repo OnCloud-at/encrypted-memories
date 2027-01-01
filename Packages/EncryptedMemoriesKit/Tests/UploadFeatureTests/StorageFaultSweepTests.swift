@@ -36,7 +36,8 @@ final class StorageFaultSweepTests: XCTestCase {
         // Three handoff writes now also read their pre-write source state. The recorder's final handoff read moved
         // inside each transaction, which keeps the read in the sweep and makes a disagreement roll back the write.
         "backup.runUntilDrained": 186, "backup.executionLock": 9, "manualUpload.library": 14,
-        "pending.excludeAndTrash": 33,
+        // The exclusion only writes the queue decision. Earlier dispatches settle in a separate transaction.
+        "pending.exclude": 14, "pending.settleOlderMove": 10,
         // One query reads both sources with carried refusals.
         "albumSync.refusals.writeBack": 7,
         "albumSync.mapping.upsert": 2, "albumSync.selections.write": 3, "albumSync.lastRun.write": 1,

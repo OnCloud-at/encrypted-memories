@@ -1364,7 +1364,7 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         let removedSnapshot = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: removed)?.snapshot)
         // The last eligible addition is on the next page. The excluded photo must not count.
         let excludedKey = PendingSourceKey(kind: .photoLibraryAsset, identifier: "excluded")
-        XCTAssertNotNil(store.exclude([.init(key: excludedKey, presentation: nil, remote: nil)], at: modDate))
+        XCTAssertNotNil(store.exclude([.init(key: excludedKey, presentation: nil)], at: modDate))
         enumerator.infos = [photo, removed, found, photoInfo("excluded"), photoInfo("import", created: .distantPast)]
         let changes = PhotoLibraryChangeMonitor.ChangeSet(
             insertedIdentifiers: Set(enumerator.infos.map(\.localIdentifier)), changedIdentifiers: [],

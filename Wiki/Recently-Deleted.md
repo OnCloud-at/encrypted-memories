@@ -8,10 +8,9 @@ You can:
 - Restore selected items to the library.
 - Permanently delete items after confirmation when the backend permits it.
 
-Photos you deleted before they were backed up appear here too, marked with a crossed-out cloud: they exist
-only on this device. **Restore** puts them back into the backup. **Empty Recently Deleted** only removes them from the
-list; they stay excluded from the backup and stay in Apple Photos or their folder. You can still bring them
-back later under **Excluded from Backup** in the Backup settings.
+Photos that you take out of the backup do not appear here. Find them under **Excluded from Backup** in the Backup
+settings. An entry with a crossed-out cloud comes from an earlier version of the app and exists only on this device.
+**Restore** puts it back into the backup. **Empty Recently Deleted** only removes it from the list.
 
 Recently Deleted also opens offline and shows the last list the app received. Thumbnails of trashed photos
 stay on the device while the photos are in the trash; the app loads them after every library thumbnail.

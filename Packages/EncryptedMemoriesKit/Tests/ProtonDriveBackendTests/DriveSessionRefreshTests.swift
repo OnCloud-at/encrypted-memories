@@ -86,7 +86,7 @@ struct DriveSessionRefreshTests {
         #expect(server.bodies(for: "/drive/tests/upload") == [body, body])
     }
 
-    @Test(arguments: ["merge", "revert", "direct", "pending", "failedRefresh", "second401"])
+    @Test(arguments: ["merge", "revert", "direct", "failedRefresh", "second401"])
     func trashRequiresNewProofAfterRefresh(origin: String) async throws {
         let failed = origin == "failedRefresh"
         let server = RefreshServer.start(refreshFails: failed)
@@ -107,18 +107,16 @@ struct DriveSessionRefreshTests {
         if failed || origin == "second401" {
             let count = failed ? 1 : ExactDuplicateFinder.maximumTrashRequestSize + 1
             let pending = (0..<count).map { PhotoUID(volumeID: "volume", nodeID: "rejected-\($0)") }
-            let result = await ProtonPendingRemoteEffects.runBatch(pending) { try await bridge.trashPending(pending) }
-            #expect(result == (failed ? .refused(pending) : .retrying(pending)))
+            await #expect(throws: (any Error).self) { try await bridge.trash(pending) }
             #expect(server.refreshCount == 1)
             #expect(server.bodies(for: "/drive/v2/volumes/volume/trash_multiple").count == (failed ? 1 : 2))
             await bridge.shutdown()
             return
         }
-        let personal = origin == "direct" || origin == "pending"
+        let personal = origin == "direct"
         do {
             switch origin {
             case "direct": try await bridge.trash(photos)
-            case "pending": try await bridge.trashPending(photos)
             case "revert": try await bridge.trashReplaced(photos)
             default: try await bridge.trashDuplicates(photos)
             }

@@ -24,21 +24,14 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
         try FileManager.default.removeItem(at: directory)
     }
 
-    private func exclude(_ remote: PhotoUID) throws -> PendingSourceState {
-        try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date)?.first)
-    }
-
     private func reopen() throws {
         store.close()
         store = try XCTUnwrap(PendingBackupManifestStore(url: url))
     }
 
     func testQueueCompletionKeepsItsIndependentRemoteOperationBinding() throws {
-        let excluded = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [excluded]), [key])
-        XCTAssertEqual(
-            store.beginRemoteOperation(.remoteTrash, for: [excluded]), [], "a stale decision cannot send twice")
+        let excluded = try store.seedLegacy(key, .sent(first), at: date)
+        XCTAssertEqual(store.beginRestore(for: [excluded]), [], "an excluded decision cannot restore")
         XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: excluded.generation, at: date))
         let current = try XCTUnwrap(store.sourceState(for: key))
         XCTAssertFalse(current.needsQueueSync)
@@ -55,29 +48,25 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
         }
     }
 
-    func testOlderTargetCompletionClearsItsOwnOperationAndKeepsTheNewTargetOwed() throws {
-        let old = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [old]), [key])
-        _ = try exclude(second)
+    func testOlderObservationAndCompletionCannotChangeANewerLocalExclusion() throws {
+        let old = try store.seedLegacy(key, .sent(first), at: date)
+        let request = PendingExclusionRequest(key: key, presentation: nil)
+        let next = try XCTUnwrap(store.exclude([request], at: date)?.first)
         try reopen()
-
+        XCTAssertTrue(store.settlePriorTrash(old, observation: .removed, at: date))
         XCTAssertTrue(
             store.completeEffect(
                 .remoteTrash, for: key, generation: old.generation, remoteLinkID: first.nodeID, at: date))
-
-        let current = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertNil(current.remoteOperation)
-        XCTAssertEqual(current.remote, second)
-        XCTAssertTrue(current.needsRemoteTrash)
-        XCTAssertFalse(current.remoteTrashed)
+        XCTAssertEqual(store.sourceState(for: key), next)
+        XCTAssertNil(next.remoteOperation)
+        XCTAssertEqual(next.remote, first)
+        XCTAssertFalse(next.needsRemoteTrash)
     }
 
     func testOlderTargetCompletionKeepsTheNewTargetsInFlightOperationAfterReopen() throws {
-        let old = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [old]), [key])
+        let old = try store.seedLegacy(key, .sent(first), at: date)
         _ = store.include([key], at: date)
-        let newer = try exclude(second)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [newer]), [key])
+        let newer = try store.seedLegacy(key, .sent(second), at: date)
         try reopen()
         let before = try XCTUnwrap(store.sourceState(for: key))
 
@@ -95,14 +84,12 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
     }
 
     func testOlderGenerationCompletionKeepsANewerOperationForTheSamePhoto() throws {
-        let old = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [old]), [key])
+        let old = try store.seedLegacy(key, .sent(first), at: date)
         _ = store.include([key], at: date)
-        let newer = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [newer]), [key])
+        try store.seedLegacy(key, .sent(first), at: date)
         try reopen()
         let before = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(store.deferEffects(for: key, at: date, generation: old.generation, unappliedTrash: first))
+        XCTAssertTrue(store.deferEffects(for: key, at: date, generation: old.generation))
         XCTAssertEqual(store.sourceState(for: key), before)
 
         XCTAssertTrue(
@@ -113,10 +100,8 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
     }
 
     func testWrongPhotoCompletionCannotClearAnOperationInTheSameGeneration() throws {
-        let current = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [current]), [key])
+        let current = try store.seedLegacy(key, .sent(first), at: date)
         let before = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(store.deferEffects(for: key, at: date, generation: current.generation, unappliedTrash: second))
 
         XCTAssertTrue(
             store.completeEffect(
@@ -129,22 +114,22 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
                 let sql = "UPDATE remote_operation SET \(change);"
                 XCTAssertEqual(sqlite3_exec(connection.database, sql, nil, nil, nil), SQLITE_OK)
             }
-            XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [before]))
-            XCTAssertFalse(
-                store.deferEffects(for: key, at: date, generation: current.generation, unappliedTrash: first))
+            XCTAssertFalse(store.settlePriorTrash(before, observation: .removed, at: date))
+            XCTAssertNil(store.include([key], at: date))
             XCTAssertEqual(store.sourceState(for: key), before)
         }
         connection.withLock {
             XCTAssertEqual(sqlite3_exec(connection.database, "DELETE FROM remote_operation;", nil, nil, nil), SQLITE_OK)
         }
-        XCTAssertFalse(store.deferEffects(for: key, at: date, generation: current.generation, unappliedTrash: first))
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [before]), [])
-        XCTAssertEqual(store.sourceState(for: key), before)
+        XCTAssertTrue(store.settlePriorTrash(before, observation: .removed, at: date))
+        let local = try XCTUnwrap(store.sourceState(for: key))
+        XCTAssertNil(local.remote)
+        XCTAssertFalse(local.remoteTrashed)
+        XCTAssertFalse(local.needsRemoteTrash)
     }
 
     func testWrongEffectCompletionCannotClearAnOperationForTheSamePhotoAndGeneration() throws {
-        let current = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [current]), [key])
+        let current = try store.seedLegacy(key, .sent(first), at: date)
         let before = try XCTUnwrap(store.sourceState(for: key))
 
         XCTAssertTrue(
@@ -155,14 +140,15 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
     }
 
     func testRefusedOperationBindingRollsBackTheDispatchMarker() throws {
-        let current = try exclude(first)
+        try store.seedLegacy(key, .removed(first), at: date)
+        let current = try XCTUnwrap(store.include([key], at: date)?.first)
         try withSQLiteAuthorization(
             in: store!,
             authorizing: { action, table, _ in
                 action == SQLITE_INSERT && table == "remote_operation" ? SQLITE_DENY : SQLITE_OK
             },
             {
-                XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [current]))
+                XCTAssertNil(store.beginRestore(for: [current]))
 
                 XCTAssertNil(
                     store.sourceState(for: key)?.remoteOperation, "an unbound operation must never be dispatched")
@@ -176,8 +162,7 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
             "remote_volume_id=CAST(X'ff' AS TEXT)", "remote_link_id=CAST(X'66697273740078' AS TEXT)",
             "generation='unknown'",
         ] {
-            let current = try exclude(first)
-            XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [current]), [key])
+            let current = try store.seedLegacy(key, .sent(first), at: date)
             let before = try XCTUnwrap(store.sourceState(for: key))
             let connection = try storeConnection(store!)
             connection.withLock {
@@ -190,7 +175,7 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
                 store.completeEffect(
                     .remoteTrash, for: key, generation: current.generation, remoteLinkID: first.nodeID, at: date),
                 assignment)
-            XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [before]), assignment)
+            XCTAssertFalse(store.settlePriorTrash(before, observation: .removed, at: date), assignment)
 
             XCTAssertEqual(store.sourceState(for: key), before, assignment)
         }
@@ -198,8 +183,7 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
 
     func testARefusedBindingReadOrDeleteRollsBackCompletion() throws {
         for action in [SQLITE_READ, SQLITE_DELETE] {
-            let current = try exclude(first)
-            XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [current]), [key])
+            let current = try store.seedLegacy(key, .sent(first), at: date)
             let before = try XCTUnwrap(store.sourceState(for: key))
             var hit = false
             try withSQLiteAuthorization(
@@ -232,8 +216,7 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
     }
 
     func testAnInterruptedBindingStepCannotBecomeLegacyAbsence() throws {
-        let current = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [current]), [key])
+        let current = try store.seedLegacy(key, .sent(first), at: date)
         let before = try XCTUnwrap(store.sourceState(for: key))
         let connection = try storeConnection(store!)
         let fault = BindingStepFault(try XCTUnwrap(connection.database))
@@ -272,9 +255,8 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
     }
 
     func testARefusedBindingDeleteRollsBackAConfirmedRestoreRecheck() throws {
-        let excluded = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [excluded]), [key])
-        let included = try XCTUnwrap(store.include([key], at: date)?.first)
+        try store.seedLegacy(key, .sent(first), at: date)
+        let included = try XCTUnwrap(store.includeRestoredInProton([key], confirmedRemotes: [first], at: date)?.first)
         try withSQLiteAuthorization(
             in: store!,
             authorizing: { action, table, _ in
@@ -289,9 +271,8 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
     }
 
     func testAConfirmedRestoreRecheckClearsTheOperationBindingWithItsMarker() throws {
-        let excluded = try exclude(first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [excluded]), [key])
-        let included = try XCTUnwrap(store.include([key], at: date)?.first)
+        try store.seedLegacy(key, .sent(first), at: date)
+        let included = try XCTUnwrap(store.includeRestoredInProton([key], confirmedRemotes: [first], at: date)?.first)
 
         XCTAssertTrue(store.finishRestoreRecheck(included, outcome: .completed, at: date))
 

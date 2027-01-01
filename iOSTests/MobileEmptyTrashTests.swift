@@ -87,6 +87,10 @@ import UploadCore
             let session = pending.session
             #expect(await eventually { session.pendingSnapshot.tiles.contains { $0.item.uid == source.localUID } })
             #expect(await session.delete([source.localUID]))
+            #expect(model.pendingTrash.isEmpty, "a photo that leaves the backup is not in Recently Deleted")
+            // An earlier version listed the exclusion there. Another exclusion keeps that entry.
+            try WriteLock(url: pending.storeURL).commit("UPDATE source_state SET listed_in_trash=1;")
+            #expect(await session.delete([source.localUID]))
             #expect(await eventually { model.pendingTrash.localUIDs == [source.localUID] })
             #expect(store.sourceState(for: source)?.listedInTrash == true)
 
@@ -134,6 +138,11 @@ import UploadCore
             // The store may be in the middle of its own write; wait for it instead of failing.
             sqlite3_busy_timeout(handle, 10_000)
             try #require(sqlite3_exec(handle, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK)
+        }
+
+        func commit(_ sql: String) throws {
+            try #require(sqlite3_exec(handle, sql + "COMMIT;", nil, nil, nil) == SQLITE_OK)
+            release()
         }
 
         func release() {

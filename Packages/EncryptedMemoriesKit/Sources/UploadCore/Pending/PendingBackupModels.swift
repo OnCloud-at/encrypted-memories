@@ -100,22 +100,9 @@ public struct PendingHandoff: Sendable, Equatable {
     }
 }
 
-/// A handoff that the store wrote, with the answer of the write.
-public struct PendingRecordedHandoff: Sendable, Equatable {
-    public let handoff: PendingHandoff
-    public let outcome: PendingHandoffOutcome
-
-    public init(handoff: PendingHandoff, outcome: PendingHandoffOutcome) {
-        self.handoff = handoff
-        self.outcome = outcome
-    }
-}
-
-/// What a handoff record changed for a source that the person excluded while it uploaded.
+/// The upload receipt was committed or the caller must keep it for another attempt.
 public enum PendingHandoffOutcome: Sendable, Equatable {
     case recorded
-    /// The source is excluded. The store has already scheduled the remote photo for the Proton trash.
-    case excludedRemoteNeedsTrash
     case failed
 }
 
@@ -234,12 +221,12 @@ public struct PendingSourceState: Sendable, Equatable {
     public let generation: Int64
     /// The backup queue does not yet reflect `desired` (rows removed or re-enqueued).
     public let needsQueueSync: Bool
-    /// A Proton photo exists for the source and must move to the Proton trash.
+    /// An earlier version left a move to reconcile. The only remaining work is to check its outcome.
     public let needsRemoteTrash: Bool
-    /// This path moved the Proton photo to the trash, and the person restored the source since.
+    /// The person returned an earlier exclusion that may need its cloud photo restored.
     public let needsRemoteRestore: Bool
     public let remote: PhotoUID?
-    /// This path moved `remote` to the Proton trash.
+    /// The earlier target was confirmed in the trash. This does not identify who moved it.
     public let remoteTrashed: Bool
     /// A trash or restore request was sent and its outcome is not confirmed yet. New decisions treat it as
     /// possibly done, so a crash or a late completion cannot lose a compensation.
@@ -290,18 +277,8 @@ public struct PendingSourceState: Sendable, Equatable {
 public struct PendingExclusionRequest: Sendable, Equatable {
     public let key: PendingSourceKey
     public let presentation: PendingPresentationMetadata?
-    /// The committed Proton photo of the deleted revision, when a handoff exists. For an unfinished edit, the
-    /// earlier upload that its tile hides.
-    public let remote: PhotoUID?
-    /// The revision the person deleted. The store also looks up a durable handoff of this revision, so a
-    /// commit whose event has not reached the coordinator yet still goes to the trash.
+    /// Only a tile revision can release its in-progress replacement. A preview identifies access separately.
     public let revision: UploadBackupRevision?
-    /// The coordinator could not tell which Proton photo the delete covers. The store then keeps no photo that the
-    /// stored state still names; only a durable commit of the deleted revision goes to the trash.
-    public let remoteUnknown: Bool
-
-    /// A preview can identify this device's own upload if it commits during a multi-photo delete.
-    /// It cannot identify a found copy, a previous remote or another revision.
     let checkingRevision: UploadBackupRevision?
 
     init(checking key: PendingSourceKey, revision: UploadBackupRevision, presentation: PendingPresentationMetadata) {
@@ -309,22 +286,14 @@ public struct PendingExclusionRequest: Sendable, Equatable {
         self.presentation = presentation
         self.checkingRevision = revision
         self.revision = nil
-        remote = nil
-        remoteUnknown = false
     }
 
     public init(
-        key: PendingSourceKey,
-        presentation: PendingPresentationMetadata?,
-        remote: PhotoUID?,
-        revision: UploadBackupRevision? = nil,
-        remoteUnknown: Bool = false
+        key: PendingSourceKey, presentation: PendingPresentationMetadata?, revision: UploadBackupRevision? = nil
     ) {
         self.key = key
         self.presentation = presentation
-        self.remote = remote
         self.revision = revision
-        self.remoteUnknown = remoteUnknown
         self.checkingRevision = nil
     }
 }

@@ -4,8 +4,7 @@ import PhotosCore
 import ProtonAuth
 import UploadCore
 
-/// Applies pending-grid decisions to Proton: trash and restore of photos whose upload raced a delete, and
-/// favorites or album adds that waited for an upload.
+/// Restores earlier exclusions and applies favorites or album additions that waited for an upload.
 public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
     private let trashProvider: (any TrashProvider)?
     private let favorites: (any FavoritesProvider)?
@@ -23,30 +22,13 @@ public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
         self.albums = albums
     }
 
-    public func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-        await runOwnBatch(uids) { provider, photos in
-            if let bridge = provider as? DriveSDKBridge {
-                try await bridge.trashPending(photos)
-            } else {
-                try await provider.trash(photos)
-            }
-        }
-    }
-
     public func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-        await runOwnBatch(uids) { try await $0.restore($1) }
-    }
-
-    /// A pending trash or its later restore can outlive the photos volume. Settle only known foreign IDs locally.
-    private func runOwnBatch(
-        _ uids: [PhotoUID], _ operation: (any TrashProvider, [PhotoUID]) async throws -> Void
-    ) async -> PendingBatchEffectResult {
         guard let trashProvider, let remote = trashProvider as? any PhotoCarryOverRemote,
             let volume = try? await remote.ownPhotosVolumeID(), !volume.isEmpty
-        else { return .refused(uids) }
+        else { return .retrying(uids) }
         let own = uids.filter { $0.inVolume(volume).volumeID == volume }
         guard !own.isEmpty else { return .done }
-        return await Self.runBatch(own) { try await operation(trashProvider, own.map { $0.inVolume(volume) }) }
+        return await Self.runBatch(own) { try await trashProvider.restore(own.map { $0.inVolume(volume) }) }
     }
 
     public func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult {
@@ -76,14 +58,13 @@ public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
         } catch let error as DriveBatchActionError {
             return PendingBatchEffectResult(retry: Set(uids.filter { error.retryableLinkIDs.contains($0.nodeID) }))
         } catch  where requestDidNotApply(error) {
-            return .refused(uids)
+            return .retrying(uids)
         } catch {
             return classify(error) == .retry ? .retrying(uids) : .done
         }
     }
 
-    /// A transport error permits another move only when the request provably never started.
-    /// A failed preflight or an explicit refusal of the whole request also rules out a move.
+    /// Preflight failures and explicit temporary refusals leave the restore due.
     private static func requestDidNotApply(_ error: any Error) -> Bool {
         if case .apiError(let code, _)? = error as? ProtonAuthError {
             return [423, 425, 429, 503].contains(code)

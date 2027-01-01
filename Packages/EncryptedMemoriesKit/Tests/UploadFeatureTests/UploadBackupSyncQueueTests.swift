@@ -2169,7 +2169,7 @@ final class UploadBackupSyncQueueTests: XCTestCase {
             pending.exclude(
                 [
                     PendingExclusionRequest(
-                        key: PendingSourceKey(candidates[1].snapshot.source), presentation: nil, remote: nil)
+                        key: PendingSourceKey(candidates[1].snapshot.source), presentation: nil)
                 ], at: Date(timeIntervalSince1970: 1_750_000_000)))
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(pendingURL.path, &db), SQLITE_OK)

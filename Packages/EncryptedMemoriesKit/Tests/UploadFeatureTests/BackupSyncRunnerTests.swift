@@ -5557,7 +5557,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         let next = seedEntry("next.jpg")
         let key = PendingSourceKey(waiting.source)
         XCTAssertNotNil(
-            pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now))
+            pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now))
         XCTAssertNotNil(pending.include([key], at: clock.now))
         let resolving = SourceRemovedDuringResolveResolver(inner: resolver)
         let url = pendingURL
@@ -5592,7 +5592,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         let waiting = seedEntry("waiting.jpg")
         let key = PendingSourceKey(waiting.source)
         XCTAssertNotNil(
-            pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now))
+            pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now))
         XCTAssertNotNil(pending.include([key], at: clock.now))
         try Self.markWrittenByANewerBuild(pendingURL)
         let recorder = PendingBackupEventRecorder(store: pending)
@@ -5774,7 +5774,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         ]
         let key = PendingSourceKey(waiting.source)
         XCTAssertNotNil(
-            pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now))
+            pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now))
         XCTAssertNotNil(pending.include([key], at: clock.now))
         let resolving = SourceRemovedDuringResolveResolver(inner: resolver)
         let url = pendingURL
@@ -5850,7 +5850,7 @@ final class BackupSyncRunnerTests: XCTestCase {
     ) throws {
         let key = PendingSourceKey(source)
         XCTAssertNotNil(
-            pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now))
+            pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now))
         XCTAssertNotNil(pending.include([key], at: clock.now))
         try Self.markWrittenByANewerBuild(url)
     }

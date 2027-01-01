@@ -5056,19 +5056,9 @@ extension PhotoLibraryBackupControllerStateTests {
             func restoredState(
                 _ main: PhotoUID, retainMemberTrash: Bool = false, marker: Bool = false
             ) throws -> PendingSourceState {
-                let excluded = try XCTUnwrap(
-                    pending.exclude(
-                        [PendingExclusionRequest(key: key, presentation: nil, remote: main)], at: clock.now)?
-                        .first)
-                if marker { XCTAssertEqual(pending.beginRemoteOperation(.remoteTrash, for: [excluded]), [key]) }
+                let excluded = try pending.seedLegacy(key, marker ? .sent(main) : .removed(main), at: clock.now)
                 for link in server.links { server.personTrash(link.uid) }
                 for link in server.links { server.personRestore(link.uid) }
-                if !marker {
-                    XCTAssertTrue(
-                        pending.completeEffect(
-                            .remoteTrash, for: key, generation: excluded.generation, remoteLinkID: main.nodeID,
-                            at: clock.now))
-                }
                 XCTAssertTrue(
                     pending.completeEffect(.queueSync, for: key, generation: excluded.generation, at: clock.now))
                 if retainMemberTrash {
@@ -5247,7 +5237,7 @@ extension PhotoLibraryBackupControllerStateTests {
                     let other = PendingSourceKey(kind: .photoLibraryAsset, identifier: "other-asset")
                     XCTAssertNotNil(
                         f.pending.exclude(
-                            [PendingExclusionRequest(key: other, presentation: nil, remote: nil)], at: f.clock.now))
+                            [PendingExclusionRequest(key: other, presentation: nil)], at: f.clock.now))
                     try self.executeOnPendingStore(
                         f, "UPDATE source_state SET \(column)='written-by-a-newer-build' WHERE source_id='other-asset';"
                     )
@@ -5751,10 +5741,7 @@ extension PhotoLibraryBackupControllerStateTests {
                 }
                 XCTAssertFalse(guarded, "The current context admits its own revision")
                 // A new decision replaces the generation that the registered context checked.
-                let excluded = try XCTUnwrap(
-                    f.pending.exclude(
-                        [PendingExclusionRequest(key: f.key, presentation: nil, remote: main)], at: f.clock.now)?
-                        .first)
+                let excluded = try f.pending.seedLegacy(f.key, .removed(main), at: f.clock.now)
                 XCTAssertNotNil(f.pending.includeRestoredInProton([f.key], confirmedRemotes: [main], at: f.clock.now))
                 XCTAssertNotEqual(excluded.generation, checked.generation)
                 do { _ = try await f.pipeline.resolve(primary) } catch {
@@ -5845,9 +5832,7 @@ extension PhotoLibraryBackupControllerStateTests {
                 let older = try f.restoredState(main)
                 let first = await f.controller.returnToBackup([older])
                 guard case .waiting? = first[f.key] else { return XCTFail("The omitted burst must remain pending") }
-                XCTAssertNotNil(
-                    f.pending.exclude(
-                        [PendingExclusionRequest(key: f.key, presentation: nil, remote: main)], at: f.clock.now))
+                try f.pending.seedLegacy(f.key, .removed(main), at: f.clock.now)
                 let newer = try XCTUnwrap(
                     f.pending.includeRestoredInProton([f.key], confirmedRemotes: [main], at: f.clock.now)?.first)
                 XCTAssertNotEqual(newer.generation, older.generation)
@@ -6044,12 +6029,6 @@ extension PhotoLibraryBackupControllerStateTests {
             await controller.returnToBackup(states)
         }
         func photosVolumeID() async -> String? { "vol" }
-        func trashRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-            do {
-                try await server.trashDuplicates(uids)
-                return .done
-            } catch { return .init(retry: Set(uids)) }
-        }
         func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
             do {
                 try await server.restoreDuplicates(uids)
@@ -6091,15 +6070,18 @@ extension PhotoLibraryBackupControllerStateTests {
                     try await f.drain(with: edited)
                     let row = try f.queue.entry(for: latest.snapshot.source, revision: latest.snapshot.revision)
                     let replacing = f.identities.record(for: edited.primary.source)?.remoteLinkID
-                    let oldState = f.server.links.first { $0.uid.nodeID == restored.nodeID }?.state
-                    let retired: [String] = f.journal?.entry(for: edited.primary.source).retired ?? []
-                    guard row?.state.isTerminalSuccess == true, oldState == .trashed, retired == [restored.nodeID],
+                    guard row?.state.isTerminalSuccess == true,
                         let replacing, replacing != restored.nodeID
                     else {
                         await coordinator.close()
                         return XCTFail(
-                            "Fixture prerequisite: the edit uploads and the replacement trashes the old main")
+                            "Fixture prerequisite: the edit uploads as a new photo")
                     }
+                    // An earlier version retired the old main after its edit.
+                    let journal = try XCTUnwrap(f.journal)
+                    try journal.addSuperseded(restored, for: edited.primary.source)
+                    try journal.settle([restored.nodeID], related: [], trashed: true, for: edited.primary.source)
+                    f.server.personTrash(restored)
 
                     let due = try XCTUnwrap(f.pending.sourceState(for: f.key))
                     f.clock.advance(by: max(0, due.nextAttemptAt.timeIntervalSince(f.clock.now)) + 1)

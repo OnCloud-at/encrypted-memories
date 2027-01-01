@@ -3000,29 +3000,20 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try await moveToTrash(uids, byPerson: true)
     }
 
-    /// Pending deletions need the transport's proof when a request never started.
-    func trashPending(_ uids: [PhotoUID]) async throws {
-        try await moveToTrash(uids, byPerson: true) { _ in try Task.checkCancellation() }
-    }
-
     /// Revert to Original moves the edit after verifying the standalone original.
     func trashReplaced(_ uids: [PhotoUID]) async throws {
         try await requestGovernor.causes.run(.backup) { try await moveToTrash(uids) }
     }
 
-    private func moveToTrash(
-        _ uids: [PhotoUID], byPerson: Bool = false, beforeSend: (@Sendable ([String]) throws -> Void)? = nil
-    ) async throws {
+    private func moveToTrash(_ uids: [PhotoUID], byPerson: Bool = false) async throws {
         try await withOpenSession(cause: .trashWrite) { bridge in
             try await bridge.seriesRestoreReplay.exclusive {
-                try await bridge.moveToTrashImpl(uids, byPerson: byPerson, beforeSend: beforeSend)
+                try await bridge.moveToTrashImpl(uids, byPerson: byPerson)
             }
         }
     }
 
-    private func moveToTrashImpl(
-        _ uids: [PhotoUID], byPerson: Bool, beforeSend: (@Sendable ([String]) throws -> Void)?
-    ) async throws {
+    private func moveToTrashImpl(_ uids: [PhotoUID], byPerson: Bool) async throws {
         let root = try await resolvePhotosRoot()
         guard !root.volumeID.isEmpty, uids.allSatisfy({ $0.volumeID == root.volumeID }) else {
             throw DriveBridgeError.noPhotosShare
@@ -3033,8 +3024,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         var failure: DriveBatchActionError?
         do {
             try await driveSession.trash(
-                volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), requiresFreshProof: !byPerson,
-                beforeSend: beforeSend)
+                volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), requiresFreshProof: !byPerson)
         } catch let error as DriveBatchActionError {
             failure = error
         }

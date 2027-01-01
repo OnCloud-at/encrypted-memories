@@ -62,7 +62,7 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
     }
 
     private func excludeSource() throws {
-        XCTAssertNotNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date))
+        XCTAssertNotNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date))
         XCTAssertEqual(try storedDesiredStates(), ["\(key.identifier)/excluded"])
     }
 
@@ -160,7 +160,7 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         retry.finish()
         var retryEvents: [PendingRuntimeEvent] = []
         for await event in retry.events { retryEvents.append(event) }
-        XCTAssertEqual(retryEvents, [.handoff(earlier, .recorded)], "Retry must publish the original stored time")
+        XCTAssertEqual(retryEvents, [.handoffs([earlier])], "Retry must publish the original stored time")
         XCTAssertEqual(store.latestHandoffsRead(for: [key])[key], .readable(current))
     }
 
@@ -190,14 +190,10 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
 
     func testCompletionWhoseOwnershipKeyDoesNotBindCannotSettleAnotherGeneration() throws {
         let remote = PhotoUID(volumeID: "volume", nodeID: "photo")
-        let state = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date)?.first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [state]), [key])
+        let state = try store.seedLegacy(key, .sent(remote), at: date)
         XCTAssertNotNil(store.include([key], at: date))
-        let newer = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date)?.first)
+        let newer = try store.seedLegacy(key, .sent(remote), at: date)
         XCTAssertGreaterThan(newer.generation, state.generation)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [newer]), [key])
         let before = try XCTUnwrap(store.sourceState(for: key))
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "FROM remote_operation WHERE source_kind=? AND source_id=?",
@@ -299,23 +295,21 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         try assertBindFailureRecorded()
     }
 
-    func testFailedOptionalRemoteBindDoesNotStoreAnExclusionWithoutItsTarget() throws {
+    func testFailedRemoteBindPreservesTheConfirmedReturnTarget() throws {
         let short = PendingSourceKey(kind: .photoLibraryAsset, identifier: "short")
+        let remote = PhotoUID(volumeID: "volume", nodeID: key.identifier)
+        let previous = try store.seedLegacy(short, .removed(remote), at: date)
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "INSERT INTO source_state", after: nil, limit: Self.limit)
         defer { fault.remove() }
 
         XCTAssertNil(
             store.exclude(
-                [
-                    PendingExclusionRequest(
-                        key: short, presentation: nil,
-                        remote: PhotoUID(volumeID: "volume", nodeID: key.identifier))
-                ], at: date))
+                [PendingExclusionRequest(key: short, presentation: nil)], at: date))
 
         XCTAssertFalse(fault.stepped)
         fault.remove()
-        XCTAssertEqual(try storedDesiredStates(), [])
+        XCTAssertEqual(store.sourceState(for: short), previous)
         try assertBindFailureRecorded()
     }
 
@@ -328,7 +322,7 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         defer { fault.remove() }
 
         XCTAssertNil(
-            store.exclude([PendingExclusionRequest(key: short, presentation: presentation, remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: short, presentation: presentation)], at: date))
 
         XCTAssertFalse(fault.stepped)
         fault.remove()

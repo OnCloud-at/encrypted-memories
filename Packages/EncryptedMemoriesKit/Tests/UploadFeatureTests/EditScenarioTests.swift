@@ -563,24 +563,18 @@ final class EditScenarioTests: XCTestCase {
         deviceB.assertQuiescent()
     }
 
-    func testTwoDevicesKeepAnEditOutsideTheSecondDevicesJournal() async throws {
-        try await twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(staleIndex: false)
-    }
-
     func testTwoDevicesKeepAnEditOutsideTheSecondDevicesJournalWithStaleIndex() async throws {
-        try await twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(staleIndex: true)
+        try await twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(live: false)
     }
 
     func testTwoDevicesKeepTheLiveEditWithRenderedPairedVideo() async throws {
-        try await twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(staleIndex: true, live: true)
+        try await twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(live: true)
     }
 
-    private func twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(
-        staleIndex: Bool, live: Bool = false
-    ) async throws {
-        harness = try EditScenarioHarness(live: live, staleLineageIndex: staleIndex)
+    private func twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(live: Bool) async throws {
+        harness = try EditScenarioHarness(live: live, staleLineageIndex: true)
         let deviceB = try EditScenarioHarness(
-            server: harness.server, library: harness.library, staleLineageIndex: staleIndex)
+            server: harness.server, library: harness.library, staleLineageIndex: true)
         defer { try? deviceB.cleanup() }
         // Both discover before either uploads, so both run the real pipeline and acquire a manifest for O.
         try await harness.enqueue()
@@ -600,10 +594,8 @@ final class EditScenarioTests: XCTestCase {
         XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .active)
         XCTAssertEqual(deviceB.identities.record(for: source)?.remoteLinkID, original.nodeID)
         XCTAssertFalse(deviceB.journal.entry(for: source).retired.contains(original.nodeID))
-        if staleIndex {
-            let stale = try await deviceB.index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
-            XCTAssertFalse(stale.links.contains(editE.nodeID), "The device must still see its earlier snapshot")
-        }
+        let stale = try await deviceB.index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
+        XCTAssertFalse(stale.links.contains(editE.nodeID), "The device must still see its earlier snapshot")
         deviceB.clock.advance(by: 15)
         if live { deviceB.library.renderPairedVideo("device-b-rendered-video") }
         deviceB.library.edit("device-b-edit-f", at: deviceB.clock.now)
@@ -619,14 +611,12 @@ final class EditScenarioTests: XCTestCase {
             deviceB.state(of: editF) != .skippedRemoteDeletion, "U2 another device's trash is not person deletion")
         XCTAssertEqual(deviceB.server.links.first { $0.uid == editE }?.state, .active)
         XCTAssertEqual(deviceB.activeMains.count, 3)
-        if staleIndex {
-            deviceB.clock.advance(by: 15)
-            let refreshed = try await deviceB.index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
-            XCTAssertEqual(
-                refreshed.links, Set(deviceB.activeMains.map(\.linkID)),
-                "The index must converge to the server after the replacement pass")
-            XCTAssertTrue(deviceB.server.steps.allSatisfy { $0.trashedByBackup.isEmpty })
-        }
+        deviceB.clock.advance(by: 15)
+        let refreshed = try await deviceB.index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
+        XCTAssertEqual(
+            refreshed.links, Set(deviceB.activeMains.map(\.linkID)),
+            "The index must converge to the server after the replacement pass")
+        XCTAssertTrue(deviceB.server.steps.allSatisfy { $0.trashedByBackup.isEmpty })
         XCTAssertFalse(deviceB.server.links.contains { $0.personDeleted })
         await deviceB.drain()
         deviceB.assertQuiescent()

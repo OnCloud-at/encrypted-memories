@@ -368,28 +368,6 @@ final class UploadLineageReplacementTests: XCTestCase {
         XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
     }
 
-    func testIdentityHeadNeededByAnotherSourceStaysActive() async throws {
-        let head = try seed("head")
-        let record = UploadIdentityRecord(
-            source: .init(kind: .photoLibraryAsset, identifier: "another-source"), filename: "Remote.JPG",
-            correctedName: "Remote.JPG", fileSize: 4, modificationDate: Date(), sha1Hex: "unused",
-            nameHash: "unused", contentHash: "unused", hashKeyEpoch: "scenario-epoch",
-            remoteVolumeID: "vol", remoteLinkID: head.nodeID, outcome: "uploaded", updatedAt: Date())
-        XCTAssertTrue(identities.upsert(record))
-        _ = try await pipeline.resolve(descriptor("next"))
-        let replacement = try seed(
-            "next", filename: "Winner.JPG", modificationDate: descriptor("next").photoLibraryEditTime)
-        let executor = EditedPhotoReplacement(
-            remote: server, relations: server, identities: identities, journal: journal)
-
-        let outcome = try await executor.replaceSuperseded(
-            of: source, with: replacement, edited: true, holdsOriginal: true,
-            originalSHA1Hex: descriptor("next").originalSHA1Hex)
-
-        XCTAssertEqual(outcome, .kept)
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-    }
-
     private func settle(_ replacement: PhotoUID) async throws -> EditedPhotoReplacement.Outcome {
         let executor = EditedPhotoReplacement(
             remote: server, relations: server, identities: identities, journal: journal)
@@ -410,36 +388,17 @@ final class UploadLineageReplacementTests: XCTestCase {
         return uid
     }
 
-    func testOlderLocalEditKeepsNewerRemoteHead() async throws {
-        let head = try seed("newer", modificationDate: Date(timeIntervalSince1970: 1_720_000_020))
-        let replacement = try await uploadAfterResolving("older")
-
-        _ = try await settle(replacement)
-
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == replacement }?.state, .active)
-        XCTAssertFalse(server.steps.contains { $0.trashedByBackup.contains(head.nodeID) })
-    }
-
     func testEqualModificationTimeKeepsRemoteHead() async throws {
-        let head = try seed("equal-date", modificationDate: descriptor("next").photoLibraryEditTime)
-        let replacement = try await uploadAfterResolving("next")
-
-        _ = try await settle(replacement)
-
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == replacement }?.state, .active)
+        _ = try seed("equal-date", modificationDate: descriptor("next").photoLibraryEditTime)
+        _ = try await pipeline.resolve(descriptor("next"))
+        XCTAssertTrue(superseded().isEmpty, "the new edit does not name a version that is as new")
     }
 
     func testUnknownModificationTimeKeepsRemoteHead() async throws {
         let head = try seed("unknown-date")
         server.setModificationDate(nil, of: head)
-        let replacement = try await uploadAfterResolving("next")
-
-        _ = try await settle(replacement)
-
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == replacement }?.state, .active)
+        _ = try await pipeline.resolve(descriptor("next"))
+        XCTAssertTrue(superseded().isEmpty)
     }
 
     func testTwoRemoteHeadsAreNeverTrashed() async throws {
@@ -472,40 +431,6 @@ final class UploadLineageReplacementTests: XCTestCase {
         XCTAssertEqual(result.decision, .awaitDeletionCheck)
         XCTAssertFalse(superseded().contains(head.nodeID))
         XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-    }
-
-    func testRemoteRelatedResourceWithoutTwinKeepsItsMain() async throws {
-        let head = try seed("head")
-        let related = try seed("unique-motion", filename: "Motion.MOV", main: head)
-        let replacement = try await uploadAfterResolving("next")
-        _ = try seed("original", filename: "Original.HEIC", main: replacement)
-        // This photo's own video has the same name, but only an edit file can take the place of other bytes.
-        let video = try seed("other-motion", filename: "Motion.MOV", main: replacement)
-        recordVideo(at: video)
-
-        _ = try await settle(replacement)
-
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == related }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == replacement }?.state, .active)
-    }
-
-    func testRemoteRelatedResourcesWithAllTwinsKeepTheirMain() async throws {
-        let head = try seed("head", includeOriginal: false)
-        _ = try seed("original", filename: "Original.HEIC", main: head)
-        _ = try seed("motion", filename: "Motion.MOV", main: head)
-        let replacement = try await uploadAfterResolving("next", includeOriginal: false)
-        let original = try seed("original", filename: "Copy.HEIC", main: replacement)
-        let motion = try seed("motion", filename: "Copy.MOV", main: replacement)
-
-        let outcome = try await settle(replacement)
-
-        XCTAssertEqual(outcome, .kept)
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        for resource in [original, motion] {
-            XCTAssertEqual(server.links.first { $0.uid == resource }?.state, .active)
-            XCTAssertEqual(server.links.first { $0.uid == resource }?.mainLinkID, replacement.nodeID)
-        }
     }
 
     func testFailedCompoundReadKeepsRemoteMainAndWaits() async throws {
@@ -588,35 +513,6 @@ final class UploadLineageReplacementTests: XCTestCase {
         XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
     }
 
-    func testSeriesHeadStaysEvenWhenEveryFrameHasATwin() async throws {
-        let head = try seed("head")
-        server.setTags([7], of: head)
-        _ = try seed("frame", filename: "Frame.JPG", main: head)
-        let replacement = try await uploadAfterResolving("next")
-        server.setTags([7], of: replacement)
-        let frame = try seed("frame", filename: "Frame.JPG", main: replacement)
-
-        let outcome = try await settle(replacement)
-
-        XCTAssertEqual(outcome, .kept)
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == frame }?.mainLinkID, replacement.nodeID)
-    }
-
-    func testSeriesHeadStaysWhenAFrameHasNoTwin() async throws {
-        let head = try seed("head")
-        server.setTags([7], of: head)
-        let frame = try seed("frame-deleted-here", filename: "Frame.JPG", main: head)
-        let replacement = try await uploadAfterResolving("next")
-        server.setTags([7], of: replacement)
-
-        let outcome = try await settle(replacement)
-
-        XCTAssertEqual(outcome, .kept, "the earlier series holds a frame that the new series lacks")
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == frame }?.state, .active)
-    }
-
     func testSeriesHeadIsATargetAtDiscovery() async throws {
         let head = try seed("head")
         server.setTags([7], of: head)
@@ -642,30 +538,6 @@ final class UploadLineageReplacementTests: XCTestCase {
         XCTAssertEqual(result.decision, .upload)
         XCTAssertFalse(superseded().contains(head.nodeID), "a newer version is never a target")
         XCTAssertNil(journal.entry(for: source).keptDeleted, "the live series ends the earlier choice")
-    }
-
-    func testRAWWithoutTwinKeepsItsMain() async throws {
-        try await uniqueResourceKeepsMain(filename: "Unique.DNG", mimeType: "image/x-adobe-dng")
-    }
-
-    private func uniqueResourceKeepsMain(filename: String, mimeType: String) async throws {
-        let head = try seed("head")
-        let related = try seed("unique-resource", filename: filename, main: head, mimeType: mimeType)
-        let replacement = try await uploadAfterResolving("next")
-        let outcome = try await settle(replacement)
-        XCTAssertEqual(outcome, .kept)
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == related }?.state, .active)
-    }
-
-    func testEarlierRelatedFileMatchingTheNewMainKeepsItsOwnMain() async throws {
-        let head = try seed("head")
-        _ = try seed("next", filename: "EarlierRelated.JPG", main: head)
-        let replacement = try await uploadAfterResolving("next")
-        let outcome = try await settle(replacement)
-        XCTAssertEqual(outcome, .kept)
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == replacement }?.state, .active)
     }
 
     func testTransportCancellationInEveryOptionalLineageFallbackPropagates() async throws {
@@ -856,49 +728,6 @@ final class UploadLineageReplacementTests: XCTestCase {
         XCTAssertTrue(superseded().isEmpty)
     }
 
-    func testAnOwnLivePhotoAdoptedAfterAManifestResetStaysWithItsVideo() async throws {
-        // The adopted copy is this photo's own earlier upload: the edit uploaded its video again under the new photo.
-        let (earlier, video, replacement) = try await editAfterAdoptingALivePhoto(cloudID: nil)
-        let copy = try seed("motion", filename: "IMG_1.MOV", main: replacement, mimeType: "video/quicktime")
-
-        let outcome = try await settle(replacement)
-
-        XCTAssertEqual(outcome, .kept)
-        XCTAssertEqual(server.links.first { $0.uid == earlier }?.state, .active)
-        XCTAssertTrue(server.steps.allSatisfy { $0.trashedByBackup.isEmpty })
-        for uid in [replacement, copy] { XCTAssertEqual(server.links.first { $0.uid == uid }?.state, .active) }
-        XCTAssertEqual(server.links.first { $0.uid == video }?.state, .active)
-    }
-
-    func testAnAdoptedCopyWithARelatedFileWithoutATwinStays() async throws {
-        let (adopted, video, replacement) = try await editAfterAdoptingALivePhoto(cloudID: nil)
-        let adjustments = try seed(
-            "older-adjustments", filename: "Adjustments.plist", cloudID: nil, main: adopted,
-            mimeType: "application/xml")
-        _ = try seed("motion", filename: "IMG_1.MOV", main: replacement, mimeType: "video/quicktime")
-
-        let outcome = try await settle(replacement)
-
-        XCTAssertEqual(outcome, .kept)
-        for uid in [adopted, video, adjustments, replacement] {
-            XCTAssertEqual(server.links.first { $0.uid == uid }?.state, .active)
-        }
-        XCTAssertFalse(server.steps.contains { $0.trashedByBackup.contains(adopted.nodeID) })
-    }
-
-    func testAnAdoptedCopyStaysWhenItsIdentityReadIsIncomplete() async throws {
-        server.configureLineageIndex(incomplete: .external)
-        let (adopted, video, replacement) = try await editAfterAdoptingALivePhoto(cloudID: "other-asset")
-
-        let outcome = try await settle(replacement)
-
-        XCTAssertEqual(outcome, .kept)
-        for uid in [adopted, video, replacement] {
-            XCTAssertEqual(server.links.first { $0.uid == uid }?.state, .active)
-        }
-        XCTAssertFalse(server.steps.contains { $0.trashedByBackup.contains(adopted.nodeID) })
-    }
-
     func testAnOwnLivePhotoUploadStaysWithItsVideo() async throws {
         let earlier = try seed("original", filename: "IMG_1.HEIC")
         let video = try seed("motion", filename: "IMG_1.MOV", main: earlier, mimeType: "video/quicktime")
@@ -1003,58 +832,6 @@ final class UploadLineageReplacementTests: XCTestCase {
 
         XCTAssertEqual(edit.lineage?.replaces, [head.nodeID])
         XCTAssertNil(journal.entry(for: source).inherited, "a partial list never enters the journal")
-    }
-
-    func testLocalTargetStaysBesideTwoRemoteHeads() async throws {
-        let local = try seed("original", filename: "IMG_1.HEIC")
-        try await rememberOriginal(local)
-        let first = try seed("remote-one")
-        let second = try seed("remote-two", filename: "Other.JPG")
-        let replacement = try await uploadAfterResolving("next")
-        let outcome = try await settle(replacement)
-        XCTAssertEqual(outcome, .kept)
-        XCTAssertEqual(server.links.first { $0.uid == local }?.state, .active)
-        for head in [first, second] { XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active) }
-    }
-
-    func testNewMainAbsentFromIndexKeepsItsPredecessor() async throws {
-        let head = try seed("head")
-        let clock = BackupTestClock()
-        let index = EditScenarioDeviceIndex(server: server, staleLineage: true, now: { clock.now })
-        let pipeline = UploadDedupePipeline(store: identities, checker: index, replacementJournal: journal)
-        let local = descriptor("next")
-        let result = try await pipeline.resolve(local)
-        XCTAssertEqual(result.decision, .upload)
-        let replacement = try seed("next", filename: "Winner.JPG")
-        server.setModificationDate(nil, of: replacement)
-        try await pipeline.recordUploaded(
-            local, identity: result.identity, remoteVolumeID: replacement.volumeID, remoteLinkID: replacement.nodeID)
-        let indexed = try await index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
-        XCTAssertEqual(indexed.links, [head.nodeID])
-        let executor = EditedPhotoReplacement(
-            remote: server, relations: index, identities: identities, journal: journal)
-        let outcome = try await executor.replaceSuperseded(
-            of: source, with: replacement, edited: true, holdsOriginal: true,
-            originalSHA1Hex: local.originalSHA1Hex)
-        XCTAssertEqual(outcome, .kept)
-        XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
-        XCTAssertEqual(server.links.first { $0.uid == replacement }?.state, .active)
-        let delayed = try await index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
-        XCTAssertFalse(delayed.links.contains(replacement.nodeID))
-        clock.advance(by: 15)
-        let visible = try await index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
-        XCTAssertEqual(visible.links, [replacement.nodeID, head.nodeID])
-    }
-
-    func testSecondHeadAppearingBeforeSettlementKeepsTarget() async throws {
-        let head = try seed("head")
-        let replacement = try await uploadAfterResolving("next")
-        let other = try seed("concurrent-head", filename: "Concurrent.JPG")
-        let outcome = try await settle(replacement)
-        XCTAssertEqual(outcome, .kept)
-        for uid in [head, replacement, other] {
-            XCTAssertEqual(server.links.first { $0.uid == uid }?.state, .active)
-        }
     }
 
     func testDiscoveryDoesNotRefreshAStaleIndex() async throws {

@@ -6,205 +6,47 @@ import XCTest
 @testable import UploadCore
 
 final class PendingBackupHandoffChainTests: XCTestCase {
-    // This store sequence does not establish that the production runner can generate both late handoffs.
-    func testMiddleHandoffRemainsDueAfterOriginalAndLatestTrashComplete() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pending-handoff-chain-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let storeURL = directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)
-        let store = try XCTUnwrap(PendingBackupManifestStore(url: storeURL))
-        defer { store.close() }
-        let date = Date(timeIntervalSince1970: 1_750_000_000)
-        let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: "handoff-chain-asset")
-        let original = PhotoUID(volumeID: "vol", nodeID: "upload-A")
-        let middle = PhotoUID(volumeID: "vol", nodeID: "upload-B")
-        let latest = PhotoUID(volumeID: "vol", nodeID: "upload-C")
-
-        let excluded = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: original)], at: date))
-        let generation = try XCTUnwrap(excluded.first).generation
-        XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: generation, at: date))
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: excluded), [key])
-
-        for (revision, remote) in [(Int64(2), middle), (Int64(3), latest)] {
+    func testReopeningOldDutiesKeepsEveryCommitAndNeverSelectsAnotherTarget() throws {
+        for observation in [PendingTrashObservation.active, .removed, .absent] {
+            let fixture = try PersistentHandoffChain()
+            let source = try XCTUnwrap(fixture.state)
+            // An earlier client stored an initial selection and several later commits.
+            try fixture.record(fixture.middle, revision: 2)
+            try fixture.record(fixture.latest, revision: 3)
+            try fixture.reopen()
+            let rows = try fixture.metadataRows()
+            XCTAssertEqual(rows.count, 3)
+            XCTAssertTrue(fixture.store.settlePriorTrash(source, observation: observation, at: fixture.date))
+            try fixture.reopen()
+            let saved = try XCTUnwrap(fixture.state)
+            XCTAssertTrue(try fixture.metadataRows().isEmpty)
+            XCTAssertFalse(saved.needsRemoteTrash)
+            XCTAssertEqual(saved.remote, observation == .removed ? fixture.original : nil)
+            XCTAssertNil(saved.remoteOperation)
+            XCTAssertEqual(saved.remoteTrashed, observation == .removed)
+            // A replay of the receipt after a crash must not recreate remote work.
+            try fixture.record(fixture.latest, revision: 3)
+            XCTAssertEqual(fixture.state, saved)
+            XCTAssertTrue(fixture.store.dueSourceStates(by: .distantFuture).isEmpty)
             XCTAssertEqual(
-                store.recordHandoff(
-                    PendingHandoff(
-                        key: key, revision: UploadBackupRevision(rawValue: revision), remote: remote,
-                        kind: .uploaded, createdAt: date.addingTimeInterval(Double(revision)))),
-                .excludedRemoteNeedsTrash)
+                Set(fixture.store.unacknowledgedHandoffs().map(\.remote)),
+                [fixture.original, fixture.middle, fixture.latest])
         }
-        let waiting = try XCTUnwrap(store.sourceStateRead(for: key).state)
-        XCTAssertEqual(waiting.remote, original, "both handoffs must preserve A's outstanding trash")
-        XCTAssertTrue(waiting.needsRemoteTrash)
-        XCTAssertEqual(waiting.remoteOperation, .remoteTrash)
-        XCTAssertEqual(
-            Set(store.handoffs(forRemoteLinkIDs: [middle.nodeID, latest.nodeID]).map(\.remote)),
-            [middle, latest], "B and C must both be durable before A completes")
-
-        let originalCompletion = date.addingTimeInterval(4)
-        XCTAssertTrue(
-            store.completeEffect(
-                .remoteTrash, for: key, generation: generation, remoteLinkID: original.nodeID, at: originalCompletion))
-        let next = try XCTUnwrap(store.sourceStateRead(for: key).state)
-        XCTAssertEqual(next.remote, latest, "the latest-handoff resume selects C after A")
-        XCTAssertTrue(next.needsRemoteTrash)
-        XCTAssertFalse(next.remoteTrashed)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [next]), [key])
-
-        let latestCompletion = date.addingTimeInterval(5)
-        XCTAssertTrue(
-            store.completeEffect(
-                .remoteTrash, for: key, generation: generation, remoteLinkID: latest.nodeID, at: latestCompletion))
-
-        let remaining = store.dueSourceStatesRead(by: latestCompletion)
-        XCTAssertTrue(remaining.complete, "a failed read cannot prove that no trash remains due")
-        XCTAssertEqual(
-            remaining.states.filter { $0.key == key && $0.needsRemoteTrash }.compactMap(\.remote),
-            [middle], "B must still be scheduled after A and C complete; B has never completed trash")
     }
-    func testALaterRevisionCommittedBeforeAnOlderTileDeleteRemainsOwed() throws {
+
+    func testNewExclusionNeverWritesDutiesEvenForASameRevisionReplacement() throws {
         let fixture = try PersistentHandoffChain(deleted: false)
-        XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.middle, revision: 4)), .recorded)
-        XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.latest, revision: 5)), .recorded)
-        XCTAssertNotNil(
-            fixture.store.exclude(
-                [
-                    PendingExclusionRequest(
-                        key: fixture.key, presentation: nil, remote: fixture.original,
-                        revision: UploadBackupRevision(rawValue: 4))
-                ], at: fixture.date))
-        try fixture.complete(fixture.original)
-        XCTAssertEqual(fixture.state?.remote, fixture.latest, "the later commit follows the hidden earlier upload")
-        XCTAssertTrue(try XCTUnwrap(fixture.state).needsRemoteTrash)
-        guard fixture.state?.remote == fixture.latest else { return }
-        try fixture.complete(fixture.latest)
-        XCTAssertEqual(fixture.state?.remote, fixture.middle, "the exact revision remains owed too")
-        try fixture.complete(fixture.middle)
-        XCTAssertFalse(try XCTUnwrap(fixture.state).needsRemoteTrash)
-    }
-
-    func testAnEarlierHistoricalRevisionIsNotInheritedByARevisionDelete() throws {
-        let fixture = try PersistentHandoffChain(deleted: false)
-        XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.middle, revision: 3)), .recorded)
-        XCTAssertNotNil(
-            fixture.store.exclude(
-                [
-                    PendingExclusionRequest(
-                        key: fixture.key, presentation: nil, remote: fixture.original,
-                        revision: UploadBackupRevision(rawValue: 4))
-                ], at: fixture.date))
-        try fixture.complete(fixture.original)
-        XCTAssertEqual(fixture.state?.remote, fixture.original)
-        XCTAssertFalse(
-            try XCTUnwrap(fixture.state).needsRemoteTrash, "a prior historical revision gains no new trash authority")
-    }
-
-    func testAnUnreadableLaterCommitRefusesTheRevisionDeleteWithoutRetiringMetadata() throws {
-        let fixture = try PersistentHandoffChain(deleted: false)
-        XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.latest, revision: 5)), .recorded)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(db, "UPDATE handoff SET kind='future-kind' WHERE revision_us=5;", nil, nil, nil), SQLITE_OK
-            )
-        }
-        let before = fixture.state
-        let metadata = try fixture.metadataRows().map { $0.0 + "=" + $0.1 }
-        XCTAssertNil(
-            fixture.store.exclude(
-                [
-                    PendingExclusionRequest(
-                        key: fixture.key, presentation: nil, remote: fixture.original,
-                        revision: UploadBackupRevision(rawValue: 4))
-                ], at: fixture.date))
-        XCTAssertEqual(fixture.state, before)
-        XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, metadata)
-    }
-
-    func testAnUnknownLatestReadDoesNotRefuseAKnownExactCommit() throws {
-        let fixture = try PersistentHandoffChain(deleted: false)
-        XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.middle, revision: 4)), .recorded)
-        XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.latest, revision: 5)), .recorded)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(db, "UPDATE handoff SET kind='future-kind' WHERE revision_us=5;", nil, nil, nil), SQLITE_OK
-            )
-        }
-        let states = fixture.store.exclude(
-            [
-                PendingExclusionRequest(
-                    key: fixture.key, presentation: nil, remote: nil, revision: UploadBackupRevision(rawValue: 4),
-                    remoteUnknown: true)
-            ], at: fixture.date)
-        XCTAssertNotNil(states, "the exact readable commit does not make the unknown latest lookup mandatory")
-        guard let deleted = states?.first else { return }
-        XCTAssertEqual(deleted.remote, fixture.middle)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(db, "UPDATE handoff SET kind='uploaded' WHERE revision_us=5;", nil, nil, nil), SQLITE_OK)
-        }
-        try fixture.complete(fixture.middle)
-        XCTAssertEqual(fixture.state?.remote, fixture.latest)
-        XCTAssertTrue(try XCTUnwrap(fixture.state).needsRemoteTrash)
-    }
-
-    func testAnUnknownHandoffDeleteKeepsItsLatestRecoveryAfterEarlierProof() throws {
-        let fixture = try PersistentHandoffChain(deleted: false)
-        XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.latest, revision: 5)), .recorded)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(db, "UPDATE handoff SET kind='future-kind' WHERE revision_us=5;", nil, nil, nil), SQLITE_OK
-            )
-        }
-        let states = fixture.store.exclude(
-            [
-                PendingExclusionRequest(
-                    key: fixture.key, presentation: nil, remote: nil, revision: UploadBackupRevision(rawValue: 4),
-                    remoteUnknown: true)
-            ], at: fixture.date)
-        XCTAssertNotNil(states, "an unreadable handoff still permits storing the exclusion without a trash target")
-        guard let deleted = states?.first else { return }
-        XCTAssertNil(deleted.remote)
-        XCTAssertFalse(deleted.needsRemoteTrash)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(db, "UPDATE handoff SET kind='uploaded' WHERE revision_us=5;", nil, nil, nil), SQLITE_OK)
-        }
-        let proven = fixture.store.trashEarlierUpload(
-            fixture.original, of: fixture.key, generation: deleted.generation, at: fixture.date)
-        XCTAssertEqual(proven?.remote, fixture.original)
-        try fixture.complete(fixture.original)
-        XCTAssertEqual(fixture.state?.remote, fixture.latest)
-        XCTAssertTrue(try XCTUnwrap(fixture.state).needsRemoteTrash)
-    }
-
-    func testLegacySavedTrashWithTheSameLatestPhotoDoesNotRearmIt() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.complete(fixture.original)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(db, "DELETE FROM pending_info WHERE key GLOB 'pending-trash:*';", nil, nil, nil), SQLITE_OK
-            )
-        }
-        let before = fixture.state
-        XCTAssertEqual(fixture.store.resumeLaterTrash(for: fixture.key, at: fixture.date), .unchanged)
-        XCTAssertEqual(fixture.state, before)
-        XCTAssertFalse(try XCTUnwrap(fixture.state).needsRemoteTrash)
-    }
-
-    func testAnOlderGenerationMarkerDoesNotDisableLegacyLatestRecovery() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.record(fixture.latest, revision: 3)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(
-                    db,
-                    "DELETE FROM pending_info WHERE key GLOB 'pending-trash:*' AND key NOT GLOB '*:generation'; UPDATE pending_info SET value=0 WHERE key GLOB 'pending-trash:*:generation';",
-                    nil, nil, nil), SQLITE_OK)
-        }
-        try fixture.complete(fixture.original)
-        XCTAssertEqual(fixture.state?.remote, fixture.latest)
-        XCTAssertTrue(try XCTUnwrap(fixture.state).needsRemoteTrash)
+        try fixture.record(fixture.middle, revision: 2)
+        let request = PendingExclusionRequest(key: fixture.key, presentation: nil, revision: .init(rawValue: 2))
+        let state = try XCTUnwrap(fixture.store.exclude([request], at: fixture.date)?.first)
+        try fixture.record(fixture.latest, revision: 2)
+        try fixture.reopen()
+        XCTAssertTrue(try fixture.metadataRows().isEmpty)
+        XCTAssertEqual(fixture.state, state)
+        XCTAssertNil(state.remote)
+        XCTAssertFalse(state.needsRemoteTrash)
+        XCTAssertFalse(state.listedInTrash)
+        XCTAssertEqual(fixture.store.handoffs(forRemoteLinkIDs: [fixture.latest.nodeID]).map(\.key), [fixture.key])
     }
 
     func testFutureMetadataWithoutASourceCannotBeRetiredByANewDelete() throws {
@@ -218,102 +60,13 @@ final class PendingBackupHandoffChainTests: XCTestCase {
         let before = try fixture.metadataRows().map { $0.0 + "=" + $0.1 }
         XCTAssertNil(
             fixture.store.exclude(
-                [PendingExclusionRequest(key: fixture.key, presentation: nil, remote: fixture.original)],
+                [PendingExclusionRequest(key: fixture.key, presentation: nil)],
                 at: fixture.date))
         XCTAssertNil(fixture.state)
         XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, before)
     }
 
-    func testCompletedDutiesSurviveReopenWithoutCyclingBackToEarlierPhotos() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.record(fixture.middle, revision: 2)
-        try fixture.record(fixture.latest, revision: 3)
-        try fixture.complete(fixture.original)
-        XCTAssertEqual(fixture.state?.remote, fixture.latest)
-        try fixture.reopen()
-        try fixture.complete(fixture.latest)
-        XCTAssertEqual(fixture.state?.remote, fixture.middle)
-        guard fixture.state?.remote == fixture.middle else { return }
-        try fixture.complete(fixture.middle)
-        try fixture.reopen()
-        XCTAssertEqual(fixture.store.resumeLaterTrash(for: fixture.key, at: fixture.date), .unchanged)
-        XCTAssertFalse(try XCTUnwrap(fixture.state).needsRemoteTrash)
-        XCTAssertTrue(try XCTUnwrap(fixture.state).remoteTrashed)
-    }
-
-    func testAReplacedHandoffOfTheSameRevisionKeepsBothTrashDuties() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.record(fixture.middle, revision: 2)
-        try fixture.record(fixture.latest, revision: 2)
-        XCTAssertTrue(fixture.store.handoffs(forRemoteLinkIDs: [fixture.middle.nodeID]).isEmpty)
-        try fixture.complete(fixture.original)
-        XCTAssertEqual(fixture.state?.remote, fixture.latest)
-        try fixture.complete(fixture.latest)
-        XCTAssertEqual(fixture.state?.remote, fixture.middle, "the duty survives the replaced handoff row")
-    }
-
-    func testAReceiptReplayDoesNotRearmACompletedPhoto() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.record(fixture.latest, revision: 3)
-        let pending = try XCTUnwrap(fixture.state)
-        XCTAssertEqual(fixture.store.beginRemoteOperation(.remoteTrash, for: [pending]), [])
-        XCTAssertEqual(fixture.state, pending)
-        XCTAssertEqual(
-            fixture.store.beginRemoteOperation(
-                .remoteTrash, for: [pending], checkedTrash: [fixture.original: .removed]),
-            [])
-        XCTAssertEqual(fixture.state?.remote, fixture.latest)
-        try fixture.complete(fixture.latest)
-        let completed = try XCTUnwrap(fixture.state)
-        try fixture.record(fixture.original, revision: 1)
-        try fixture.record(fixture.latest, revision: 3)
-        XCTAssertEqual(fixture.state, completed, "replay must not repeat a finished remote effect")
-    }
-
-    func testNewDeleteRetiresOldDutiesAndDoesNotInventHistoricalWork() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.record(fixture.middle, revision: 2)
-        try fixture.record(fixture.latest, revision: 3)
-        let newer = try XCTUnwrap(
-            fixture.store.exclude(
-                [
-                    PendingExclusionRequest(key: fixture.key, presentation: nil, remote: fixture.original)
-                ], at: fixture.date)?.first)
-        XCTAssertEqual(newer.generation, fixture.generation + 1)
-        XCTAssertTrue(try fixture.metadataRows().allSatisfy { $0.0.hasSuffix(":generation") })
-        try fixture.complete(fixture.original)
-        XCTAssertFalse(try XCTUnwrap(fixture.state).needsRemoteTrash)
-        XCTAssertEqual(fixture.state?.remote, fixture.original)
-        try fixture.record(fixture.middle, revision: 2)
-        XCTAssertTrue(try XCTUnwrap(fixture.state).needsRemoteTrash, "a fresh handoff can owe this generation")
-    }
-
-    func testRestoreRetiresThePriorDutiesBeforeAQueueCompletionCanRemoveTheSource() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.record(fixture.middle, revision: 2)
-        let included = try XCTUnwrap(fixture.store.include([fixture.key], at: fixture.date)?.first)
-        XCTAssertEqual(included.desired, .included)
-        XCTAssertTrue(try fixture.metadataRows().isEmpty)
-        XCTAssertEqual(fixture.store.resumeLaterTrash(for: fixture.key, at: fixture.date), .unchanged)
-    }
-
-    func testLegacyStateKeepsItsLatestFallbackWithoutInventingOtherHistoricalDuties() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.record(fixture.middle, revision: 2)
-        try fixture.record(fixture.latest, revision: 3)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(db, "DELETE FROM pending_info WHERE key GLOB 'pending-trash:*';", nil, nil, nil),
-                SQLITE_OK)
-        }
-        try fixture.complete(fixture.original)
-        XCTAssertEqual(fixture.state?.remote, fixture.latest)
-        try fixture.complete(fixture.latest)
-        XCTAssertFalse(try XCTUnwrap(fixture.state).needsRemoteTrash)
-        XCTAssertEqual(fixture.state?.remote, fixture.latest)
-    }
-
-    func testUnknownDutyMetadataRefusesWritesAndStaysByteForByteIntact() throws {
+    func testUnknownDutyMetadataRefusesRetirementButDoesNotLoseACommittedUpload() throws {
         for invalid in ["'future-format'", "1.5", "1000", "-1"] {
             let fixture = try PersistentHandoffChain()
             try fixture.record(fixture.middle, revision: 2)
@@ -325,19 +78,16 @@ final class PendingBackupHandoffChainTests: XCTestCase {
             }
             let before = try fixture.metadataRows()
             let state = try XCTUnwrap(fixture.state)
-            XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.latest, revision: 3)), .failed)
+            try fixture.record(fixture.latest, revision: 3)
             XCTAssertNil(fixture.store.include([fixture.key], at: fixture.date))
             XCTAssertNil(
                 fixture.store.exclude(
-                    [PendingExclusionRequest(key: fixture.key, presentation: nil, remote: fixture.original)],
+                    [PendingExclusionRequest(key: fixture.key, presentation: nil)],
                     at: fixture.date))
-            XCTAssertEqual(
-                fixture.store.completeEffectResult(
-                    .remoteTrash, for: fixture.key, generation: fixture.generation,
-                    remoteLinkID: fixture.original.nodeID, at: fixture.date), .failed)
+            XCTAssertFalse(fixture.store.settlePriorTrash(state, observation: .removed, at: fixture.date))
             XCTAssertEqual(fixture.state, state)
             XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, before.map { $0.0 + "=" + $0.1 })
-            XCTAssertTrue(fixture.store.handoffs(forRemoteLinkIDs: [fixture.latest.nodeID]).isEmpty)
+            XCTAssertEqual(fixture.store.handoffs(forRemoteLinkIDs: [fixture.latest.nodeID]).count, 1)
         }
     }
 
@@ -350,11 +100,11 @@ final class PendingBackupHandoffChainTests: XCTestCase {
             }
             let before = try fixture.metadataRows().map { $0.0 + "=" + $0.1 }
             let state = fixture.state
-            XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.middle, revision: 2)), .failed, suffix)
+            try fixture.record(fixture.middle, revision: 2)
             XCTAssertNil(fixture.store.include([fixture.key], at: fixture.date), suffix)
             XCTAssertNil(
                 fixture.store.exclude(
-                    [PendingExclusionRequest(key: fixture.key, presentation: nil, remote: nil)], at: fixture.date),
+                    [PendingExclusionRequest(key: fixture.key, presentation: nil)], at: fixture.date),
                 suffix)
             XCTAssertEqual(fixture.state, state)
             XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, before)
@@ -379,104 +129,18 @@ final class PendingBackupHandoffChainTests: XCTestCase {
         XCTAssertEqual(try fixture.metadataRows().count, 1, "another source's unknown record stays intact")
     }
 
-    func testAnInterruptedDutyReadRefusesRegistrationWithoutSavingAHandoff() throws {
+    func testAnInterruptedDutyReadRollsBackSettlementAndPreservesTheUpload() throws {
         let fixture = try PersistentHandoffChain()
-        let before = fixture.state
+        let before = try XCTUnwrap(fixture.state)
+        try fixture.record(fixture.middle, revision: 2)
         try fixture.interruptDutyRead(number: 1) {
-            XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.middle, revision: 2)), .failed)
+            XCTAssertFalse(fixture.store.settlePriorTrash(before, observation: .active, at: fixture.date))
         }
+        try fixture.reopen()
         XCTAssertEqual(fixture.state, before)
-        XCTAssertTrue(fixture.store.handoffs(forRemoteLinkIDs: [fixture.middle.nodeID]).isEmpty)
-        try fixture.record(fixture.middle, revision: 2)
-    }
-
-    func testPruningAfterAStoredCompletionAndFailedNextDutyReadKeepsEveryHandoff() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.record(fixture.middle, revision: 2)
-        try fixture.record(fixture.latest, revision: 3)
-        XCTAssertTrue(
-            fixture.store.acknowledgeHandoffs([1, 2, 3].map { (fixture.key, UploadBackupRevision(rawValue: $0)) }))
-        try fixture.interruptDutyRead(number: 2) {
-            XCTAssertEqual(
-                fixture.store.completeEffectResult(
-                    .remoteTrash, for: fixture.key, generation: fixture.generation,
-                    remoteLinkID: fixture.original.nodeID, at: fixture.date), .laterHandoffUnreadable)
-        }
-        XCTAssertTrue(try XCTUnwrap(fixture.state).remoteTrashed)
-        XCTAssertFalse(try XCTUnwrap(fixture.state).needsRemoteTrash)
-        XCTAssertTrue(fixture.store.pruneAcknowledgedHandoffs(olderThan: fixture.date.addingTimeInterval(100)))
-        XCTAssertEqual(
-            Set(
-                fixture.store.handoffs(forRemoteLinkIDs: [fixture.middle.nodeID, fixture.latest.nodeID]).map(\.remote)),
-            [fixture.middle, fixture.latest])
-        XCTAssertEqual(fixture.store.resumeLaterTrash(for: fixture.key, at: fixture.date), .scheduled)
-        try fixture.complete(fixture.latest)
-        XCTAssertEqual(fixture.state?.remote, fixture.middle)
-    }
-
-    func testLegacyDeletesWithNewHandoffsDoNotCycleBackToACompletedLatestPhoto() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(db, "DELETE FROM pending_info WHERE key GLOB 'pending-trash:*';", nil, nil, nil), SQLITE_OK
-            )
-        }
-        try fixture.record(fixture.middle, revision: 2)
-        try fixture.record(fixture.latest, revision: 3)
-        try fixture.complete(fixture.original)
-        try fixture.complete(fixture.latest)
-        XCTAssertEqual(fixture.state?.remote, fixture.middle)
-        try fixture.complete(fixture.middle)
-        XCTAssertFalse(try XCTUnwrap(fixture.state).needsRemoteTrash)
-        XCTAssertEqual(fixture.store.resumeLaterTrash(for: fixture.key, at: fixture.date), .unchanged)
-    }
-
-    func testOlderMetadataDoesNotGrantTrashInTheCurrentGeneration() throws {
-        let fixture = try PersistentHandoffChain()
-        try fixture.raw { db in
-            let suffix =
-                "v1:" + Data(fixture.middle.volumeID.utf8).base64EncodedString() + ":"
-                + Data(fixture.middle.nodeID.utf8).base64EncodedString() + ":owed"
-            XCTAssertEqual(
-                sqlite3_exec(
-                    db, "INSERT INTO pending_info VALUES('\(fixture.metadataPrefix)\(suffix)',0);", nil, nil, nil),
-                SQLITE_OK)
-        }
-        try fixture.complete(fixture.original)
-        XCTAssertFalse(try XCTUnwrap(fixture.state).needsRemoteTrash)
-        XCTAssertEqual(fixture.state?.remote, fixture.original)
-    }
-
-    func testAnOlderCompletionCannotWriteAReceiptIntoANewerDeleteGeneration() throws {
-        let fixture = try PersistentHandoffChain()
-        XCTAssertNotNil(
-            fixture.store.exclude(
-                [PendingExclusionRequest(key: fixture.key, presentation: nil, remote: fixture.original)],
-                at: fixture.date))
-        try fixture.record(fixture.original, revision: 4)
-        let before = try fixture.metadataRows().map { $0.0 + "=" + $0.1 }
-        XCTAssertTrue(
-            fixture.store.completeEffect(
-                .remoteTrash, for: fixture.key, generation: fixture.generation, remoteLinkID: fixture.original.nodeID,
-                at: fixture.date))
-        XCTAssertEqual(
-            try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, before,
-            "the old callback cannot add a receipt to the later delete")
-        XCTAssertFalse(
-            try XCTUnwrap(fixture.state).needsRemoteTrash,
-            "a saved trash must not schedule its own UID again without a current-generation receipt")
-    }
-
-    func testNonTrashCompletionsDoNotWriteTrashReceipts() throws {
-        let fixture = try PersistentHandoffChain(beginOperation: false)
-        XCTAssertTrue(
-            try fixture.metadataRows().allSatisfy { $0.0.hasSuffix(":generation") }, "queue sync has no trash receipt")
-        let included = try XCTUnwrap(fixture.store.include([fixture.key], at: fixture.date)?.first)
-        XCTAssertTrue(
-            fixture.store.completeEffect(
-                .remoteTrash, for: fixture.key, generation: included.generation, remoteLinkID: fixture.original.nodeID,
-                at: fixture.date))
-        XCTAssertTrue(try fixture.metadataRows().isEmpty, "an included source has no deletion duty")
+        XCTAssertEqual(fixture.store.handoffs(forRemoteLinkIDs: [fixture.middle.nodeID]).count, 1)
+        XCTAssertTrue(fixture.store.settlePriorTrash(before, observation: .active, at: fixture.date))
+        XCTAssertTrue(try fixture.metadataRows().isEmpty)
     }
 
     func testNegativeSourceGenerationAndEmptyHandoffLinkAreRefused() throws {
@@ -494,7 +158,7 @@ final class PendingBackupHandoffChainTests: XCTestCase {
         XCTAssertTrue(fixture.store.handoffs(forRemoteLinkIDs: [fixture.middle.nodeID]).isEmpty)
     }
 
-    func testANonCanonicalBase64KeyCannotAuthorizeTrashOrRetirement() throws {
+    func testANonCanonicalBase64KeyCannotAuthorizeRetirement() throws {
         XCTAssertEqual(
             Data(base64Encoded: "Zh=="), Data("f".utf8),
             "the fixture reaches canonical validation after Base64 decoding")
@@ -505,48 +169,8 @@ final class PendingBackupHandoffChainTests: XCTestCase {
                     db, "INSERT INTO pending_info VALUES('\(fixture.metadataPrefix)v1:Zh==:Yg==:owed',1);", nil, nil,
                     nil), SQLITE_OK)
         }
-        XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.middle, revision: 2)), .failed)
-        XCTAssertNil(fixture.store.include([fixture.key], at: fixture.date))
-    }
-
-    func testRefusedGenerationMarkerRollsBackTheNewDelete() throws {
-        let fixture = try PersistentHandoffChain()
-        let before = fixture.state
-        let rows = try fixture.metadataRows().map { $0.0 + "=" + $0.1 }
-        try fixture.denyOnce(SQLITE_INSERT) {
-            XCTAssertNil(
-                fixture.store.exclude(
-                    [PendingExclusionRequest(key: fixture.key, presentation: nil, remote: fixture.original)],
-                    at: fixture.date))
-        }
-        try fixture.reopen()
-        XCTAssertEqual(fixture.state, before)
-        XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, rows)
-    }
-
-    func testRefusedDutyRegistrationRollsBackItsHandoff() throws {
-        let fixture = try PersistentHandoffChain()
-        let before = try XCTUnwrap(fixture.state)
-        try fixture.denyOnce(SQLITE_INSERT) {
-            XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.middle, revision: 2)), .failed)
-        }
-        try fixture.reopen()
-        XCTAssertEqual(fixture.state, before)
-        XCTAssertTrue(fixture.store.handoffs(forRemoteLinkIDs: [fixture.middle.nodeID]).isEmpty)
-    }
-
-    func testRefusedCompletionReceiptRollsBackTheSourceCompletion() throws {
-        let fixture = try PersistentHandoffChain()
         try fixture.record(fixture.middle, revision: 2)
-        let before = try XCTUnwrap(fixture.state)
-        try fixture.denyOnce(SQLITE_INSERT) {
-            XCTAssertEqual(
-                fixture.store.completeEffectResult(
-                    .remoteTrash, for: fixture.key, generation: fixture.generation,
-                    remoteLinkID: fixture.original.nodeID, at: fixture.date), .failed)
-        }
-        try fixture.reopen()
-        XCTAssertEqual(fixture.state, before)
+        XCTAssertNil(fixture.store.include([fixture.key], at: fixture.date))
     }
 
     func testRefusedRetirementRollsBackRestoreAndLaterDelete() throws {
@@ -561,7 +185,7 @@ final class PendingBackupHandoffChainTests: XCTestCase {
                 } else {
                     XCTAssertNil(
                         fixture.store.exclude(
-                            [PendingExclusionRequest(key: fixture.key, presentation: nil, remote: fixture.original)],
+                            [PendingExclusionRequest(key: fixture.key, presentation: nil)],
                             at: fixture.date))
                 }
             }
@@ -581,11 +205,10 @@ private final class PersistentHandoffChain {
     let middle = PhotoUID(volumeID: "vol", nodeID: "upload-B")
     let latest = PhotoUID(volumeID: "vol", nodeID: "upload-C")
     var store: PendingBackupManifestStore
-    let generation: Int64
     var state: PendingSourceState? { store.sourceStateRead(for: key).state }
     var url: URL { directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName) }
 
-    init(identifier: String = "persistent-asset", beginOperation: Bool = true, deleted: Bool = true) throws {
+    init(identifier: String = "persistent-asset", deleted: Bool = true) throws {
         key = PendingSourceKey(kind: .photoLibraryAsset, identifier: identifier)
         store = try XCTUnwrap(
             PendingBackupManifestStore(
@@ -595,16 +218,16 @@ private final class PersistentHandoffChain {
                 PendingHandoff(
                     key: key, revision: UploadBackupRevision(rawValue: 1), remote: original, kind: .uploaded,
                     createdAt: date.addingTimeInterval(-20))), .recorded)
-        if !deleted {
-            generation = 0
-            return
-        }
-        let excluded = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: original)], at: date)?.first)
-        generation = excluded.generation
-        XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: generation, at: date))
-        if beginOperation {
-            XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [excluded]), [key])
+        guard deleted else { return }
+        let source = try store.seedLegacy(key, .sent(original), at: date, queue: false)
+        try raw { db in
+            let prefix = metadataPrefix + "v1:"
+            let sql = """
+                INSERT INTO pending_info VALUES('\(prefix)generation', \(source.generation));
+                INSERT INTO pending_info VALUES('\(prefix)dm9s:dXBsb2FkLUI=:owed', \(source.generation));
+                INSERT INTO pending_info VALUES('\(prefix)dm9s:dXBsb2FkLUM=:completed', \(source.generation));
+                """
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
         }
     }
 
@@ -620,17 +243,7 @@ private final class PersistentHandoffChain {
     }
 
     func record(_ remote: PhotoUID, revision: Int64) throws {
-        XCTAssertEqual(store.recordHandoff(handoff(remote, revision: revision)), .excludedRemoteNeedsTrash)
-    }
-
-    func complete(_ remote: PhotoUID) throws {
-        let state = try XCTUnwrap(self.state)
-        let alreadySent = state.remoteOperation == .remoteTrash && state.generation == generation
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [state]), alreadySent ? [] : [key])
-        XCTAssertTrue(
-            store.completeEffect(
-                .remoteTrash, for: key, generation: state.generation, remoteLinkID: remote.nodeID,
-                at: date.addingTimeInterval(10)))
+        XCTAssertEqual(store.recordHandoff(handoff(remote, revision: revision)), .recorded)
     }
 
     func reopen() throws {

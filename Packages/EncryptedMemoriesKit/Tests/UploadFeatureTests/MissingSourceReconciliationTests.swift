@@ -89,7 +89,7 @@ final class MissingSourceReconciliationTests: XCTestCase {
         XCTAssertNotNil(
             exclusions.exclude(
                 [excluded, deleted].map {
-                    PendingExclusionRequest(key: PendingSourceKey($0.snapshot.source), presentation: nil, remote: nil)
+                    PendingExclusionRequest(key: PendingSourceKey($0.snapshot.source), presentation: nil)
                 }, at: Date()))
         let parkedRow = row(parked, state: .failedPermanent)
         XCTAssertTrue(queue.upsert(parkedRow))
