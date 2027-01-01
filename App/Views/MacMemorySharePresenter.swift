@@ -171,6 +171,11 @@ final class MacMemorySharePresenter: NSObject, @MainActor NSSharingServicePicker
             cancel()
             return
         }
+        let picker = makePicker(for: request)
+        picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+
+    private func makePicker(for request: Request) -> NSSharingServicePicker {
         // AppKit can read these files as soon as the picker receives them. From that point the
         // existing cold-launch purge owns cleanup, since a callback cannot prove a receiver is done.
         let urls = request.stagedURLs
@@ -178,8 +183,18 @@ final class MacMemorySharePresenter: NSObject, @MainActor NSSharingServicePicker
         let picker = NSSharingServicePicker(items: urls)
         picker.delegate = self
         request.picker = picker
-        picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        return picker
     }
+
+    #if DEBUG
+        // Exercise the real picker callback and file ownership without presenting a system share menu.
+        func preparePickerForTesting(urls: [URL], anchor: NSView, window: NSWindow) -> NSSharingServicePicker {
+            let request = Request(anchor: anchor, window: window, isCurrent: { true }, isMenuVisible: { false })
+            request.stagedURLs = urls
+            self.request = request
+            return makePicker(for: request)
+        }
+    #endif
 
     func sharingServicePicker(_ sharingServicePicker: NSSharingServicePicker, didChoose service: NSSharingService?) {
         guard let request, request.picker === sharingServicePicker else { return }
