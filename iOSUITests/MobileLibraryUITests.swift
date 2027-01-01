@@ -561,9 +561,9 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(firstVideo.waitForHostedExistence())
         app.scrollIntoView(firstVideo)
         app.tapOnScreen(firstVideo)
-        XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(timeout: 20), "the viewer did not open")
+        XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "the viewer did not open")
 
-        XCTAssertTrue(app.buttons["Try again"].waitForHostedExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Try again"].waitForHostedExistence())
         XCTAssertTrue(app.staticTexts["viewer.playback.unknown"].exists)
     }
 
