@@ -16,6 +16,11 @@ import UploadCore
         func increment() { lock.withLock { value += 1 } }
     }
 
+    private actor Moves {
+        private(set) var batches: [[PhotoUID]] = []
+        func append(_ uids: [PhotoUID]) { batches.append(uids) }
+    }
+
     private final class StoreBox: @unchecked Sendable {
         private let lock = NSLock()
         private var held: PendingBackupManifestStore?
@@ -118,6 +123,33 @@ import UploadCore
         await pending.close()
     }
 
+    @Test func aMixedDeleteMovesOnlyTheSelectedCloudPhotos() async throws {
+        let fixture = try await MobileSignedInFixture(itemsPerSection: 2)
+        let model = MobileLibraryModel()
+        let source = PendingSourceKey(kind: .photoLibraryAsset, identifier: "fixture-paused-photo")
+        let moved = Moves()
+        var backend = MobileFixtureBackend(sections: fixture.sections, thumbnails: [:])
+        backend.trashWriter = { await moved.append($0) }
+        fixture.install(
+            into: model, backend: backend, sections: fixture.sections, thumbnailFeed: fixture.feed,
+            thumbnailCache: fixture.cache)
+        let cloud = try #require(fixture.sections.first?.items.first?.uid)
+        let pending = try MobilePendingOwnerFixture(
+            model: model, canUpload: true, remote: PendingRemote(),
+            prepare: { #expect($0.installPausedBackupFixtureForTesting()) })
+        do {
+            let session = pending.session
+            #expect(await eventually { session.pendingSnapshot.tiles.contains { $0.item.uid == source.localUID } })
+            try await model.trashItems(model.prepareTrash([cloud, source.localUID]))
+            #expect(await moved.batches == [[cloud]])
+            #expect(pending.store.sourceState(for: source)?.desired == .excluded)
+        } catch {
+            await pending.close()
+            throw error
+        }
+        await pending.close()
+    }
+
     @Test func withoutABackendEmptyingDoesNothing() async throws {
         let model = MobileLibraryModel()
         let checks = Count()
@@ -165,10 +197,6 @@ import UploadCore
     }
 
     private struct PendingRemote: PendingRemoteEffects {
-        func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-            Issue.record("a local pending photo must not call Proton trash")
-            return .done
-        }
         func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
         func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult { .done }
         func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult { .done }

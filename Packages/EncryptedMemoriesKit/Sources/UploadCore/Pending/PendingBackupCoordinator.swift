@@ -542,6 +542,8 @@ public actor PendingBackupCoordinator {
                 // Nothing is pending: the store deletes a row only once it is included with nothing owed.
                 continue
             case .readable(let state?):
+                // Taking a local photo out of the backup is no decision about its cloud photo, and the other way round.
+                guard state.desired == .included || state.remote != nil else { continue }
                 states.append(state)
             }
         }

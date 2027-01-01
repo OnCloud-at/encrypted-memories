@@ -15,6 +15,8 @@ extension PendingBackupManifestStore {
         case sent(PhotoUID)
         case unbound(PhotoUID)
         case removed(PhotoUID)
+        /// Excluded again while the restore of the earlier decision had no answer.
+        case restoring(PhotoUID)
     }
 
     /// Reopen real v2 rows from before local-only exclusions, without dispatching a request in the fixture.
@@ -27,12 +29,13 @@ extension PendingBackupManifestStore {
         _ = try XCTUnwrap(exclude([request], at: date)?.first)
         let remote: PhotoUID?
         let due: Bool
-        let sent: Bool
+        let sent: PendingSourceEffect?
         switch work {
-        case .shortcut: (remote, due, sent) = (nil, false, false)
-        case .unsent(let photo): (remote, due, sent) = (photo, true, false)
-        case .sent(let photo), .unbound(let photo): (remote, due, sent) = (photo, true, true)
-        case .removed(let photo): (remote, due, sent) = (photo, false, false)
+        case .shortcut: (remote, due, sent) = (nil, false, nil)
+        case .unsent(let photo): (remote, due, sent) = (photo, true, nil)
+        case .sent(let photo), .unbound(let photo): (remote, due, sent) = (photo, true, .remoteTrash)
+        case .removed(let photo): (remote, due, sent) = (photo, false, nil)
+        case .restoring(let photo): (remote, due, sent) = (photo, true, .remoteRestore)
         }
         let connection = try storeConnection(self)
         try connection.withLock {
@@ -61,14 +64,20 @@ extension PendingBackupManifestStore {
                 try connection.bindText(stmt, 6, remote?.nodeID)
                 sqlite3_bind_int(stmt, 7, !due && remote != nil ? 1 : 0)
                 sqlite3_bind_int(stmt, 8, remote == nil ? 1 : 0)
-                try connection.bindText(stmt, 9, sent ? "remoteTrash" : nil)
+                try connection.bindText(stmt, 9, sent?.rawValue)
             }
             try execute("DELETE FROM remote_operation WHERE source_kind=? AND source_id=?;")
-            if case .sent = work {
+            let binding: String? =
+                switch work {
+                case .sent: "generation"
+                case .restoring: "generation-1"
+                default: nil
+                }
+            if let binding {
                 try execute(
                     """
                     INSERT INTO remote_operation
-                    SELECT source_kind, source_id, remote_op, remote_volume_id, remote_link_id, generation
+                    SELECT source_kind, source_id, remote_op, remote_volume_id, remote_link_id, \(binding)
                     FROM source_state WHERE source_kind=? AND source_id=?;
                     """)
             }

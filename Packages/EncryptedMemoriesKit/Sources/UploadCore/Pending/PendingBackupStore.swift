@@ -545,15 +545,14 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 for request in requests {
                     guard case .readable(let previous) = sourceStateLocked(request.key) else { return false }
                     let generation = previous?.generation ?? 0
-                    guard generation < Int64.max, resetTrashDuties(for: request.key, generation: generation)
+                    guard generation < Int64.max,
+                        let open = previous.map(openWorkLocked) ?? (false, false),
+                        resetTrashDuties(for: request.key, generation: generation)
                     else { return false }
                     // Keep a previous shortcut with its original expiry, and a photo that can still be in the
                     // Proton trash, so a later return restores it. A handoff supplies neither.
                     let listed = previous?.listedInTrash == true && previous?.desired == .excluded
-                    let mayBeTrashed = previous.map {
-                        $0.remoteTrashed || $0.needsRemoteRestore || boundTrashLocked($0) == true
-                    }
-                    let remote = mayBeTrashed == true ? previous?.remote : nil
+                    let remote = open.owesReturn ? previous?.remote : nil
                     if previous?.remoteOperation != nil, !clearOperationBinding(for: request.key) { return false }
                     let presentation = request.presentation ?? previous?.presentation
                     guard
@@ -627,12 +626,14 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                         continue
                     }
                     guard previous.generation < Int64.max,
-                        let sent = boundTrashLocked(previous),
+                        let open = openWorkLocked(previous),
                         resetTrashDuties(for: key, generation: previous.generation)
                     else { return false }
-                    let remote = sent || previous.remoteTrashed ? previous.remote : nil
+                    let remote = open.owesReturn ? previous.remote : nil
                     let restoredInProton = remote.map { confirmedLinkIDs.contains($0.nodeID) } == true
-                    if !sent, previous.remoteOperation != nil, !clearOperationBinding(for: key) { return false }
+                    if !open.sentMove, previous.remoteOperation != nil, !clearOperationBinding(for: key) {
+                        return false
+                    }
                     guard
                         execute(
                             """
@@ -648,7 +649,8 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                             bind: { stmt in
                                 try connection.bindText(stmt, 1, remote?.volumeID)
                                 try connection.bindText(stmt, 2, remote?.nodeID)
-                                try connection.bindText(stmt, 3, sent ? PendingSourceEffect.remoteTrash.rawValue : nil)
+                                try connection.bindText(
+                                    stmt, 3, open.sentMove ? PendingSourceEffect.remoteTrash.rawValue : nil)
                                 sqlite3_bind_int(stmt, 4, remote != nil && !restoredInProton ? 1 : 0)
                                 sqlite3_bind_int(stmt, 5, previous.remoteTrashed && !restoredInProton ? 1 : 0)
                                 sqlite3_bind_double(stmt, 6, date.timeIntervalSince1970)
@@ -665,8 +667,8 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         }
     }
 
-    /// Only a completion bound to the operation that actually ran can settle it. A late move may
-    /// need compensation. A late restore must never schedule another move.
+    /// Only a completion bound to the restore that actually ran can settle it, and it never schedules a move.
+    /// Nothing sends a move any more; `settlePriorTrash` ends those of earlier versions.
     public func completeEffectResult(
         _ effect: PendingSourceEffect,
         for key: PendingSourceKey,
@@ -678,7 +680,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
             let committed = transaction {
                 guard case .readable(let current) = sourceStateLocked(key) else { return false }
                 guard let state = current else { return true }
-                if effect != .queueSync {
+                if effect == .remoteRestore {
                     guard let remote = state.remote, remote.nodeID == remoteLinkID,
                         state.remoteOperation == effect
                     else { return true }
@@ -694,17 +696,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                     // A newer generation wrote its own queue sync request; keep it.
                     guard state.generation == generation else { return true }
                     sql = "UPDATE source_state SET needs_queue_sync=0, attempts=0, updated_at=?"
-                case .remoteTrash
-                where state.generation != generation && state.desired == .included
-                    && remoteLinkID != nil && remoteLinkID == state.remote?.nodeID
-                    && state.remoteOperation == .remoteTrash && !state.remoteTrashed && !state.needsRemoteRestore:
-                    // The trash applied before a confirmed Proton restore; only its acknowledgement was delayed.
-                    sql = "UPDATE source_state SET remote_op=NULL, attempts=0, updated_at=?"
-                case .remoteTrash:
-                    sql = """
-                        UPDATE source_state SET needs_remote_trash=0, remote_trashed=1, listed_in_trash=0, remote_op=NULL,
-                          needs_remote_restore=CASE WHEN desired='included' THEN 1 ELSE 0 END, attempts=0, updated_at=?
-                        """
+                case .remoteTrash: return true
                 case .remoteRestore:
                     sql = """
                         UPDATE source_state SET needs_remote_restore=0, remote_trashed=0, remote_op=NULL,
@@ -717,7 +709,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                     try bindKey(stmt, key, from: 2)
                 }
                 guard updated else { return false }
-                if effect != .queueSync, !clearOperationBinding(for: key) { return false }
+                if effect == .remoteRestore, !clearOperationBinding(for: key) { return false }
                 return deleteSettledIncludedLocked(key)
             }
             return committed ? .saved : .failed
@@ -791,12 +783,22 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
             + Data(key.identifier.utf8).base64EncodedString() + ":"
     }
 
-    /// A legacy marker by itself cannot authorize a restore.
-    private func boundTrashLocked(_ state: PendingSourceState) -> Bool? {
-        guard state.remoteOperation == .remoteTrash else { return false }
-        guard let remote = state.remote, !remote.nodeID.isEmpty else { return nil }
-        return operationMatches(
-            .remoteTrash, key: state.key, generation: state.generation, linkID: remote.nodeID, volumeID: remote.volumeID
+    /// What an operation without a confirmed answer leaves behind: whether a move was sent, and whether the photo can
+    /// still be in the Proton trash, so a return restores it. Nil when the saved operation is unreadable. A marker
+    /// without its binding proves nothing. An earlier version kept the binding of an unanswered restore over a new
+    /// exclusion.
+    private func openWorkLocked(_ state: PendingSourceState) -> (sentMove: Bool, owesReturn: Bool)? {
+        var bound = false
+        if let effect = state.remoteOperation {
+            guard let remote = state.remote, !remote.nodeID.isEmpty,
+                let matches = operationMatches(
+                    effect, key: state.key, generation: state.generation, linkID: remote.nodeID,
+                    volumeID: remote.volumeID, orEarlier: effect == .remoteRestore)
+            else { return nil }
+            bound = matches
+        }
+        return (
+            bound && state.remoteOperation == .remoteTrash, bound || state.remoteTrashed || state.needsRemoteRestore
         )
     }
 
@@ -809,9 +811,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
             transaction {
                 guard case .readable(let current) = sourceStateLocked(checked.key) else { return false }
                 guard current == checked, checked.desired == .excluded, checked.needsRemoteTrash else { return true }
-                guard let sent = boundTrashLocked(checked) else { return false }
-                if sent, observation == nil { return deferLocked(checked, at: date) }
-                let removed = sent && observation == .removed
+                guard let open = openWorkLocked(checked) else { return false }
+                if open.sentMove, observation == nil { return deferLocked(checked, at: date) }
+                let removed = open.sentMove ? observation == .removed : open.owesReturn
                 guard resetTrashDuties(for: checked.key, generation: checked.generation),
                     execute(
                         """
@@ -884,7 +886,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
     /// No row is legacy unknown ownership. A read error or malformed binding never means absence.
     private func operationMatches(
         _ effect: PendingSourceEffect, key: PendingSourceKey, generation: Int64, linkID: String?,
-        volumeID: String
+        volumeID: String, orEarlier: Bool = false
     ) -> Bool? {
         var stmt: OpaquePointer?
         guard
@@ -905,9 +907,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 let volume = columnText(stmt, 1, roundTrip: true),
                 let storedLink = columnText(stmt, 2, roundTrip: true)
             else { return nil }
-            guard storedGeneration == generation else { return false }
-            guard storedEffect == effect, storedLink == linkID, volume == volumeID else { return nil }
-            return true
+            let matches = storedEffect == effect && storedLink == linkID && volume == volumeID
+            guard storedGeneration == generation else { return orEarlier && storedGeneration < generation && matches }
+            return matches ? true : nil
         default:
             connection.markFailed(resultCode: sqlite3_extended_errcode(db))
             return nil

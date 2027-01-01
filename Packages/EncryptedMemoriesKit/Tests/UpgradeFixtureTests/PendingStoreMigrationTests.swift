@@ -142,11 +142,6 @@ import XCTest
                 XCTAssertNotNil(
                     reopened.exclude(
                         [PendingExclusionRequest(key: key, presentation: nil)], at: old.updatedAt))
-                XCTAssertNotEqual(
-                    reopened.completeEffectResult(
-                        .remoteTrash, for: key, generation: old.generation, remoteLinkID: "released-main",
-                        at: old.updatedAt),
-                    .failed)
                 let current = try XCTUnwrap(reopened.sourceState(for: key))
                 XCTAssertNil(current.remoteOperation, "legacy unknown ownership keeps the previous contract")
                 XCTAssertNil(current.remote)

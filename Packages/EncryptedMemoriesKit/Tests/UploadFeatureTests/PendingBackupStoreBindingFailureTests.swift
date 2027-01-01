@@ -188,29 +188,22 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         XCTAssertEqual(store.latestHandoffsRead(for: [key])[key], .readable(handoffs[0]))
     }
 
-    func testCompletionWhoseOwnershipKeyDoesNotBindCannotSettleAnotherGeneration() throws {
-        let remote = PhotoUID(volumeID: "volume", nodeID: "photo")
-        let state = try store.seedLegacy(key, .sent(remote), at: date)
-        XCTAssertNotNil(store.include([key], at: date))
-        let newer = try store.seedLegacy(key, .sent(remote), at: date)
-        XCTAssertGreaterThan(newer.generation, state.generation)
-        let before = try XCTUnwrap(store.sourceState(for: key))
+    func testASettlementWhoseOwnershipKeyDoesNotBindKeepsTheMove() throws {
+        let before = try store.seedLegacy(
+            key, .sent(PhotoUID(volumeID: "volume", nodeID: "photo")), at: date)
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "FROM remote_operation WHERE source_kind=? AND source_id=?",
             after: Self.keyedStateRead, limit: Self.limit)
         defer { fault.remove() }
 
-        let result = store.completeEffectResult(
-            .remoteTrash, for: key, generation: state.generation, remoteLinkID: remote.nodeID, at: date)
-
-        XCTAssertEqual(result, .failed, "A failed ownership bind must not grant legacy completion permission")
+        XCTAssertFalse(store.settlePriorTrash(before, observation: .removed, at: date))
         XCTAssertTrue(fault.lowered, "The source read must finish before the ownership bind fails")
         XCTAssertFalse(fault.stepped, "An ownership read whose bind failed must not run")
         fault.remove()
         try assertBindFailureRecorded()
         let reopened = try XCTUnwrap(PendingBackupManifestStore(url: databaseURL))
         defer { reopened.close() }
-        XCTAssertEqual(reopened.sourceState(for: key), before, "The newer operation and its trash duty must stay")
+        XCTAssertEqual(reopened.sourceState(for: key), before, "the move and its binding must stay")
     }
 
     func testFailedEvidenceBindWritesNothing() throws {

@@ -564,28 +564,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(snapshot.tiles.allSatisfy(\.isSettled))
     }
 
-    func testConfirmedRemoteRestoreKeepsADelayedTrashAcknowledgementFromRestoringAgain() async throws {
-        let sourceKey = key("delayed-trash")
-        let remote = PhotoUID(volumeID: "vol", nodeID: "restored")
-        let old = try store.seedLegacy(sourceKey, .sent(remote), at: date, queue: false)
-        XCTAssertTrue(store.deferEffects(for: sourceKey, at: date))
-        let pending = try XCTUnwrap(store)
-        effects.onReturn = {
-            XCTAssertEqual(pending.sourceState(for: sourceKey)?.desired, .included)
-            XCTAssertTrue(
-                pending.completeEffect(
-                    .remoteTrash, for: sourceKey, generation: old.generation, remoteLinkID: remote.nodeID,
-                    at: old.updatedAt))
-            XCTAssertEqual(pending.sourceState(for: sourceKey)?.needsRemoteRestore, false)
-            XCTAssertNil(pending.sourceState(for: sourceKey)?.remoteOperation)
-        }
-        await coordinator.start()
-        await coordinator.restoreSources(ofRemote: [remote])
-        XCTAssertTrue(effects.restored.isEmpty)
-        XCTAssertEqual(effects.returned, [[sourceKey]])
-        XCTAssertNil(store.sourceState(for: sourceKey))
-    }
-
     func testDismissedMissingSourceRecheckStaysHiddenThroughIncrementalReloadAndRelaunch() async throws {
         enqueue("acknowledged", state: .discovered)
         await coordinator.start()
@@ -1481,10 +1459,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                     key: edited, revision: edit, remote: otherCopy, kind: .deduplicated, createdAt: date)),
             .recorded)
         let excluded = try store.seedLegacy(edited, .sent(ownEarlier), at: date)
-        XCTAssertTrue(
-            store.completeEffect(
-                .remoteTrash, for: edited, generation: excluded.generation,
-                remoteLinkID: ownEarlier.nodeID, at: date))
+        XCTAssertTrue(store.settlePriorTrash(excluded, observation: .removed, at: date))
         let afterEarlierTrash = try XCTUnwrap(store.sourceState(for: edited))
         XCTAssertEqual(afterEarlierTrash.remote, ownEarlier)
         XCTAssertTrue(afterEarlierTrash.remoteTrashed)
@@ -3101,6 +3076,13 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             XCTAssertFalse(state.needsRemoteTrash)
             XCTAssertFalse(state.remoteTrashed)
         }
+        // The person deletes the cloud photo and restores it there. That is no decision about the local photo.
+        let excluded = store.sourceState(for: key("race"))
+        let cloud = await coordinator.restoreSources(ofRemote: [late])
+        XCTAssertTrue(cloud.isReadable)
+        XCTAssertEqual(cloud.outcomes, [:])
+        XCTAssertEqual(store.sourceState(for: key("race")), excluded)
+        XCTAssertTrue(effects.returned.isEmpty)
         let undo = await coordinator.restore([key("race").localUID, key("sent").localUID])
         XCTAssertTrue(undo)
         XCTAssertTrue(effects.restored.isEmpty)

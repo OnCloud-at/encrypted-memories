@@ -568,7 +568,6 @@ import os
 
     /// Proton effects of pending photos on an offline account: every call waits for a retry.
     private struct MobileFixturePendingRemoteEffects: PendingRemoteEffects {
-        func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .init(retry: Set(uids)) }
         func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .init(retry: Set(uids)) }
         func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult { .retry }
         func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult { .retry }

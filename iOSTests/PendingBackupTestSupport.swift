@@ -34,7 +34,6 @@ struct StalledUploadBackend: PhotoUploading, UploadIdentityResolving {
 
 /// Remote effects that all succeed at once.
 struct SettledPendingRemote: PendingRemoteEffects {
-    func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
     func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult { .done }
     func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult { .done }
