@@ -120,7 +120,7 @@ final class SQLiteMLDerivedPipelineStoreBindingFailureTests: XCTestCase {
         let key = try key(artifact())
         let fault = try XCTUnwrap(
             BindFailureUntilStep(
-                onStore: store!, statement: "SELECT asset_id, source_revision FROM ml_derived_assets", after: nil,
+                onStore: store!, statement: "SELECT a.asset_id, a.source_revision", after: nil,
                 limit: Self.limit))
         defer { fault.remove() }
         XCTAssertFalse(store.enqueue([try asset(longUID)], for: key))
@@ -131,10 +131,20 @@ final class SQLiteMLDerivedPipelineStoreBindingFailureTests: XCTestCase {
         let key = try key(artifact())
         let fault = try XCTUnwrap(
             BindFailureUntilStep(
-                onStore: store!, statement: "SELECT asset_id, source_revision FROM ml_derived_assets", after: nil,
+                onStore: store!, statement: "SELECT a.asset_id, a.source_revision", after: nil,
                 limit: Self.limit))
         defer { fault.remove() }
         XCTAssertFalse(store.enqueue([try asset(PhotoUID(volumeID: "volume", nodeID: Self.long))], for: key))
+        XCTAssertNil(fault.failedBeforeStepProblem)
+    }
+
+    func testEnqueueWithARevisionThatDoesNotBindFailsBeforeTheAssetRead() throws {
+        let key = try key(artifact())
+        let fault = try XCTUnwrap(
+            BindFailureUntilStep(
+                onStore: store!, statement: "SELECT a.asset_id, a.source_revision", after: nil, limit: Self.limit))
+        defer { fault.remove() }
+        XCTAssertFalse(store.enqueue([try asset(shortUID, revision: Self.long)], for: key))
         XCTAssertNil(fault.failedBeforeStepProblem)
     }
 
@@ -157,7 +167,7 @@ final class SQLiteMLDerivedPipelineStoreBindingFailureTests: XCTestCase {
         let fault = try XCTUnwrap(
             BindFailureUntilStep(
                 onStore: store!, statement: "INSERT INTO ml_derived_assets",
-                after: "SELECT asset_id, source_revision FROM ml_derived_assets", limit: Self.limit),
+                after: "SELECT a.asset_id, a.source_revision", limit: Self.limit),
             file: file, line: line)
         defer { fault.remove() }
         XCTAssertFalse(store.enqueue([asset], for: key), file: file, line: line)

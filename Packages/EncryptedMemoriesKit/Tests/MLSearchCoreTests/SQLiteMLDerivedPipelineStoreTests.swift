@@ -160,6 +160,58 @@ import Testing
         #expect(try reopened.progress(for: key).total == 1)
     }
 
+    @Test func enqueueAddsMissingStagesAndOnlyReopensExpiredSourceRefusals() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SQLiteMLDerivedPipelineStoreTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent(SQLiteMLDerivedPipelineStore.databaseFileName)
+        let store = try openStore(url: url, cipher: TestDerivedCipher(key: 0x42))
+        defer { store.close() }
+        let ocr = try makeArtifact(stage: "ocr", revision: "r1")
+        let barcode = try makeArtifact(stage: "barcode", revision: "r1")
+        let animal = try makeArtifact(stage: "animal", revision: "r1")
+        let oldKey = try makeKey(account: "account-a", artifacts: [ocr, barcode])
+        let newKey = try makeKey(account: "account-a", artifacts: [ocr, barcode, animal])
+        let asset = try MLPipelineAssetRevision(
+            uid: PhotoUID(volumeID: "volume", nodeID: "one"), sourceRevision: "v1")
+        let now = Date()
+        try #require(store.enqueue([asset], for: oldKey))
+        let work = try store.nextWorkBatch(for: oldKey, limit: 8, now: now)
+        try #require(work.count == 2)
+        try #require(
+            store.commit(
+                work.map {
+                    .init(
+                        workItem: $0,
+                        outcome: $0.artifact == ocr
+                            ? .completed(.init(payload: Data([1]), normalizedSearchTokens: ["receipt"]))
+                            : .skipped(.sourceUnavailable))
+                }, for: oldKey, now: now))
+
+        try #require(store.enqueue([asset], for: oldKey))
+        #expect(try store.nextWorkBatch(for: oldKey, limit: 8, now: now).isEmpty)
+
+        // Older versions used this persisted reason for expiring refusals.
+        var raw: OpaquePointer?
+        try #require(sqlite3_open(url.path, &raw) == SQLITE_OK)
+        defer { sqlite3_close(raw) }
+        try #require(
+            sqlite3_exec(
+                raw,
+                "UPDATE ml_derived_work SET terminal_reason='sourceUnavailable' WHERE terminal_reason='lastingSourceUnavailable';",
+                nil, nil, nil) == SQLITE_OK)
+        try #require(store.enqueue([asset], for: oldKey))
+        #expect(try store.nextWorkBatch(for: oldKey, limit: 8, now: now).map(\.artifact) == [barcode])
+
+        try #require(store.enqueue([asset], for: newKey))
+        let queued = try store.nextWorkBatch(for: newKey, limit: 8, now: now)
+        #expect(Set(queued.map(\.artifact)) == [barcode, animal])
+        #expect(store.output(for: asset.uid, artifact: ocr, accountIdentifier: "account-a")?.payload == Data([1]))
+        let generation = try store.progress(for: newKey).generation
+        try #require(store.enqueue([asset], for: newKey))
+        #expect(try store.progress(for: newKey).generation == generation)
+    }
+
     @Test func sourceRevisionInvalidatesPayloadAndPostingsBeforeReindex() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("SQLiteMLDerivedPipelineStoreTests-\(UUID().uuidString)")

@@ -3915,6 +3915,65 @@ import Vision
         #expect(!results.isEmpty)
     }
 
+    @Test func repeatedSimilarPhotosReuseOnlyTheCurrentLibraryAndIndex() async throws {
+        let payload = Data("model-similar-photos".utf8)
+        let (entry, url) = downloadableEntry(id: "model-a", payload: payload)
+        let source = uid("a")
+        let match = uid("b")
+        let otherMatch = uid("c")
+        let coordinator = LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()) {
+            ContinuationGate.onAdmissionClock?()
+            return 0
+        }
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [source, match, otherMatch],
+            resourceCoordinator: coordinator)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        harness.provider.embedder.setEmbeddingIndex(0, for: source)
+        harness.provider.embedder.setEmbeddingIndex(0, for: match)
+        harness.provider.embedder.setEmbeddingIndex(0, for: otherMatch)
+
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        try #require(await waitForCompleteIndex(harness, total: 3))
+
+        let photos = [source, match, otherMatch].map { PhotoItem(uid: $0, captureTime: .now, mediaType: "image/jpeg") }
+        let library = TimelineSnapshot(orderedItems: photos)
+        #expect(try await harness.lifecycle.similarPhotoUIDs(to: source, in: library) == [match, otherMatch])
+        #expect(try await harness.lifecycle.similarPhotoUIDs(to: source, in: library) == [match, otherMatch])
+
+        let filtered = library.removingItems(withUIDs: [match])
+        #expect(try await harness.lifecycle.similarPhotoUIDs(to: source, in: filtered) == [otherMatch])
+        #expect(try await harness.lifecycle.similarPhotoUIDs(to: source, in: library) == [match, otherMatch])
+        harness.storeProvider.store.remove(uids: [otherMatch], descriptor: entry.descriptor)
+        #expect(try await harness.lifecycle.similarPhotoUIDs(to: source, in: library) == [match])
+
+        let held = ContinuationGate()
+        let permit = Task {
+            try await coordinator.withHeavyPermit(.init(workload: .mlInference, intent: .interactive)) { _ in
+                await held.wait()
+            }
+        }
+        defer { held.release() }
+        await held.waitForEntry()
+
+        let (queued, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let lookup = Task {
+            defer { signal.finish() }
+            return try await ContinuationGate.$onAdmissionClock.withValue({ _ = signal.yield() }) {
+                try await harness.lifecycle.similarPhotoUIDs(to: source, in: library)
+            }
+        }
+        var events = queued.makeAsyncIterator()
+        #expect(await events.next() != nil)
+        harness.storeProvider.store.remove(uids: [match], descriptor: entry.descriptor)
+        held.release()
+        try await permit.value
+        #expect(try await lookup.value.isEmpty)
+
+        await harness.lifecycle.shutdown()
+    }
+
     @Test func nativeIndexAndScopedSearchShareTheUniversalLifecycle() async throws {
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payload)
@@ -4424,6 +4483,7 @@ import Vision
     #endif
 
     private final class ContinuationGate: @unchecked Sendable {
+        @TaskLocal static var onAdmissionClock: (@Sendable () -> Void)?
         private let lock = NSLock()
         private let entry = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         private var entered = false

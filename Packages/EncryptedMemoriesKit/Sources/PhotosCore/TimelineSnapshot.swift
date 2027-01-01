@@ -7,6 +7,9 @@ import Foundation
 ///
 /// Ordering follows `TimelineOrder`: capture time, optional subsecond evidence, then stable identity and link ID.
 public struct TimelineSnapshot: Sendable {
+    /// Identifies this immutable projection without retaining or comparing its items.
+    package let identity = UUID()
+
     /// The flattened, uid-unique items in timeline order.
     public let items: [PhotoItem]
     /// Maps each uid to its position in `items`.

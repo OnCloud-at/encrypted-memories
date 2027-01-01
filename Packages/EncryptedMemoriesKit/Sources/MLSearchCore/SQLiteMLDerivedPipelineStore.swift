@@ -83,6 +83,10 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                 )
             }
 
+            // The IDs are SQLite integers resolved for this execution key in the same transaction.
+            let requestedIDs = artifactIDs.values.sorted().map(String.init).joined(separator: ",")
+            let expiredSourceRefusal = "state=2 AND terminal_reason='sourceUnavailable'"
+            let assetLookup = "FROM ml_derived_assets a WHERE a.account_key=?1 AND a.volume_id=?2 AND a.node_id=?3;"
             var selectAsset: OpaquePointer?
             var insertAsset: OpaquePointer?
             var updateAsset: OpaquePointer?
@@ -91,8 +95,14 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
             var insertWork: OpaquePointer?
             guard
                 prepare(
-                    "SELECT asset_id, source_revision FROM ml_derived_assets WHERE account_key=? AND volume_id=? AND node_id=?;",
-                    &selectAsset),
+                    """
+                    SELECT a.asset_id, a.source_revision, CASE WHEN a.source_revision=?4 THEN (
+                        SELECT count(*) FROM ml_derived_work w
+                        WHERE w.asset_id=a.asset_id AND w.artifact_id IN (\(requestedIDs))
+                          AND (\(expiredSourceRefusal)) IS NOT TRUE
+                    ) END
+                    \(assetLookup)
+                    """, &selectAsset),
                 prepare(
                     "INSERT INTO ml_derived_assets(account_key, volume_id, node_id, source_revision) VALUES(?,?,?,?);",
                     &insertAsset),
@@ -110,7 +120,7 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                       retry_at, terminal_reason, payload, updated_at) VALUES(?,?,?,0,0,NULL,NULL,NULL,?)
                     ON CONFLICT(asset_id, artifact_id) DO UPDATE SET
                       state=0, attempts=0, terminal_reason=NULL, updated_at=excluded.updated_at
-                    WHERE state=2 AND terminal_reason='sourceUnavailable';
+                    WHERE \(expiredSourceRefusal);
                     """,
                     &insertWork)
             else {
@@ -122,6 +132,9 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
             let now = Date().timeIntervalSince1970
             var changed = removedObsoleteArtifacts
             var invalidatedExistingPipelines = false
+            // One asset needing stage work is enough to return to the ordinary enqueue loop.
+            // In particular, a new stage does not make every existing asset pay for both paths.
+            var canSkipPreparedAssets = true
             var seenUIDs: Set<PhotoUID> = []
             seenUIDs.reserveCapacity(assets.count)
 
@@ -129,7 +142,8 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                 reset(selectAsset)
                 sqlite3_bind_int64(selectAsset, 1, accountKey)
                 guard SQLiteBinding.bindText(selectAsset, 2, asset.uid.volumeID),
-                    SQLiteBinding.bindText(selectAsset, 3, asset.uid.nodeID)
+                    SQLiteBinding.bindText(selectAsset, 3, asset.uid.nodeID),
+                    !canSkipPreparedAssets || SQLiteBinding.bindText(selectAsset, 4, asset.sourceRevision)
                 else {
                     return rollback()
                 }
@@ -157,6 +171,8 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                         else { return rollback() }
                         changed = true
                         invalidatedExistingPipelines = true
+                    } else if canSkipPreparedAssets, sqlite3_column_int64(selectAsset, 2) == Int64(artifactIDs.count) {
+                        continue
                     }
                 } else {
                     reset(insertAsset)
@@ -170,6 +186,14 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                     changed = true
                 }
 
+                if canSkipPreparedAssets {
+                    sqlite3_finalize(selectAsset)
+                    selectAsset = nil
+                    guard prepare("SELECT a.asset_id, a.source_revision \(assetLookup)", &selectAsset) else {
+                        return rollback()
+                    }
+                    canSkipPreparedAssets = false
+                }
                 for artifactID in artifactIDs.values {
                     reset(insertWork)
                     sqlite3_bind_int64(insertWork, 1, accountKey)
