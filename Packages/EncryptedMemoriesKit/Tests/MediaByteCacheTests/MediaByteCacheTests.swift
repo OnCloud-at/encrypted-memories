@@ -262,17 +262,73 @@ struct MediaByteCacheTests {
         #expect(FileManager.default.fileExists(atPath: url.path) == false)
     }
 
-    @Test func validatedPresenceDoesNotSurviveFileRemoval() throws {
-        let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: uniqueRoot())
+    #if DEBUG
+        @Test(arguments: [false, true], ["thumbnail", "preview", "original"])
+        func aCorruptReadKeepsTheReplacementWrittenDuringAuthentication(probing: Bool, derivative: String) throws {
+            let root = uniqueRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let cache = ThumbnailCache(namespace: uniqueNamespace(), derivative: derivative, rootDirectory: root)
+            cache.configure(accountUID: "acct-A", key: byteCacheTestKey)
+            let photo = uid()
+            let replacement = png()
+            try Data([1]).write(to: cache.diskURL(for: photo))
+
+            let stale = ThumbnailCache.$didReadDiskBlobForTesting.withValue(
+                { cache.storeToDisk(replacement, for: photo) },
+                operation: { probing ? cache.hasAuthenticatedDiskData(photo) : cache.diskData(for: photo) != nil })
+
+            #expect(!stale)
+            #expect(cache.diskData(for: photo) == replacement)
+            #expect(cache.hasUsableDiskData(photo))
+        }
+
+        @Test(arguments: [false, true])
+        func anOlderValidReadCannotProveItsReplacement(probing: Bool) throws {
+            let root = uniqueRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let namespace = uniqueNamespace()
+            let writer = ThumbnailCache(namespace: namespace, rootDirectory: root)
+            let reader = ThumbnailCache(namespace: namespace, rootDirectory: root)
+            writer.configure(accountUID: "acct-A", key: byteCacheTestKey)
+            reader.configure(accountUID: "acct-A", key: byteCacheTestKey)
+            let photo = uid()
+            writer.storeToDisk(png(), for: photo)
+            let path = reader.diskURL(for: photo)
+            let replacement = Data([2])
+
+            let stale = ThumbnailCache.$didReadDiskBlobForTesting.withValue(
+                { try? replacement.write(to: path, options: .atomic) },
+                operation: { probing ? reader.hasAuthenticatedDiskData(photo) : reader.diskData(for: photo) != nil })
+
+            #expect(try Data(contentsOf: path) == replacement)
+            #expect(!stale)
+            #expect(!reader.hasUsableDiskData(photo))
+        }
+    #endif
+
+    @Test func validatedPresenceDoesNotSurviveAnUnreadableReplacement() throws {
+        let root = uniqueRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: root)
         cache.configure(accountUID: "acct-A", key: byteCacheTestKey)
         let photo = uid("memoized-presence")
         let token = cache.captureWriterGeneration()
+        let url = cache.diskURL(for: photo)
         #expect(cache.storeToDisk(png(), for: photo, ifCurrent: token) == .stored)
         #expect(cache.hasUsableDiskData(photo))
 
-        try FileManager.default.removeItem(at: cache.diskURL(for: photo))
+        try FileManager.default.removeItem(at: url)
+        #expect(!cache.hasUsableDiskData(photo))
+        #expect(cache.storeToDisk(png(), for: photo, ifCurrent: token) == .stored)
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        #expect(cache.diskData(for: photo) == nil)
+        #expect(!cache.hasUsableDiskData(photo))
 
-        #expect(cache.hasUsableDiskData(photo) == false)
+        try FileManager.default.removeItem(at: url)
+        #expect(cache.storeToDisk(png(), for: photo, ifCurrent: token) == .stored)
+        try Data([1]).write(to: url, options: .atomic)
+        #expect(!cache.hasUsableDiskData(photo))
     }
 
     @Test func storeReportsIoFailureWhenCacheDirectoryCannotBeWritten() throws {

@@ -32,8 +32,15 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     private var sizeOnDisk: Int?
 
     struct Lookup: Sendable {
-        let encrypted: Data?
+        fileprivate let file: CacheFileRead?
         let ticket: CacheWriterGeneration.Token
+
+        var encrypted: Data? { file?.data }
+    }
+
+    struct EncryptedBlock: Sendable {
+        let data: Data
+        var cached: Lookup?
     }
 
     init(
@@ -100,14 +107,14 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     func encryptedBlock(
         _ revision: MediaRevision, block: Int, ownerGeneration: CacheWriterGeneration.Token,
         publicationOwner: VideoCacheWriteOwner? = nil, load: () async throws -> Data
-    ) async throws -> (data: Data, hit: Bool) {
+    ) async throws -> EncryptedBlock {
         let lookup = await lookupAsync(revision, block: block)
-        if let encrypted = lookup.encrypted { return (encrypted, true) }
+        if let encrypted = lookup.encrypted { return EncryptedBlock(data: encrypted, cached: lookup) }
         let encrypted = try await load()
         await storeAsync(
             revision, block: block, encrypted: encrypted, ticket: lookup.ticket,
             ownerGeneration: ownerGeneration, publicationOwner: publicationOwner)
-        return (encrypted, false)
+        return EncryptedBlock(data: encrypted)
     }
 
     /// Captures one ticket before checking disk. The caller passes the same ticket to `store`, so concurrent
@@ -115,15 +122,15 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     func lookup(_ revision: MediaRevision, block: Int) -> Lookup {
         let url = file(for: revision, block: block)
         let ticket = writerGeneration.capture()
-        let encrypted: Data? = lock.withLock {
-            guard let data = try? Data(contentsOf: url) else {
+        let file: CacheFileRead? = lock.withLock {
+            guard let read = CacheFileRead(at: url) else {
                 return nil
             }
             try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
             try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.deletingLastPathComponent().path)
-            return data
+            return read
         }
-        return Lookup(encrypted: encrypted, ticket: ticket)
+        return Lookup(file: file, ticket: ticket)
     }
 
     /// Async cache lookup for range-serving paths. The synchronous method remains for diagnostics and tests.
@@ -226,11 +233,15 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         sizeOnDisk = nil
     }
 
-    /// Removes one block that cannot be used.
-    func remove(_ revision: MediaRevision, block: Int) {
-        lock.withLock {
-            try? fm.removeItem(at: file(for: revision, block: block))
-            sizeOnDisk = nil
+    /// Removes the unusable block only if it is still the file that the lookup read.
+    func remove(_ revision: MediaRevision, block: Int, matching lookup: Lookup) {
+        _ = writerGeneration.performIfCurrent(lookup.ticket) {
+            lock.withLock {
+                let url = file(for: revision, block: block)
+                guard lookup.file?.matchesFile(at: url) == true else { return }
+                try? fm.removeItem(at: url)
+                sizeOnDisk = nil
+            }
         }
     }
 
