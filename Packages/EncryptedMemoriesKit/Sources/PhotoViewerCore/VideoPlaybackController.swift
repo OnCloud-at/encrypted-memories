@@ -28,6 +28,7 @@ public typealias VideoPlaybackDiagnosticSink = @MainActor @Sendable (VideoPlayba
 @Observable
 public final class VideoPlaybackController {
     public private(set) var state: VideoViewerState = .idle
+    public private(set) var reconnect: ConnectionLossWait.PublishedFailure?
     /// The single AVPlayer (streaming or local file). `nil` for images / before a video is attached.
     public private(set) var player: AVPlayer?
     /// True once the attached video played to its end, until the controller resets or another video attaches.
@@ -101,9 +102,12 @@ public final class VideoPlaybackController {
     }
 
     /// Hard failure (resolution/download path gave up). Shows the error; no player.
-    public func fail(_ error: VideoPlaybackError, uid: PhotoUID) {
+    public func fail(
+        _ error: VideoPlaybackError, uid: PhotoUID, reconnect: ConnectionLossWait.PublishedFailure? = nil
+    ) {
         guard uid == currentUID || currentUID == nil else { return }
         teardownKeepingState()
+        self.reconnect = reconnect
         transition(.failed(error))
     }
 
@@ -324,6 +328,7 @@ public final class VideoPlaybackController {
 
     /// Full teardown: stops the player, removes observers, clears state owner.
     public func teardown() {
+        reconnect = nil
         hasPlayedToEnd = false
         attachmentGeneration &+= 1
         attachmentIdentity = nil

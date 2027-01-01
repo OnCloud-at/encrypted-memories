@@ -68,8 +68,16 @@ public final class PhotoViewerModel {
     public var metadata: PhotoMetadata? { metadataLoadState.metadata }
     public private(set) var albumTitles: [String] = []
     public private(set) var isLoadingAlbumMemberships = false
-    public private(set) var albumMembershipsLoadFailed = false
+    public private(set) var albumMembershipFailure: ViewerAlbumMembershipFailure?
     public var canLoadAlbumMemberships: Bool { albumMembershipProvider != nil }
+    private var metadataReconnect: ConnectionLossWait.PublishedFailure?
+
+    var infoReconnect: ConnectionLossWait.PublishedFailure? {
+        guard showInfo else { return nil }
+        return ViewerInfoPublication.reconnectFailure(
+            metadataLoadState: metadataLoadState, metadata: metadataReconnect, photo: current.uid,
+            membership: albumMembershipFailure?.reconnect, libraryPhoto: mutations.libraryItem.uid)
+    }
 
     /// Known GPS photos keep their two-line geometry while nearby metadata resolves. Photos without a proven
     /// location show their capture date immediately; normal navigation still promotes prefetched POI text.
@@ -226,6 +234,7 @@ public final class PhotoViewerModel {
         } else {
             // A silent repeat that waits for a closed Info has no reader.
             metadataTask?.cancel()
+            albumMembershipTask?.cancel()
         }
     }
 
@@ -246,39 +255,61 @@ public final class PhotoViewerModel {
         guard showInfo, mutations.libraryItem.uid == uid else { return }
         albumMembershipTask?.cancel()
         albumTitles = []
-        albumMembershipsLoadFailed = false
+        albumMembershipFailure = nil
         isLoadingAlbumMemberships = albumMembershipProvider != nil
         guard let albumMembershipProvider else { return }
+        let connection = ConnectionLossWait.shared.restorationToken(for: uid)
+        let source = metadataProvider
         albumMembershipTask = Task { [weak self, albumMembershipProvider] in
-            let titles = try? await albumMembershipProvider.albumMembershipTitles(for: uid)
-            guard !Task.isCancelled, let self, self.mutations.libraryItem.uid == uid else { return }
-            self.albumTitles = titles ?? []
-            self.albumMembershipsLoadFailed = titles == nil
+            let titles: [String]
+            let failure: ViewerAlbumMembershipFailure?
+            do {
+                titles = try await albumMembershipProvider.albumMembershipTitles(for: uid)
+                failure = nil
+            } catch {
+                titles = []
+                failure = ViewerAlbumMembershipFailure(
+                    uid: uid, cause: albumMembershipProvider.membershipReadFailureCause(error, source: source),
+                    connection: connection)
+            }
+            guard !Task.isCancelled, let self, self.showInfo, self.mutations.libraryItem.uid == uid else { return }
+            self.albumTitles = titles
+            self.albumMembershipFailure = failure
             self.isLoadingAlbumMemberships = false
         }
     }
 
     /// Loads metadata for the current item (only while the panel is open). Cancels on navigation.
     private func loadMetadata() {
-        metadataTask?.cancel()
         loadAlbumMemberships(for: mutations.libraryItem.uid)
+        metadataTask?.cancel()
+        metadataReconnect = nil
         let item = current
         // A cached failure is final only after the Info repeated the read; until then the Info reads once more.
         if let resolution = titleMetadataCoordinator.state(for: item.uid).resolution,
             !(resolution.metadataLoadFailed && titleMetadataCoordinator.canRereadForInfo(item.uid))
         {
-            metadataLoadState = resolution.metadataLoadState
+            publishInfoMetadata(resolution, for: item.uid)
             return
         }
         metadataLoadState = .loading
-        let infoIsOpen: @MainActor @Sendable () -> Bool = { [weak self] in self?.showInfo ?? false }
+        let infoIsOpen: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.showInfo && self.isDisplaying(item)
+        }
         metadataTask = Task { [weak self, titleMetadataCoordinator] in
+            guard infoIsOpen() else { return }
             let resolution = await titleMetadataCoordinator.resolveForInfo(item, infoIsOpen: infoIsOpen)
-            guard !Task.isCancelled, let self, self.isDisplaying(item) else { return }
-            self.metadataLoadState = resolution.metadataLoadState
+            guard !Task.isCancelled, infoIsOpen(), let self else { return }
+            self.publishInfoMetadata(resolution, for: item.uid)
             // The title reads the same coordinator state: a repeat that succeeded gives it the place name too.
             self.titleMetadataState = .resolved(resolution)
         }
+    }
+
+    private func publishInfoMetadata(_ resolution: ViewerTitleMetadataResolution, for uid: PhotoUID) {
+        metadataLoadState = resolution.metadataLoadState
+        metadataReconnect = ConnectionLossWait.PublishedFailure(uid: uid, after: resolution.reconnectAfter)
     }
 
     /// Resolves the current headline and prefetches a bounded neighbor window. The coordinator owns the one
@@ -785,9 +816,11 @@ public final class PhotoViewerModel {
     /// MIME type, so the streaming probe performs a lightweight metadata check and rejects images before key
     /// setup. Videos then use byte-range streaming while images continue through the original-data path.
     private func resolveMedia(for item: PhotoItem, needsDisplayFallback: Bool) async {
+        let reconnectAfter = item.isVideo ? ConnectionLossWait.shared.restorationToken(for: item.uid) : nil
         var silentRetries = 0
         while let delay = await resolveMediaOnce(
-            for: item, needsDisplayFallback: needsDisplayFallback, silentRetries: silentRetries)
+            for: item, needsDisplayFallback: needsDisplayFallback, silentRetries: silentRetries,
+            reconnectAfter: reconnectAfter)
         {
             // The failure goes away by itself, for example a rate limit: wait behind the loading indicator and ask
             // again. A new load of the viewer cancels this task, and so does the next item.
@@ -801,7 +834,8 @@ public final class PhotoViewerModel {
     /// One attempt to resolve the media. Returns the wait before another attempt when the video failure should be
     /// retried silently, otherwise nil.
     private func resolveMediaOnce(
-        for item: PhotoItem, needsDisplayFallback: Bool, silentRetries: Int
+        for item: PhotoItem, needsDisplayFallback: Bool, silentRetries: Int,
+        reconnectAfter: ConnectionLossWait.RestorationToken?
     ) async -> Duration? {
         guard sessionIsCurrent() else { return nil }
         guard let streamer else {
@@ -843,7 +877,9 @@ public final class PhotoViewerModel {
                 {
                     return delay
                 }
-                video.fail(failure, uid: item.uid)
+                let reconnect = ConnectionLossWait.PublishedFailure(
+                    uid: item.uid, after: reconnectAfter, error: error, source: streamer)
+                video.fail(failure, uid: item.uid, reconnect: reconnect)
             } else {
                 await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
             }

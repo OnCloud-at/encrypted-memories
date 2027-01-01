@@ -65,6 +65,19 @@ public struct RetryButton: View {
 }
 
 public extension View {
+    func retryOnConnectionReturn(
+        after failure: ConnectionLossWait.PublishedFailure?,
+        current: @escaping @MainActor () -> ConnectionLossWait.PublishedFailure?,
+        retry: @escaping @MainActor () -> Void
+    ) -> some View {
+        task(id: failure) { @MainActor in
+            guard let failure, await ConnectionLossWait.shared.waitForRestoration(after: failure.after),
+                !Task.isCancelled
+            else { return }
+            failure.retry(ifStillShown: current(), action: retry)
+        }
+    }
+
     @ViewBuilder func remoteFailure(
         _ style: RetryButton.Style, retryable: Bool = true, needsNetwork: Bool = true
     ) -> some View {

@@ -73,6 +73,24 @@ enum ProtonFailureClassifier {
         return .retryableBackend(code: code, message: message)
     }
 
+    static func readRequestFailure(_ error: any Error, cause: FailureCause?) -> FailureCause? {
+        guard cause == .network else { return cause }
+        let direct = error as NSError
+        let url =
+            direct.domain == NSURLErrorDomain
+            ? direct
+            : (relatedTransferSignal(error) as? URLError).map {
+                $0 as NSError
+            }
+        guard let url else { return cause }
+        switch url.code {
+        case NSURLErrorUserAuthenticationRequired, NSURLErrorUserCancelledAuthentication:
+            return .authentication
+        default:
+            return ConnectionLossWait.isConnectionFailure(url) || url.code == NSURLErrorTimedOut ? .network : .unknown
+        }
+    }
+
     static func requestFailure(_ error: any Error) -> FailureCause? {
         if isUnauthorized(error) { return .authentication }
         if let refresh = error as? AccountDataRefreshError { return refresh.failureCause }

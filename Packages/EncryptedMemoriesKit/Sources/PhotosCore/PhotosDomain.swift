@@ -239,7 +239,11 @@ public final class ProvisionalTimelineDemand: @unchecked Sendable {
 }
 
 /// Source of timeline metadata.
-public protocol PhotosRepository: Sendable {
+public protocol ReadFailureReporting: Sendable {
+    nonisolated func transportReadFailureCause(for error: any Error) -> FailureCause?
+}
+
+public protocol PhotosRepository: ReadFailureReporting {
     /// A person asked for the library: the next load lists it at once, where an automatic reload would have to wait.
     func personAwaitsLibrary() async
     /// Joins the current timeline metadata pass without delaying its other observers when cancelled.
@@ -269,14 +273,14 @@ public protocol PhotosRepository: Sendable {
 
 public extension PhotosRepository {
     nonisolated func wholeLibraryLoadFailureCause(for error: any Error) -> FailureCause {
-        if FailureCancellation.isCancellation(error) { return .cancelled }
-        if ConnectionLossWait.isConnectionFailure(error) { return .network }
-        if error is any LibraryChangeTerminalError { return .permission }
-        return (error as? any FailureClassifiable)?.failureCause ?? wholeLibraryTransportFailureCause(for: error)
-            ?? .unknown
+        ConnectionLossWait.readFailureCause(error) ?? wholeLibraryTransportFailureCause(for: error) ?? .unknown
     }
 
     nonisolated func wholeLibraryTransportFailureCause(for error: any Error) -> FailureCause? { nil }
+
+    nonisolated func transportReadFailureCause(for error: any Error) -> FailureCause? {
+        wholeLibraryTransportFailureCause(for: error)
+    }
 
     /// The order pass and file-name fill use one turn to complete the loaded timeline.
     @MainActor

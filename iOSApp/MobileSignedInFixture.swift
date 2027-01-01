@@ -1032,6 +1032,7 @@ import os
                 let clip = try await MobileFixturePlayableClip.shared.url()
                 return StreamingVideoAsset(asset: AVURLAsset(url: clip), retaining: clip as NSURL)
             }
+            if arguments.contains("-EncryptedMemoriesCancelledVideo") { throw CancellationError() }
             let networkScenario = arguments.contains("-EncryptedMemoriesVideoNetworkScenario")
             guard networkScenario || arguments.contains("-EncryptedMemoriesVideoFailureScenario") else {
                 throw MobileFixtureError.unavailable

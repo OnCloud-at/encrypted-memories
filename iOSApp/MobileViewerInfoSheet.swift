@@ -17,7 +17,7 @@ struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
     let albumTitles: [String]
     let canLoadAlbumMemberships: Bool
     let isLoadingAlbumMemberships: Bool
-    let albumMembershipsLoadFailed: Bool
+    let albumMembershipFailure: ViewerAlbumMembershipFailure?
     let placeName: String?
     let onRetry: () -> Void
     let onClose: () -> Void
@@ -174,8 +174,8 @@ struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
 
                 if isLoadingAlbumMemberships {
                     ProgressSpinner(accessibilityLabel: L10n.string("infopanel.albums"))
-                } else if albumMembershipsLoadFailed {
-                    ViewerAlbumMembershipsFailedView(onRetry: onRetry)
+                } else if let albumMembershipFailure {
+                    ViewerAlbumMembershipsFailedView(canRetry: albumMembershipFailure.canRetry, onRetry: onRetry)
                         .font(.subheadline)
                 } else if albumTitles.isEmpty {
                     Text(L10n.string("infopanel.no_albums"))

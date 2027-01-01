@@ -10,6 +10,34 @@ public struct ConnectionLossWait: Sendable {
 
     public static let shared = ConnectionLossWait(state: .shared)
 
+    public struct RestorationToken: Equatable, Sendable {
+        fileprivate let session: UInt64
+        fileprivate let returns: UInt64
+    }
+
+    /// One failure as published by a viewer. Reads sharing a restoration counter still have distinct failures.
+    public struct PublishedFailure: Equatable, Sendable {
+        public let uid: PhotoUID
+        public let after: RestorationToken
+        private let publication = UUID()
+
+        public init?(uid: PhotoUID, after: RestorationToken?) {
+            guard let after else { return nil }
+            self.uid = uid
+            self.after = after
+        }
+
+        public init?(uid: PhotoUID, after token: RestorationToken?, error: any Error, source: (any Sendable)?) {
+            guard let token, ConnectionLossWait.readFailureCause(error, source: source) == .network else { return nil }
+            self.init(uid: uid, after: token)
+        }
+
+        @MainActor public func retry(ifStillShown current: Self?, action: () -> Void) {
+            guard self == current else { return }
+            action()
+        }
+    }
+
     /// How long requests wait for the network, counted once from the loss.
     public static let limit: Duration = .seconds(20)
     /// The path monitor can report a loss after the first requests failed.
@@ -30,6 +58,41 @@ public struct ConnectionLossWait: Sendable {
 
     /// The network went away less than `limit` ago.
     public var isWaiting: Bool { remaining > .zero }
+
+    /// Captured before a visible remote read so even a return before its error is handled can wake it.
+    public func restorationToken(for uid: PhotoUID) -> RestorationToken? {
+        guard !uid.isLocalPending else { return nil }
+        let snapshot = state.snapshot()
+        return RestorationToken(session: snapshot.generation, returns: snapshot.restoredConnections)
+    }
+
+    public func isOfflineOrRestored(since token: RestorationToken) -> Bool {
+        let snapshot = state.snapshot()
+        return snapshot.generation == token.session
+            && (snapshot.network.isOffline || snapshot.restoredConnections != token.returns)
+    }
+
+    /// Waits for a return since a failed visible read began. The owner cancels the wait when the read is no longer shown.
+    public func waitForRestoration(after token: RestorationToken) async -> Bool {
+        for await snapshot in state.updates() {
+            guard !Task.isCancelled, snapshot.generation == token.session else { return false }
+            if snapshot.network.isDetermined, snapshot.network.isReachable,
+                snapshot.restoredConnections != token.returns
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The evidence a visible read already has, including a transport cause recognized by its repository.
+    public static func readFailureCause(_ error: any Error, source: (any Sendable)? = nil) -> FailureCause? {
+        if FailureCancellation.isCancellation(error) { return .cancelled }
+        if isConnectionFailure(error) { return .network }
+        if error is any LibraryChangeTerminalError { return .permission }
+        return (error as? any FailureClassifiable)?.failureCause
+            ?? (source as? any ReadFailureReporting)?.transportReadFailureCause(for: error)
+    }
 
     private var remaining: Duration { state.connectionLossAge().map { Self.limit - $0 } ?? .zero }
 

@@ -651,6 +651,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         requestFailure(error)
     }
 
+    nonisolated func transportReadFailureCause(for error: any Error) -> FailureCause? {
+        ProtonFailureClassifier.readRequestFailure(error, cause: requestFailure(error))
+    }
+
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot {
         try await withOpenSession(cause: .timelineFull) { bridge in
             try await bridge.loadTimelineSnapshotImpl()
