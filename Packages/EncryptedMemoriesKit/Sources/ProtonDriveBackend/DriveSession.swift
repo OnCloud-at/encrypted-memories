@@ -95,7 +95,6 @@ final class DriveSession: @unchecked Sendable {
         method: String,
         body: [String: Any]? = nil,
         trashCount: Int? = nil, requiresFreshProof: Bool = false,
-        reportAccountRefreshFailure: Bool = false,
         retryOn429: Bool, beforeSend: (@Sendable () throws -> Void)? = nil
     ) async throws -> Data {
         func makeRequest() throws -> BufferedHTTPExecutor.Request {
@@ -124,8 +123,9 @@ final class DriveSession: @unchecked Sendable {
                     switch outcome {
                     case .refreshed:
                         return try makeRequest()
-                    case .unavailable where reportAccountRefreshFailure:
-                        throw AccountDataRefreshError.unavailable
+                    case .unavailable(let failure) where BufferedHTTPExecutor.isReadMethod(method):
+                        try Task.checkCancellation()
+                        throw failure
                     case .rejected, .unavailable:
                         return nil
                     }
@@ -173,14 +173,17 @@ final class DriveSession: @unchecked Sendable {
         guard
             let permit = try? await requestGovernor.acquire(
                 scope: .api, priority: .immediate, label: .api(method: "POST", path: "/auth/v4/refresh"))
-        else { return .unavailable }
-        guard
-            let (data, response) = try? await urlSession.data(
-                for: req, delegate: RedirectRefusingTaskDelegate.shared),
-            let http = response as? HTTPURLResponse
-        else {
+        else { return .unavailable(.unavailable) }
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await urlSession.data(for: req, delegate: RedirectRefusingTaskDelegate.shared)
+        } catch {
             await requestGovernor.finish(permit, statusCode: nil)
-            return .unavailable
+            return .unavailable(ConnectionLossWait.isConnectionFailure(error) ? .connectionLost : .unavailable)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            await requestGovernor.finish(permit, statusCode: nil)
+            return .unavailable(.unavailable)
         }
         await requestGovernor.finish(
             permit,
@@ -188,16 +191,19 @@ final class DriveSession: @unchecked Sendable {
             retryAfter: ProtonRetryAfter.seconds(from: http)
         )
         if http.statusCode == 401 { return .rejected }
+        if ProtonFailureClassifier.httpStatus(http.statusCode) == .temporary {
+            return .unavailable(.serviceTemporary)
+        }
         guard (200...299).contains(http.statusCode),
             let body = try? JSONDecoder().decode(RefreshResponse.self, from: data),
             let at = body.accessToken
         else {
-            return .unavailable
+            return .unavailable(.unavailable)
         }
         var refreshed = s
         refreshed.accessToken = at
         if let rt = body.refreshToken { refreshed.refreshToken = rt }
-        guard (try? store.save(refreshed)) != nil else { return .unavailable }
+        guard (try? store.save(refreshed)) != nil else { return .unavailable(.unavailable) }
         lock.withLock {
             session = refreshed
             credentialGeneration += 1
@@ -1010,9 +1016,9 @@ extension DriveSession {
     /// construct `ProtonCoreDataModel.Key`/`Address` via their public initialisers.
     func fetchAccountData() async throws -> AccountData {
         async let usersData = authedData(
-            path: "/core/v4/users", method: "GET", reportAccountRefreshFailure: true, retryOn429: true)
+            path: "/core/v4/users", method: "GET", retryOn429: true)
         async let addressesData = authedData(
-            path: "/core/v4/addresses", method: "GET", reportAccountRefreshFailure: true, retryOn429: true)
+            path: "/core/v4/addresses", method: "GET", retryOn429: true)
         let (uData, aData) = try await (usersData, addressesData)
         // Persist (encrypted) so a later offline cold start can rebuild the crypto without the network.
         AccountDataCache.save(

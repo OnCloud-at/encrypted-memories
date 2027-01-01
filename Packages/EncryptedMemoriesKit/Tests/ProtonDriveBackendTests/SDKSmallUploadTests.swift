@@ -170,7 +170,7 @@ struct SDKSmallUploadTests {
 
         let outcome = await session.refreshToken(after: session.authorization().generation)
 
-        #expect(outcome == .unavailable)
+        #expect(outcome == .unavailable(.unavailable))
         #expect(
             SmallUploadURLProtocol.requests.map(\.path) == [SmallUploadURLProtocol.refreshPath],
             "the refresh token must never be sent to the redirect target")
@@ -194,18 +194,17 @@ struct SDKSmallUploadTests {
     }
 
     @Test(arguments: [301, 302, 303, 307, 308])
-    func aRefreshRedirectAfterA401KeepsTheOriginal401(status: Int) async throws {
+    func aRefreshRedirectAfterA401LeavesTheReadRetryable(status: Int) async throws {
         SmallUploadURLProtocol.reset(
             uploadStatuses: [401],
             refresh: (status, "{}"),
             refreshRedirectLocation: "https://untrusted.invalid/redirected/refresh"
         )
 
-        let code = await apiErrorCode {
+        await #expect(throws: AccountDataRefreshError.unavailable) {
             _ = try await makeSession().getJSON("/drive/tests/rejected", as: EmptyAnswer.self)
         }
 
-        #expect(code == 401, "a refresh that is answered with a redirect leaves the original 401")
         #expect(
             SmallUploadURLProtocol.requests.map(\.path)
                 == ["/drive/tests/rejected", SmallUploadURLProtocol.refreshPath],
@@ -526,10 +525,10 @@ struct SDKSmallUploadTests {
         await expectBalanced(session.requestGovernor)
     }
 
-    @Test(arguments: [false, true])
-    func aBufferedWriteKeepsTheOriginal401WhenRefreshIsRejected(sdk: Bool) async throws {
+    @Test(arguments: [401, 503], [false, true])
+    func aBufferedWriteKeepsTheOriginal401WhenRefreshFails(status: Int, sdk: Bool) async throws {
         SmallUploadURLProtocol.reset(
-            uploadStatuses: [401, 200], refresh: (401, "{}"))
+            uploadStatuses: [401, 200], refresh: (status, "{}"))
         let session = makeSession()
         let result = await bufferedResult(session, sdk: sdk, method: "POST", safe: false)
         expectResult(result, sdk: sdk, status: 401)
