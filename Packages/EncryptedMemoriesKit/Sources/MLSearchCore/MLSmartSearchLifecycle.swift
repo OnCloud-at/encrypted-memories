@@ -1194,18 +1194,22 @@ public actor MLSmartSearchLifecycle {
         storageRecoveryTask = Task { [weak self] in
             defer { samples.finish() }
             for await available in samples.stream {
-                guard !Task.isCancelled, let self else { return }
-                guard case .failed(let failure) = phase, failure.kind == .insufficientStorage,
-                    let required = failure.requiredBytes, available >= required,
-                    canPrepare(.automatic), canTransfer(.automatic)
-                else { continue }
-                samples.finish()
-                storageRecoveryTask = nil
-                await resume(intent: .automatic)
-                observeStorageWhileBlocked()
-                return
+                guard let self, !Task.isCancelled else { return }
+                if await self.resumeAfterStorageSample(available, finish: samples.finish) { return }
             }
         }
+    }
+
+    private func resumeAfterStorageSample(_ available: Int64, finish: @Sendable () -> Void) async -> Bool {
+        guard !Task.isCancelled, case .failed(let failure) = phase, failure.kind == .insufficientStorage,
+            let required = failure.requiredBytes, available >= required,
+            canPrepare(.automatic), canTransfer(.automatic)
+        else { return false }
+        finish()
+        storageRecoveryTask = nil
+        await resume(intent: .automatic)
+        observeStorageWhileBlocked()
+        return true
     }
 
     public func observeConnectionInSettings() async {
