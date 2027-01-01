@@ -24,8 +24,11 @@ public enum L10n {
     }
 
     /// Freeze the title alongside the request. A missing item cannot prove the whole selection is photos.
-    public static func deleteTitle(items: [PhotoItem], count: Int? = nil) -> String {
-        let count = count ?? items.count
+    /// Names the cloud photos of a selection. Photos without a backup only leave the backup.
+    public static func deleteTitle(items: [PhotoItem], uids: Set<PhotoUID>? = nil) -> String {
+        let count = LocalPendingSplit(uids ?? Set(items.map(\.uid))).remote.count
+        guard count > 0 else { return string("pending.remove_from_backup") }
+        let items = items.filter { !$0.uid.isLocalPending }
         if count == 1, items.first?.isVideo == true { return string("trash.delete_video") }
         if items.count == count, items.allSatisfy({ $0.mediaType.hasPrefix("image/") }) {
             return count == 1 ? string("trash.delete_one") : string("trash.delete_other \(count)")
@@ -37,8 +40,11 @@ public enum L10n {
         count == 1 ? string("selection.delete_one") : string("selection.delete_other \(count)")
     }
 
-    public static func deleteMessage(count: Int) -> String {
-        count == 1 ? string("trash.message_one") : string("trash.message_other")
+    public static func deleteMessage(_ selection: LocalPendingSplit) -> String? {
+        guard !selection.remote.isEmpty else { return nil }
+        let cloud = selection.remote.count == 1 ? string("trash.message_one") : string("trash.message_other")
+        guard !selection.local.isEmpty else { return cloud }
+        return cloud + "\n" + string("pending.remove_from_backup") + ": \(selection.local.count)"
     }
 
     /// Shared selection-toolbar copy so every native shell uses the same pluralization and prompt.

@@ -295,8 +295,6 @@ private struct BackupSettingsTab: View {
                         MacExcludedPhotosSheet(appModel: appModel, thumbnail: excludedThumbnail)
                             .environment(\.isScrollEnabled, true)
                     }
-                } footer: {
-                    Text(L10n.string("settings.backup_excluded_footer"))
                 }
             }
 

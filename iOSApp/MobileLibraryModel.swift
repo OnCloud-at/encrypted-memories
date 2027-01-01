@@ -688,7 +688,7 @@ final class MobileLibraryModel {
     func prepareTrash(_ uids: Set<PhotoUID>, items: [PhotoItem]? = nil, burstMessage: String? = nil) -> TrashRequest {
         let local = uids.filter(\.isLocalPending)
         return TrashRequest(
-            title: L10n.deleteTitle(items: items ?? selectedItems(uids), count: uids.count),
+            title: L10n.deleteTitle(items: items ?? selectedItems(uids), uids: uids),
             uids: uids, burstMessage: burstMessage, owner: currentMutationLease(),
             pending: local.isEmpty ? nil : pendingGrid?.prepareDeletion(Array(local)))
     }

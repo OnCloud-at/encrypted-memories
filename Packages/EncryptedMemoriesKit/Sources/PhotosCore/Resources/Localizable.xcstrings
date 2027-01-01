@@ -1355,6 +1355,12 @@
         "en": { "stringUnit": { "state": "translated", "value": "Undo" } }
       }
     },
+    "pending.remove_from_backup": {
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Aus der Sicherung nehmen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Remove from Backup" } }
+      }
+    },
     "pending.delete_notice": {
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Aus dem Backup entfernt" } },
@@ -1365,12 +1371,6 @@
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Vom Backup ausgenommen" } },
         "en": { "stringUnit": { "state": "translated", "value": "Excluded from Backup" } }
-      }
-    },
-    "backup.excluded_footer": {
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Fotos, die du vor dem Backup gelöscht hast. Sie bleiben in Apple Fotos." } },
-        "en": { "stringUnit": { "state": "translated", "value": "Photos you deleted before they were backed up. They stay in Apple Photos." } }
       }
     },
     "backup.excluded_include": {
@@ -1393,8 +1393,8 @@
     },
     "backup.excluded_empty_description": {
       "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Fotos, die du vor dem Backup löschst, erscheinen hier." } },
-        "en": { "stringUnit": { "state": "translated", "value": "Photos you delete before they are backed up appear here." } }
+        "de": { "stringUnit": { "state": "translated", "value": "Hier siehst du Fotos, die du aus der Sicherung nimmst." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Photos you remove from backup appear here." } }
       }
     },
     "viewer.local_media_unavailable": {
@@ -2135,13 +2135,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Cellular data is off for backups." } },
         "de": { "stringUnit": { "state": "translated", "value": "Mobile Daten sind für Backups aus." } }
-      }
-    },
-    "settings.backup_excluded_footer": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Photos you deleted before they were backed up." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Fotos, die du vor dem Backup gelöscht hast." } }
       }
     },
     "settings.backup_use_mobile_data": {
