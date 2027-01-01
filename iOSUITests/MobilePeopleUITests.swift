@@ -5,11 +5,32 @@ final class MobilePeopleUITests: XCTestCase {
         continueAfterFailure = false
         let app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesPeopleFixture"])
         defer { app.terminate() }
+        XCTAssertTrue(app.settingsButton.waitForHostedExistence())
+        app.settingsButton.tap()
+        let smartSearch = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Smart Search'")).firstMatch
+        XCTAssertTrue(smartSearch.waitForHostedExistence())
+        smartSearch.tap()
+        let faces = app.switches["smartsearch.faces"]
+        XCTAssertTrue(faces.waitForHostedExistence())
+        XCTAssertEqual(faces.value as? String, "1")
+        faces.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(app.switches["smartsearch.toggle"].value as? String, "1")
+        app.backButton(to: "Settings").tap()
+        app.buttons["Done"].tap()
         let collections = app.tab(titled: "Collections")
         XCTAssertTrue(collections.waitForHostedExistence())
         collections.tap()
         app.openCollectionsRow(app.buttons["people.entry"], in: "Collections")
         let person = app.buttons.matching(identifier: "people.person").firstMatch
+        let settings = app.buttons["Open Settings"]
+        XCTAssertTrue(settings.waitForHostedExistence())
+        XCTAssertFalse(person.exists)
+        settings.tap()
+        XCTAssertTrue(faces.waitForHostedExistence())
+        XCTAssertEqual(faces.value as? String, "0")
+        faces.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        app.backButton(to: "Settings").tap()
+        app.buttons["Done"].tap()
         XCTAssertTrue(person.waitForHostedExistence())
 
         app.pressOnScreen(person, forDuration: 1)

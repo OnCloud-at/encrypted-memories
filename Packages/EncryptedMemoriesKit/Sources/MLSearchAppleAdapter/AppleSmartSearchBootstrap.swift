@@ -136,12 +136,17 @@ public enum AppleSmartSearchBootstrap {
             legacyCacheDirectory: selectedCatalogEndpoint.channel == .production ? layout.rootDirectory : nil
         )
         let installer = MLModelInstaller(layout: layout, transport: URLSessionMLModelArtifactTransport())
+        let access = FaceRecognitionAccess()
         let faces = FaceIndex(
             layout: layout,
             installer: MLModelInstaller(
                 layout: layout,
                 transport: URLSessionMLModelArtifactTransport(
-                    automaticWork: { workGate.permitsIndexing() && workGate.permitsAutomaticDownload() })),
+                    access: access,
+                    automaticWork: {
+                        access.isEnabled && workGate.permitsIndexing() && workGate.permitsAutomaticDownload()
+                    })),
+            access: access,
             permitsDownload: { workGate.permitsAutomaticDownload() },
             makeStore: {
                 SQLiteFaceStore(
@@ -149,11 +154,14 @@ public enum AppleSmartSearchBootstrap {
                     cipher: derivedCipher)
             },
             makeAnalyzer: { model in
+                try access.check()
                 let modelURL = try await AppleSmartSearchRuntimeProvider.loadableModelURL(
                     artifactURL: model.installDirectory.appendingPathComponent(model.record.modelRootPath),
                     runtimeCacheDirectory: model.runtimeCacheDirectory)
+                try access.check()
                 return AppleFaceAnalyzer(
-                    feed: feed, embedder: try await CoreMLFaceEmbedder(modelURL: modelURL, entry: model.entry))
+                    feed: feed, embedder: try await CoreMLFaceEmbedder(modelURL: modelURL, entry: model.entry),
+                    mayDecode: { access.isEnabled })
             })
         let lifecycle = MLSmartSearchLifecycle(
             dependencies: .init(

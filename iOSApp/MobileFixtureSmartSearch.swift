@@ -9,7 +9,12 @@ import PhotosCore
     struct MobileFixtureSmartSearch: MLNativeSearchServing {
         private struct NoModel: Error {}
         private struct State: MLSmartSearchStateStore {
-            func load() -> MLSmartSearchPersistentState? { MLSmartSearchPersistentState(isEnabled: true) }
+            let recognizesFaces: Bool
+            func load() -> MLSmartSearchPersistentState? {
+                .init(
+                    isEnabled: !ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionUpdate"),
+                    faceRecognitionEnabled: recognizesFaces)
+            }
             func save(_ state: MLSmartSearchPersistentState) {}
             func clear() {}
         }
@@ -43,7 +48,7 @@ import PhotosCore
             return MLSmartSearchController(
                 lifecycle: MLSmartSearchLifecycle(
                     dependencies: .init(
-                        catalog: .init(entries: []), layout: layout, stateStore: State(),
+                        catalog: .init(entries: []), layout: layout, stateStore: State(recognizesFaces: faces != nil),
                         installer: installer,
                         storeProvider: NoSemanticSearch(), runtimeProvider: NoSemanticSearch(),
                         assetsProvider: { .authoritative(portraits) },

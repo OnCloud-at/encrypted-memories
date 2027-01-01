@@ -656,6 +656,7 @@ private struct MobileSearchTabScreen: View {
         let request = PeopleSearchSuggestions.Request(
             text, search: isActive && peopleTokens.isEmpty && !text.isEmpty ? libraryModel.smartSearch : nil)
         let tokenFace = peopleTokens.first?.cover
+        let portrait = libraryModel.peopleThumbnail
         MobileTimelineScreen(
             surface: .search,
             isActive: isActive,
@@ -695,7 +696,7 @@ private struct MobileSearchTabScreen: View {
             if !text.isEmpty, peopleTokens.isEmpty {
                 PeopleSearchChoices(
                     peopleSuggestions.matching(searchText, search: libraryModel.smartSearch),
-                    thumbnail: libraryModel.peopleThumbnail, select: selectPerson)
+                    thumbnail: portrait, select: selectPerson)
             }
         }
         .task(id: request) {
@@ -704,7 +705,7 @@ private struct MobileSearchTabScreen: View {
         .task(id: tokenFace) {
             tokenPortrait = nil
             guard let tokenFace,
-                let crop = await PeoplePortrait.image(of: tokenFace, thumbnail: libraryModel.peopleThumbnail)
+                let crop = await PeoplePortrait.image(of: tokenFace, thumbnail: portrait)
             else { return }
             let size = CGSize(width: 18, height: 18)
             let bounds = CGRect(origin: .zero, size: size)

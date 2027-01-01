@@ -1,5 +1,6 @@
 import DesignSystemCore
 import MLSearchCore
+import MLSearchFeature
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import SwiftUI
@@ -272,17 +273,13 @@ enum ReleaseIntroduction {
             let collections = ReleasePage.Picture(collectionsScene, title, "intro.albums")
         #endif
         var searchPicture: ReleasePage.Picture?
-        let enabled = search?.snapshot.isEnabled == true
-        if enabled || offersSearchSetup(search) {
-            let pets = SmartCollectionID.pets.title
-            let documents = SmartCollectionID.documents.title
+        if let snapshot = search?.snapshot, snapshot.isEnabled || snapshot.canBeTurnedOn {
             searchPicture = .init(
-                searchScene, L10n.string("intro.people_collections"),
-                enabled ? "intro.smart \(pets) \(documents)" : "intro.recognition")
+                searchScene, L10n.string("intro.people_collections"), "intro.recognition", setting: .faceRecognition)
         }
         let duplicates = ReleasePage.Picture(duplicatesScene, L10n.string("duplicates.title"), "intro.duplicates")
         let backup = ReleasePage.Picture(
-            backupScene, L10n.string("intro.backup"), "intro.backup_summary", offersBackup: true)
+            backupScene, L10n.string("intro.backup"), "intro.backup_summary", setting: .backup)
         return [collections, searchPicture, duplicates, backup].compactMap { $0 }
     }
 
@@ -355,12 +352,6 @@ enum ReleaseIntroduction {
             ]),
             steps: [.grid], ambient: "lake")
     }
-
-    private static func offersSearchSetup(_ search: MLSmartSearchController?) -> Bool {
-        guard let search, search.snapshot.isOff else { return false }
-        let starting = search.startSwitch.isStarting(search.snapshot)
-        return !starting && !search.snapshot.settingsSwitchDisabled(isStarting: starting)
-    }
 }
 
 struct ReleasePage: View {
@@ -369,21 +360,23 @@ struct ReleasePage: View {
         let title: String
         let detail: String.LocalizationValue
 
-        let offersBackup: Bool
+        enum Setting { case faceRecognition, backup }
+        let setting: Setting?
 
         fileprivate init(
             _ scene: IntroductionScene, _ title: String, _ detail: String.LocalizationValue,
-            offersBackup: Bool = false
+            setting: Setting? = nil
         ) {
             self.scene = scene
             self.title = title
             self.detail = detail
-            self.offersBackup = offersBackup
+            self.setting = setting
         }
     }
 
     let pictures: [Picture]
     let isFirstTour: Bool
+    let search: MLSmartSearchController?
     let backup: PhotoLibraryBackupController?
     let close: () -> Void
     @Environment(\.dynamicTypeSize) private var type
@@ -509,14 +502,20 @@ struct ReleasePage: View {
                 VStack(alignment: leading ? .leading : .center, spacing: 8) {
                     IntroductionStage(
                         scene: picture.scene, selected: position == index,
-                        showsBackupMarks: picture.offersBackup && backup?.isEnabled == true
+                        showsBackupMarks: picture.setting == .backup && backup?.isEnabled == true
                             && backup?.accessState == .full
                     )
                     .frame(height: artworkHeight(available: proxy.size.height))
                     Text(picture.title).font(.title.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("introduction.title.\(position)")
                     Text(L10n.string(picture.detail)).foregroundStyle(.secondary)
-                    if picture.offersBackup, let backup {
+                    if picture.setting == .faceRecognition, let search {
+                        if !search.snapshot.isEnabled {
+                            Text(L10n.string("intro.recognition_requires_search")).foregroundStyle(.secondary)
+                        }
+                        FaceRecognitionSwitch(controller: search)
+                    }
+                    if picture.setting == .backup, let backup {
                         backupToggle(backup)
                     }
                 }

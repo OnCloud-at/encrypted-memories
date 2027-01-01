@@ -1279,6 +1279,21 @@ struct ThumbnailFeedCoreTests {
         cache.storeToDisk(Self.pngData(width: 24, height: 24), for: duplicate)
         let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
         await feed.setPrefetchEnabled(false)
+        // The portrait was allowed at submission, then revoked before its queued disk work began.
+        let portrait = Self.uid("queued-portrait")
+        let file = cache.diskURL(for: portrait)
+        try Data("unreadable".utf8).write(to: file)
+        for grants in [1, 2] {
+            let checks = Counter()
+            let image = await feed.cachedDecoded(for: portrait) {
+                checks.increment()
+                return checks.value() <= grants
+            }
+            #expect(image == nil)
+            #expect(FileManager.default.fileExists(atPath: file.path), "Opening a broken file would have removed it")
+        }
+        cache.storeToDisk(Self.pngData(width: 24, height: 24), for: portrait)
+        #expect(await feed.cachedDecoded(for: portrait) != nil)
         let stopped = feed.beginVisibleThumbnailAccess(for: duplicate)
         #expect(await feed.cachedDecoded(for: duplicate, access: stopped) != nil)
         await feed.stopPrefetchAndWait()
@@ -4805,6 +4820,26 @@ struct ThumbnailFeedCoreTests {
         #expect(feed.memoryDecoded(for: present) == nil)
         #expect(await Self.backgroundDecoded(feed, missing) == nil)
 
+        let diskChecks = Counter()
+        #expect(
+            cache.diskData(
+                for: present,
+                ifAllowed: {
+                    diskChecks.increment()
+                    return true
+                }) != nil)
+        let checks = Counter()
+        guard
+            case .missing = await feed.backgroundThumbnailDecodeResult(
+                for: present, pixels: 16,
+                mayDecode: {
+                    checks.increment()
+                    return checks.value() <= diskChecks.value()
+                })
+        else {
+            Issue.record("A reader whose access ended during the disk read must not decode the preview")
+            return
+        }
         cache.storeToDisk(Data("invalid preview".utf8), for: present)
         guard case .undecodable(let ordinary) = await feed.backgroundThumbnailDecodeResult(for: present, pixels: 16)
         else {
@@ -4821,6 +4856,22 @@ struct ThumbnailFeedCoreTests {
         }
         let version = try #require(rejected)
         #expect(feed.analysisThumbnailPreviewVersion(for: present) == version)
+        // Let the first read, decode and version lookup start. The permission ends during that lookup.
+        // Decrypting the replacement during the second read would remove it.
+        let file = cache.diskURL(for: present)
+        let replacementBlob = Data("unreadable".utf8)
+        let versionChecks = Counter()
+        let lastGrant = diskChecks.value() + 2
+        _ = await feed.backgroundThumbnailDecodeResult(
+            for: present, pixels: 16, identifyRejectedPreview: true,
+            mayDecode: {
+                versionChecks.increment()
+                if versionChecks.value() == lastGrant {
+                    do { try replacementBlob.write(to: file, options: .atomic) } catch { Issue.record(error) }
+                }
+                return versionChecks.value() <= lastGrant
+            })
+        #expect((try? Data(contentsOf: file)) == replacementBlob)
         cache.storeToDisk(Self.pngData(width: 12, height: 24), for: present)
         let replacement = try #require(feed.analysisThumbnailPreviewVersion(for: present))
         #expect(replacement != version)

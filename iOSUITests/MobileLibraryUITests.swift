@@ -60,6 +60,7 @@ final class MobileLibraryUITests: XCTestCase {
         app = UITestApplication.make()
         app.launchArguments += [
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesIntroductionUpdate",
+            "-EncryptedMemoriesSmartCollectionsFixture",
             "-EncryptedMemoriesIntroductionReset", "-EncryptedMemoriesRunningBackupFixture",
             "-AppleLanguages", "(de)", "-AppleLocale", "de_AT",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
@@ -73,7 +74,18 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertEqual(title.label, "Sammlungen, neu geordnet")
         XCTAssertTrue(app.staticTexts["Neu in dieser Version"].exists)
         title.swipeLeft()
-        let picture = app.scrollViews["introduction.picture.1"]
+        let people = app.scrollViews["introduction.picture.1"]
+        XCTAssertTrue(people.waitForHostedExistence())
+        XCTAssertTrue(people.staticTexts["Benötigt die intelligente Suche."].waitForHostedExistence())
+        let faces = people.switches["smartsearch.faces"]
+        XCTAssertTrue(faces.waitForHostedExistence())
+        XCTAssertEqual(faces.value as? String, "0")
+        if !faces.isHittable { people.swipeUp() }
+        faces.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(wait(for: faces, "value == '1'"))
+        XCTAssertTrue(people.staticTexts["Benötigt die intelligente Suche."].exists)
+        next.tap()
+        let picture = app.scrollViews["introduction.picture.2"]
         XCTAssertTrue(picture.waitForHostedExistence())
         let copy = picture.staticTexts["Identische Fotos auf einmal zusammenführen, ähnliche selbst vergleichen."]
         XCTAssertTrue(copy.waitForHostedExistence())
@@ -130,8 +142,14 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(people.waitForHostedExistence())
         XCTAssertEqual(people.label, "Personen und intelligente Sammlungen")
         let detail = app.scrollViews["introduction.picture.1"]
-        let recognition = NSPredicate(format: "label CONTAINS %@", "Gesichter auf deinem Gerät")
-        XCTAssertTrue(detail.staticTexts.matching(recognition).firstMatch.waitForHostedExistence())
+        XCTAssertTrue(detail.staticTexts["Gruppiere Fotos nach Personen."].waitForHostedExistence())
+        XCTAssertFalse(detail.staticTexts["Benötigt die intelligente Suche."].exists)
+        let recognition = detail.switches["smartsearch.faces"]
+        XCTAssertTrue(recognition.waitForHostedExistence())
+        XCTAssertEqual(recognition.value as? String, "0")
+        if !recognition.isHittable { detail.swipeUp() }
+        recognition.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(wait(for: recognition, "value == '1'"))
         next.tap()
         XCTAssertTrue(app.staticTexts["introduction.title.2"].waitForHostedExistence())
         next.tap()

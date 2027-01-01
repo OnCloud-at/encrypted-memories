@@ -24,6 +24,7 @@ import Vision
         private let strayFile: String?
         private(set) var downloads = 0
         private var blocksNext = false
+        private let entry = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         private var blocked = false
         private var release: CheckedContinuation<Void, Never>?
         private var cancelledWhileBlocked = false
@@ -56,6 +57,7 @@ import Vision
                             guard !cancelledWhileBlocked else { return true }
                             blocked = true
                             release = continuation
+                            entry.continuation.yield()
                             return false
                         }
                         if resumeNow { continuation.resume() }
@@ -96,6 +98,7 @@ import Vision
 
         /// Holds the next download until `releaseBlockedDownload()`.
         func blockNextDownload() { lock.withLock { blocksNext = true } }
+        func waitForBlockedDownload() async { for await _ in entry.stream { break } }
         var isBlocked: Bool { lock.withLock { blocked } }
         func releaseBlockedDownload() {
             let continuation = lock.withLock {
@@ -1643,6 +1646,7 @@ import Vision
             makeFaceAnalyzer: { _ in analyzer })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         let index = try #require(harness.faces)
+        index.access.enable()
         await index.open()
         let store = try #require(await index.store)
         let detected = try #require(try await analyzer.faces(in: photo, check: {}))
@@ -1745,6 +1749,129 @@ import Vision
         await index.close()
     }
 
+    @Test func anExistingSmartSearchAccountDoesNotStartFaceRecognition() async throws {
+        let payload = Data("model".utf8)
+        let local = localModelEntry()
+        let (face, url) = faceEntry(payload: payload)
+        let photo = uid("portrait")
+        let native = RecordingNativeSearch(results: [photo])
+        let harness = try makeHarness(
+            catalog: .init(entries: [local, face]), payloads: [url: payload], assets: [photo], nativeSearch: native,
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        try harness.stateStore.save(.init(isEnabled: true, selectedModelID: local.id))
+        await harness.lifecycle.start()
+        await harness.lifecycle.noteConditionsChanged()
+        _ = await harness.lifecycle.performBackgroundCatchUp()
+        await harness.faces?.installation?.value
+        #expect(harness.transport.downloadCount == 0)
+        #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+        #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text) == [photo])
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
+        _ = await harness.lifecycle.performBackgroundCatchUp()
+        await harness.faces?.installation?.value
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        let recognized = try #require(try await harness.lifecycle.people(in: photo).first)
+        let person = try #require(try await harness.lifecycle.person(recognized.person))
+        try await harness.lifecycle.editPerson(.update(person, [.name("Mila")]))
+        let overview = try await harness.lifecycle.peopleDirectory()
+        let detail = try await harness.lifecycle.personDetail(person.id)
+        let info = try await harness.lifecycle.photoPeople(photo)
+        let suggestions = try await harness.lifecycle.peopleSearchSuggestions(query: "Mila")
+        #expect(suggestions.presented?.first?.id == person.id)
+        let oldSession = try #require(await harness.lifecycle.currentSnapshot().peopleSession)
+        let names = try await harness.lifecycle.queryMatches("Mila", scope: .all, limit: 1)
+        let previousNames = try #require(names.names)
+        await harness.lifecycle.setFaceRecognition(false, intent: 2)
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
+        #expect(overview.visible.isEmpty && detail.presented == nil)
+        #expect(info.presented == nil && suggestions.presented == nil && !previousNames.valid)
+        #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text) == [photo])
+        await harness.lifecycle.setFaceRecognition(true, intent: 3)
+        await #expect(throws: FaceStoreError.unavailable) {
+            try await harness.lifecycle.editPerson(.update(person, [.name("Old")]), session: oldSession)
+        }
+        #expect(try await harness.lifecycle.person(person.id)?.details.name == "Mila")
+        #expect(try await harness.lifecycle.people(in: photo).first?.person == person.id)
+        #expect(detail.presented == nil && info.retainedMembers(identifiedBy: \.person).isEmpty)
+        #expect(harness.transport.downloadCount == 1)
+        let active = try await harness.lifecycle.photoPeople(photo)
+        // The second tap reaches the lifecycle first. It still retires all earlier reads.
+        await harness.lifecycle.setFaceRecognition(true, intent: 5)
+        await harness.lifecycle.setFaceRecognition(false, intent: 4)
+        #expect(active.retainedMembers(identifiedBy: \.person).isEmpty)
+        #expect(try await harness.lifecycle.people(in: photo).first?.person == person.id)
+        await harness.lifecycle.setFaceRecognition(false, intent: 6)
+        // Only People must wait for the full list before removing the old photo.
+        harness.assets.setSnapshot(.init(uids: [], isAuthoritative: true, isAuthoritativeForFaces: false))
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(try await harness.faces?.read { try $0.analyzedPhotos() } == [photo])
+        await harness.lifecycle.shutdown()
+
+        let restarted = try makeHarness(
+            catalog: .init(entries: [local, face]), payloads: [:], assets: [], root: harness.layout.rootDirectory,
+            nativeSearch: native, makeFaceAnalyzer: { _ in throw FaceStoreError.unavailable })
+        restarted.governor.set(false)
+        await restarted.lifecycle.start()
+        _ = await restarted.lifecycle.performBackgroundCatchUp()
+        #expect(try await restarted.faces?.read { try $0.analyzedPhotos().isEmpty } == true)
+        #expect(restarted.transport.downloadCount == 0)
+        await restarted.lifecycle.shutdown()
+    }
+
+    @Test func switchingFacesOffJoinsOnlyRecognitionAndDiscardsLateAnalysis() async throws {
+        let payload = Data("model".utf8)
+        let local = localModelEntry()
+        let (face, url) = faceEntry(payload: payload)
+        let photo = uid("portrait")
+        let held = ContinuationGate()
+        let calls = CommitCounter()
+        let harness = try makeHarness(
+            catalog: .init(entries: [local, face]), payloads: [url: payload], assets: [photo],
+            nativeSearch: RecordingNativeSearch(results: [photo]),
+            makeFaceAnalyzer: { model in
+                OneFaceAnalyzer(version: .init(detectorRevision: "r", model: model.entry.descriptor)) {
+                    calls.increment()
+                    await held.wait()
+                }
+            })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let lifecycle = harness.lifecycle
+        await lifecycle.start()
+        await lifecycle.setFaceRecognition(true, intent: 1)
+        #expect(try harness.stateStore.load()?.isEnabled == false)
+        #expect(harness.transport.downloadCount == 0)
+        harness.transport.blockNextDownload()
+        await lifecycle.enable(with: local.id)
+        await harness.transport.waitForBlockedDownload()
+        await lifecycle.setFaceRecognition(false, intent: 2)
+        #expect(!harness.transport.isBlocked)
+        #expect(await lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(try await lifecycle.searchUIDs("receipt", scope: .text) == [photo])
+        await lifecycle.setFaceRecognition(true, intent: 3)
+        await held.waitForEntry()
+        let snapshots = await lifecycle.snapshots()
+        let stop = Task { await lifecycle.setFaceRecognition(false, intent: 4) }
+        for await state in snapshots where state.faceIntent == 4 {
+            #expect(state.peopleSession == nil)
+            break
+        }
+        let waiting = await lifecycle.snapshots()
+        let restart = Task { await lifecycle.setFaceRecognition(true, intent: 5) }
+        for await state in waiting where state.faceIntent == 5 {
+            #expect(state.peopleSession == nil)
+            break
+        }
+        held.release()
+        await stop.value
+        await restart.value
+        #expect(await lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(calls.value == 2, "The late result must not have marked this photo as completed")
+        #expect(try await lifecycle.people(in: photo).count == 1)
+        await lifecycle.shutdown()
+    }
+
     @Test func aPendingFaceDownloadKeepsCompletedNativeWorkBelowFullProgress() async throws {
         let runtime = LibraryRuntimeState()
         let attempts = CommitCounter()
@@ -1764,6 +1891,7 @@ import Vision
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         runtime.update { $0.memoryPressure = .critical }
         await harness.lifecycle.start()
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
         await harness.lifecycle.enable(with: local.id)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(native.indexCount > 0)
@@ -1790,6 +1918,7 @@ import Vision
         let inventory = MLAssetInventorySnapshot.authoritative([uid("a")])
         // test-rule-exception: The instant anchors both requests. The test never waits or measures elapsed time.
         let start = ContinuousClock.now
+        index.access.enable()
         await index.open(now: start)
         await index.removeMissingPhotos(from: inventory, library: 0) { inventory }
         func request() async -> FaceIndex.Need {
@@ -1838,6 +1967,7 @@ import Vision
         }
         _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
         let faces = try #require(harness.faces)
+        faces.access.enable()
         await faces.open()
         let store = try #require(await faces.store)
         let first = photos[0]
@@ -1847,7 +1977,7 @@ import Vision
         let person = try #require(try store.faces(in: first).first?.person)
 
         harness.governor.set(false)
-        try harness.stateStore.save(.init(isEnabled: true))
+        try harness.stateStore.save(.init(isEnabled: true, faceRecognitionEnabled: true))
         await harness.lifecycle.start()
         harness.governor.set(true)
         let catchUp = Task { await harness.lifecycle.performBackgroundCatchUp() }
@@ -1890,6 +2020,7 @@ import Vision
         #expect(!FileManager.default.fileExists(atPath: beforeRecovery.layout.faceDatabaseURL.path))
 
         beforeRecovery.governor.set(false)
+        await beforeRecovery.lifecycle.setFaceRecognition(true, intent: 1)
         await beforeRecovery.lifecycle.enable(with: search.id)
         #expect(await beforeRecovery.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(beforeRecovery.transport.downloadCount == 1)
@@ -2250,6 +2381,8 @@ import Vision
         await #expect(throws: FaceStoreError.unavailable) { _ = try await pendingEdit.value }
         let failed = await harness.lifecycle.currentSnapshot()
         #expect(!failed.isEnabled && failed.removal == .pending)
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
+        #expect(await harness.lifecycle.currentSnapshot().peopleSession == nil)
         #expect(!failed.isOff && !failed.canBeTurnedOn)
         #expect(failed.settingsSwitchDisabled(isStarting: false))
         #expect(MLSmartSearchPresentation(snapshot: failed).canRetry)
@@ -2299,6 +2432,7 @@ import Vision
         let faces = try #require(harness.faces)
         if rest == .zero {
             let dbURL = harness.layout.faceDatabaseURL
+            faces.access.enable()
             try FileManager.default.createDirectory(at: dbURL, withIntermediateDirectories: true)
             await faces.open()
             #expect(await faces.store == nil)
@@ -2354,6 +2488,7 @@ import Vision
             #expect(harness.transport.downloadCount == 0)
         }
         await harness.lifecycle.start()
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
         // The first face may own the heavy permit before the search session finishes loading.
         let enabling = Task { await harness.lifecycle.enable(with: search.id) }
         await checked.waitForEntry()
@@ -2383,6 +2518,7 @@ import Vision
             })
         defer { try? FileManager.default.removeItem(at: gated.layout.rootDirectory) }
         let index = try #require(gated.faces)
+        index.access.enable()
         let installer = MLModelInstaller(layout: gated.layout, transport: gated.transport)
         let record = try await installer.install(face) { _ in }
         let folder = gated.layout.installDirectory(for: face.id, revision: record.revision)
@@ -2468,6 +2604,7 @@ import Vision
         let faces = try #require(harness.faces)
         _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
         await harness.lifecycle.start()
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
         await harness.lifecycle.enable(with: search.id)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
         #expect(try await harness.lifecycle.peopleDirectory().progress == 1)
@@ -3362,21 +3499,35 @@ import Vision
         let local = localModelEntry()
         let assets = [uid("a"), uid("b"), uid("c")]
         let nativeOnly = assets[0]
-        let nativeSearch = RecordingNativeSearch(results: [nativeOnly])
+        let reported = ContinuationGate()
+        let nativeSearch = RecordingNativeSearch(results: [nativeOnly], afterProgressReport: { await reported.wait() })
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [local]),
             payloads: [:],
             assets: assets,
-            nativeSearch: nativeSearch
+            nativeSearch: nativeSearch, makeFaceAnalyzer: { _ in throw FaceStoreError.unavailable }
         )
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
 
         await harness.lifecycle.start()
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
         await harness.lifecycle.enable(with: local.id)
 
-        #expect(await waitUntil { Set(nativeSearch.indexedUIDs) == Set(assets) })
-        // The aggregate state publishes after the native backend records its last item.
-        #expect(await waitUntil { await harness.lifecycle.currentSnapshot().isSearchAvailable })
+        await reported.waitForEntry()
+        // The last counter arrives before the library reconciliation can finish.
+        for await state in await harness.lifecycle.snapshots() {
+            if case .indexing(let progress) = state.indexingState, progress.settledWorkUnits == assets.count { break }
+        }
+        await harness.lifecycle.setFaceRecognition(false, intent: 2)
+        let reconciling = await harness.lifecycle.currentSnapshot()
+        let presentation = MLSmartSearchPresentation(snapshot: reconciling)
+        #expect(!presentation.presentsAsReady)
+        #expect(presentation.progressFraction != 1)
+        #expect(!reconciling.permitsAutomaticSuggestionMetadata)
+        reported.release()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(nativeSearch.indexCount == 1, "Turning faces off must keep the completed text recognition")
+        #expect(Set(nativeSearch.indexedUIDs) == Set(assets))
         let snapshot = await harness.lifecycle.currentSnapshot()
         #expect(snapshot.isEnabled)
         #expect(snapshot.selectedModelID == local.id)
@@ -3389,6 +3540,7 @@ import Vision
             Issue.record("native-only indexing must reach the aggregate ready state")
         }
         #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text, limit: 5) == [nativeOnly])
+        await harness.lifecycle.shutdown()
     }
 
     @Test func nativeReconciliationIsRefusedWhenTheInventoryStopsBeingAuthoritativeDuringThePass() async throws {
@@ -3804,6 +3956,7 @@ import Vision
         _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
         harness.governor.set(false)
         await harness.lifecycle.start()
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
         await harness.lifecycle.enable(with: entry.id)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(harness.provider.embedder.totalCalls == 0)
@@ -4264,7 +4417,13 @@ import Vision
             })
         #expect(harness.storeProvider.store.count(for: entryA.descriptor) == assets.count)
 
-        await harness.lifecycle.select(entryB.id)
+        harness.transport.blockNextDownload()
+        let change = Task { await harness.lifecycle.select(entryB.id) }
+        await harness.transport.waitForBlockedDownload()
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
+        harness.transport.releaseBlockedDownload()
+        await change.value
+        #expect(try harness.stateStore.load()?.faceRecognitionEnabled == true)
         #expect(await waitForCompleteIndex(harness, total: assets.count))
 
         #expect(harness.storeProvider.store.count(for: entryA.descriptor) == 0)
@@ -5275,7 +5434,7 @@ import Vision
                 selectedModelID: entryB.id,
                 activatedRevision: nil,
                 activatedDescriptor: entryA.descriptor,
-                pendingOperation: .switchModel(from: entryA.id, to: entryB.id)
+                pendingOperation: .switchModel(from: entryA.id, to: entryB.id), faceRecognitionEnabled: true
             ))
 
         let harness = try makeHarness(
@@ -5296,6 +5455,7 @@ import Vision
             try #require(try harness.stateStore.load()?.pendingOperation == nil)
         }
         #expect(await waitForCompleteIndex(harness, total: assets.count))
+        #expect(try harness.stateStore.load()?.faceRecognitionEnabled == true)
         #expect(harness.storeProvider.store.count(for: entryA.descriptor) == 0)
         #expect(harness.storeProvider.store.count(for: entryB.descriptor) == assets.count)
         #expect(
@@ -5407,6 +5567,8 @@ import Vision
             #expect(controller.presentation.statusText == message)
         }
         // Freeing space while the switch reads Off must not restart the discarded request.
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
+        #expect(!(await harness.lifecycle.currentSnapshot()).faceRecognitionEnabled)
         flaky.setFailing(false)
         await harness.lifecycle.noteConditionsChanged()
         await harness.lifecycle.noteSettingsVisible()
@@ -5417,14 +5579,42 @@ import Vision
         #expect(try flaky.load() == nil)
         try #require(!(await harness.lifecycle.currentSnapshot()).isEnabled)
 
+        // A failed off is a veto even when the master switch is still off.
+        await harness.lifecycle.setFaceRecognition(true, intent: 2)
+        flaky.setFailing(true)
+        await harness.lifecycle.setFaceRecognition(false, intent: 3)
+        #expect(try flaky.load()?.faceRecognitionEnabled == true)
+        flaky.setFailing(false)
         await turnOn()
         await harness.lifecycle.awaitRecommendedStart()
         #expect(try flaky.load()?.isEnabled == true)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(await harness.lifecycle.currentSnapshot().peopleSession == nil)
         #expect(harness.provider.embedder.totalCalls == assets.count)
         #expect(Set(native.indexedUIDs) == Set(assets))
-        #expect(FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+        #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
         #expect(try flaky.load()?.selectedModelID == entryA.id)
+        await harness.lifecycle.setFaceRecognition(false, intent: 4)
+        await harness.lifecycle.setFaceRecognition(true, intent: 5)
+        #expect(await harness.lifecycle.currentSnapshot().peopleSession != nil)
+        flaky.setFailing(true)
+        await harness.lifecycle.setFaceRecognition(false, intent: 6)
+        let failed = await harness.lifecycle.currentSnapshot()
+        #expect(failed.peopleSession == nil && failed.faceSaveFailed)
+        #expect(!MLSmartSearchPresentation(snapshot: failed).canRetry)
+        #expect(try flaky.load()?.faceRecognitionEnabled == true)
+        flaky.setFailing(false)
+        await harness.lifecycle.setFaceRecognition(false, intent: 7)
+        let saved = await harness.lifecycle.currentSnapshot()
+        #expect(saved.failure == nil && !saved.faceSaveFailed)
+        #expect(try flaky.load()?.faceRecognitionEnabled == false)
+        let builds = harness.provider.builtCount
+        flaky.setFailing(true)
+        await harness.lifecycle.setFaceRecognition(true, intent: 8)
+        flaky.setFailing(false)
+        await harness.lifecycle.retry()
+        #expect(harness.provider.builtCount == builds)
+        #expect(await harness.lifecycle.currentSnapshot().peopleSession == nil)
         await harness.lifecycle.shutdown()
     }
 
@@ -5553,6 +5743,8 @@ import Vision
         try Data("not-json".utf8).write(to: harness.layout.stateFileURL)
 
         await harness.lifecycle.start()
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
+        #expect(try Data(contentsOf: harness.layout.stateFileURL) == Data("not-json".utf8))
 
         let snapshot = await harness.lifecycle.currentSnapshot()
         let status = MLSmartSearchPresentation(snapshot: snapshot)

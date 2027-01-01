@@ -39,6 +39,19 @@ public struct PeoplePortrait: View {
             }
     }
 
+    /// Bind the reader to the session that showed the face, even across a quick off and on.
+    @MainActor public static func reader(
+        for search: MLSmartSearchController?,
+        load: @escaping @MainActor (PhotoUID, @escaping @Sendable () -> Bool) async -> CGImage?
+    ) -> PeopleThumbnail {
+        let permission = search?.portraitAccess
+        return { [weak search] uid in
+            guard let permission, permission === search?.portraitAccess, !Task.isCancelled else { return nil }
+            let image = await load(uid, { permission.valid })
+            return permission === search?.portraitAccess ? image : nil
+        }
+    }
+
     @MainActor public static func image(of face: StoredFace, thumbnail: PeopleThumbnail) async -> CGImage? {
         guard let image = await thumbnail(face.uid), !Task.isCancelled else { return nil }
         let width = CGFloat(image.width)

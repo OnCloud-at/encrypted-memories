@@ -27,7 +27,10 @@ public struct MLScopedArtifactAccess: Sendable {
 @Observable
 public final class MLSmartSearchController {
     public private(set) var snapshot: MLSmartSearchSnapshot = .disabled
-    public var allowsPeople: Bool { snapshot.isEnabled && snapshot.removal == .none }
+    public var allowsPeople: Bool { snapshot.peopleSession != nil && !faceSwitch.pending }
+    package var portraitAccess: MLNameRevision? { allowsPeople ? snapshot.faceAccess?.presentation : nil }
+    private var faceSwitch = MLSmartSearchStartSwitch()
+    public var faceRecognitionEnabled: Bool { faceSwitch.value(snapshot.faceRecognitionEnabled) }
     /// Identifies a new answer across controllers. A repeated pause with the same stored results needs no reread.
     @ObservationIgnored public private(set) var snapshotRevision: UInt64 = 0
     private static var lastRevision: UInt64 = 0
@@ -75,7 +78,9 @@ public final class MLSmartSearchController {
     }
 
     func apply(_ snapshot: MLSmartSearchSnapshot) {
+        guard snapshot.faceIntent >= self.snapshot.faceIntent else { return }
         startSwitch.apply(snapshot)
+        faceSwitch.apply(intent: snapshot.faceIntent)
         let changed = snapshot != self.snapshot
         if case .waiting = snapshot.indexingState, !changed { return }
         Self.lastRevision &+= 1
@@ -87,6 +92,11 @@ public final class MLSmartSearchController {
     }
 
     // MARK: - Intents (fire-and-forget into the lifecycle actor)
+
+    public func setFaceRecognition(_ enabled: Bool) {
+        let intent = faceSwitch.request(on: enabled)
+        Task { [lifecycle] in await lifecycle.setFaceRecognition(enabled, intent: intent) }
+    }
 
     /// Turns Smart Search on with the model that suits the device language; it downloads without asking.
     public func enableRecommended(preferredLanguages: [String] = Locale.preferredLanguages) {

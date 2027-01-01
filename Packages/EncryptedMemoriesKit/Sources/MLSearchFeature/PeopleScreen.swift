@@ -29,13 +29,15 @@ public struct PeopleScreen: View {
     private let thumbnail: PeopleThumbnail
     private let open: (FacePerson) -> Void
     private let openSettings: () -> Void
+    private let search: MLSmartSearchController?
     @State private var network = NetworkMonitor.shared
 
     public init(
-        model: PeopleModel, thumbnail: @escaping PeopleThumbnail,
+        model: PeopleModel, search: MLSmartSearchController?, thumbnail: @escaping PeopleThumbnail,
         openSettings: @escaping () -> Void, open: @escaping (FacePerson) -> Void
     ) {
         self.model = model
+        self.search = search
         self.thumbnail = thumbnail
         self.open = open
         self.openSettings = openSettings
@@ -48,8 +50,15 @@ public struct PeopleScreen: View {
     }
 
     public var body: some View {
+        let session = PeopleModel.sourceID(search)
         Group {
-            if let directory = model.directory {
+            if session == nil {
+                ContentUnavailableView {
+                    Label(title, systemImage: "person.2")
+                } actions: {
+                    Button(L10n.string("action.open_settings"), action: openSettings)
+                }
+            } else if let directory = model.directory {
                 content(directory)
             } else if model.failed {
                 ContentUnavailableView {
@@ -60,6 +69,12 @@ public struct PeopleScreen: View {
             }
         }
         .navigationTitle(title)
+        .onChange(of: session) {
+            showsHidden = false
+            selecting = false
+            selection.removeAll()
+            dragged = nil
+        }
         .onChange(of: withdrawnSelection) { _, withdrawn in
             for id in withdrawn { selection[id] = nil }
         }

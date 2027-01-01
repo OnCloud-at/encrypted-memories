@@ -1763,8 +1763,8 @@ import TimelineCore
             }
         }
 
-        /// A controller that has no model and never indexes: the scheduler only compares its identity.
-        @MainActor private static func makeController() throws -> MLSmartSearchController {
+        /// A controller that has no model and never indexes.
+        @MainActor static func makeController() throws -> MLSmartSearchController {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "scheduler-controller-\(UUID().uuidString)", isDirectory: true)
             let layout = MLModelInstallLayout(rootDirectory: root)

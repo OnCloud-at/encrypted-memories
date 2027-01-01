@@ -40,6 +40,26 @@ enum SmartSearchSettingsPolicy {
     }
 }
 
+public struct FaceRecognitionSwitch: View {
+    private let controller: MLSmartSearchController
+
+    public init(controller: MLSmartSearchController) { self.controller = controller }
+
+    public var body: some View {
+        let snapshot = controller.snapshot
+        Toggle(
+            L10n.string("people.recognition"),
+            isOn: Binding(get: { controller.faceRecognitionEnabled }, set: controller.setFaceRecognition)
+        )
+        .toggleStyle(.switch)
+        .disabled(!snapshot.isSupported || !snapshot.hasRestoredState || snapshot.removal != .none)
+        .accessibilityIdentifier("smartsearch.faces")
+        if snapshot.faceSaveFailed, snapshot.removal == .none {
+            Text(L10n.string("people.failed")).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// Shared Smart Search settings for macOS, iOS and iPadOS.
 public struct SmartSearchSettingsSection: View {
     private let controller: MLSmartSearchController
@@ -66,6 +86,8 @@ public struct SmartSearchSettingsSection: View {
             }
             .disabled(snapshot.settingsSwitchDisabled(isStarting: isStarting))
             .accessibilityIdentifier("smartsearch.toggle")
+
+            FaceRecognitionSwitch(controller: controller)
 
             if content != .unsupported, let notice = SmartSearchSettingsPolicy.pauseNotice(snapshot.mlFeature) {
                 Text(notice)

@@ -240,6 +240,10 @@ public actor MLSmartSearchLifecycle {
     /// Orders switch-on and switch-off intents: hosts number them, and an older one than the last applied one is
     /// ignored, because separate intent tasks may reach the actor in any order.
     private var startIntentSequence: UInt64 = 0
+    private var faceIntent: UInt64 = 0
+    /// A failed off keeps the saved choice visible, but a later master start cannot grant it.
+    private var faceSaveFailed = false
+    private var stoppingFaces: Task<Void, Never>?
     private var recommendedStartTask: Task<Void, Never>?
     /// The model whose download runs now, so choosing another first model can stop it.
     private var hostedDownloads: [UUID: (generation: UInt64, owner: Task<MLModelInstallRecord, Error>)] = [:]
@@ -315,13 +319,20 @@ public actor MLSmartSearchLifecycle {
 
     /// All public reads and edits go through the lifecycle. A pending purge also closes access
     /// when its journal write failed and Settings offers Retry.
-    private var allowsPeople: Bool {
+    private var allowsSearch: Bool {
         persistent.isEnabled && !isShutDown && persistent.pendingOperation != .purge
     }
 
+    private var faceSession: FaceRecognitionAccess.Session? {
+        allowsSearch ? deps.faces?.access.session : nil
+    }
+
+    private var allowsPeople: Bool { faceSession != nil }
+
     public func peopleChanges() async -> AsyncStream<Void>? {
-        guard allowsPeople else { return nil }
-        return await deps.faces?.changes()
+        guard let permission = faceSession else { return nil }
+        let changes = await deps.faces?.changes()
+        return permission.work.isClosed ? nil : changes
     }
 
     private func notifyPeople() {
@@ -369,12 +380,12 @@ public actor MLSmartSearchLifecycle {
             @Sendable (SQLiteFaceStore, MLAssetInventorySnapshot, Set<PhotoUID>, Double?, MLNameRevision)
             throws -> Result
     ) async throws -> Result {
-        guard allowsPeople, let faces = deps.faces else { throw FaceStoreError.unavailable }
+        guard let permission = faceSession, let faces = deps.faces else { throw FaceStoreError.unavailable }
         let session = sessionGeneration
         let library = libraryGeneration
         let model = catalog.faceModel
         let inventory = await deps.assetsProvider()
-        guard allowsPeople, session == sessionGeneration, library == libraryGeneration else {
+        guard !permission.work.isClosed, session == sessionGeneration, library == libraryGeneration else {
             throw FaceStoreError.changed
         }
         let photos: Set<PhotoUID>
@@ -386,9 +397,10 @@ public actor MLSmartSearchLifecycle {
         }
         let currentRevision = readablePeopleRevision()
         let progress = includeProgress ? await faces.progress(for: library, model: model, inventory: inventory) : nil
-        guard allowsPeople, session == sessionGeneration else { throw FaceStoreError.changed }
+        guard !permission.work.isClosed, session == sessionGeneration else { throw FaceStoreError.changed }
         let outcome = try await faces.read { store in
             Swift.Result {
+                guard !permission.work.isClosed else { throw FaceStoreError.changed }
                 try store.observe(currentRevision) { [weak faces] in
                     Task { await faces?.notifyObservers() }
                 }
@@ -396,7 +408,7 @@ public actor MLSmartSearchLifecycle {
             }
         }
         let current = await deps.assetsProvider()
-        guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
+        guard !permission.work.isClosed, session == sessionGeneration, library == libraryGeneration,
             currentRevision === peopleRevision, currentRevision.valid, model == catalog.faceModel, inventory == current
         else { throw FaceStoreError.changed }
         guard let result = try outcome?.get() else { throw FaceStoreError.unavailable }
@@ -404,6 +416,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     public func peopleDirectory(retaining previous: PeopleDirectory? = nil) async throws -> PeopleDirectory {
+        guard let permission = faceSession else { throw FaceStoreError.unavailable }
         let model = catalog.faceModel
         let status: PeopleDirectory.Availability
         if let model {
@@ -411,7 +424,7 @@ public actor MLSmartSearchLifecycle {
         } else {
             status = .unavailable
         }
-        guard model == catalog.faceModel else { throw FaceStoreError.changed }
+        guard !permission.work.isClosed, model == catalog.faceModel else { throw FaceStoreError.changed }
         let library = libraryGeneration
         let checkpoint = lastFaceStep?.directoryCheckpoint.map {
             SQLiteFaceStore.DirectoryCheckpoint(library: library, bucket: $0)
@@ -443,8 +456,9 @@ public actor MLSmartSearchLifecycle {
     }
 
     public func peopleSearchSuggestions(query: String) async throws -> PeopleRead<[PeopleSearchToken]> {
-        try await readPeople { store, _, photos, _, revision in
-            try PeopleRead(store.nameSuggestions(in: photos, query: query), revision: revision)
+        let access = faceSession?.presentation
+        return try await readPeople { store, _, photos, _, revision in
+            try PeopleRead(store.nameSuggestions(in: photos, query: query), revision: revision, access: access)
         }
     }
 
@@ -454,6 +468,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func personDetail(_ id: FacePersonID, includingEmpty: Bool) async throws -> PeopleRead<PersonPhotos> {
+        guard allowsPeople else { throw FaceStoreError.unavailable }
         let access = access(to: id)
         return try await readPeople { store, inventory, photos, _, revision in
             let minimum = includingEmpty ? 0 : 1
@@ -475,10 +490,11 @@ public actor MLSmartSearchLifecycle {
     }
 
     public func photoPeople(_ uid: PhotoUID) async throws -> PeopleRead<[FaceInPhoto]> {
+        let access = faceSession?.presentation
         var read = try await readPeople { store, inventory, photos, _, revision in
             try PeopleRead(
                 photos.contains(uid) ? store.faces(in: uid, complete: true) : [],
-                revision: revision, isAuthoritative: inventory.isAuthoritativeForFaces)
+                revision: revision, isAuthoritative: inventory.isAuthoritativeForFaces, access: access)
         }
         read.visibility = visibility(for: (read.current ?? []).lazy.map(\.person))
         return read
@@ -496,22 +512,25 @@ public actor MLSmartSearchLifecycle {
     }
 
     public func mergeCandidates(for person: FacePerson) async throws -> PeopleRead<[FacePerson]> {
-        try await readPeople { store, _, photos, _, revision in
+        let access = faceSession?.presentation
+        return try await readPeople { store, _, photos, _, revision in
             try PeopleRead(
                 store.mergeCandidates(for: person, among: store.directory(in: photos, revision: revision).people),
-                revision: revision)
+                revision: revision, access: access)
         }
     }
 
     @discardableResult
-    public func editPerson(_ edit: PersonEdit) async throws -> PersonCorrection? {
+    public func editPerson(_ edit: PersonEdit, session expected: UUID? = nil) async throws -> PersonCorrection? {
         let session = sessionGeneration
         let library = libraryGeneration
-        guard allowsPeople, let faces = deps.faces, let store = await faces.store else {
+        guard let permission = faceSession, expected == nil || expected == permission.id,
+            let faces = deps.faces, let store = await faces.store
+        else {
             throw FaceStoreError.unavailable
         }
         let inventory = await deps.assetsProvider()
-        guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
+        guard !permission.work.isClosed, session == sessionGeneration, library == libraryGeneration,
             inventory.isAuthoritativeForFaces
         else { throw FaceStoreError.unavailable }
         // No suspension between validating this library and committing the edit.
@@ -724,6 +743,10 @@ public actor MLSmartSearchLifecycle {
         )
         snapshot.nativeResultsGeneration = lastNativeProgress?.generation
         snapshot.hasEnqueuedInventory = enqueuedInventory != nil
+        snapshot.faceIntent = faceIntent
+        snapshot.faceRecognitionEnabled = persistent.faceRecognitionEnabled == true
+        snapshot.faceSaveFailed = faceSaveFailed
+        snapshot.faceAccess = faceSession
         return snapshot
     }
 
@@ -761,6 +784,7 @@ public actor MLSmartSearchLifecycle {
             return
         }
         // Publish the saved choice before any work can suspend.
+        restoreFaceRecognition()
         phase = persistent.isEnabled ? .selectingModel : .disabled
         indexingState = persistent.isEnabled && nativeStartPending ? .waiting(aggregateProgress()) : .idle
         emit()
@@ -824,11 +848,11 @@ public actor MLSmartSearchLifecycle {
         isShutDown = true
         storageRecoveryTask?.cancel()
         storageRecoveryTask = nil
-        peopleRevision.invalidate()
-        revokeAllPeopleAccess()
+        revokeFaceRecognition()
         resumeStateRestoreWaiters()
         begin(nil)
         recommendedStartTask?.cancel()
+        await stoppingFaces?.value
         await stopActivations()
         await stopCatalogRefreshLoop()
         await stopIndexing()
@@ -842,6 +866,61 @@ public actor MLSmartSearchLifecycle {
     }
 
     // MARK: - Intents
+
+    /// Saving this preference never starts Smart Search.
+    func setFaceRecognition(_ enabled: Bool, intent: UInt64) async {
+        guard intent > faceIntent else { return }
+        let missedTap = intent > faceIntent &+ 1
+        faceIntent = intent
+        guard restoredEnablement != nil, deps.featureAvailability == .available else {
+            emit()
+            return
+        }
+        // A later on may arrive before the preceding off. Never reuse that earlier permission.
+        if !enabled || missedTap { revokeFaceRecognition() }
+        let saved = persistState(faceRecognition: enabled)
+        if let stop = stoppingFaces {
+            emit()
+            await stop.value
+            guard intent == faceIntent else { return }
+            stoppingFaces = nil
+        }
+        guard saved, restoredEnablement != nil else { return }
+        if enabled {
+            restoreFaceRecognition()
+            if allowsPeople { await deps.faces?.open() }
+            guard intent == faceIntent, restoredEnablement != nil else { return }
+        }
+        emit()
+        kick()
+        if allowsSearch { startIndexingLoopIfAvailable() }
+    }
+
+    private func restoreFaceRecognition() {
+        guard allowsSearch, !faceSaveFailed, persistent.faceRecognitionEnabled == true else { return }
+        deps.faces?.access.enable()
+        faceWorkPending = true
+    }
+
+    private func revokeFaceRecognition() {
+        let work = deps.faces?.access.revoke()
+        peopleInventoryCache = nil
+        peopleRevision = MLNameRevision()
+        revokeAllPeopleAccess()
+        guard let faces = deps.faces, let work else { return }
+        lastFaceStep = nil
+        faceWorkPending = false
+        switch indexingState {
+        case .idle, .failed: break
+        case .indexing, .waiting, .ready:
+            let progress = aggregateProgress()
+            indexingState = progress.isComplete ? .ready(progress) : .waiting(progress)
+        }
+        stoppingFaces = Task {
+            await work.closeAdmissionAndJoin()
+            await faces.stopRecognition()
+        }
+    }
 
     /// Turns Smart Search on with the model that suits the device language, without asking first. The model
     /// list loads first when needed. The person can choose another model at once, also while the first one
@@ -939,6 +1018,7 @@ public actor MLSmartSearchLifecycle {
         else { return }
         // A failed first write leaves the switch off. Only a new tap can start the search.
         guard persistState(.init(isEnabled: true, selectedModelID: id)) else { return }
+        restoreFaceRecognition()
         begin(.model(id))
         blockedRuntimeFailure = nil
         startCatalogRefreshLoopIfNeeded()
@@ -1543,6 +1623,7 @@ public actor MLSmartSearchLifecycle {
             throw MLSmartSearchQueryError.unavailable
         }
         let generation = sessionGeneration
+        let permission = faceSession
         let initialInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, !isShutDown else {
             throw MLSmartSearchQueryError.staleEpoch
@@ -1580,9 +1661,11 @@ public actor MLSmartSearchLifecycle {
                 nativeUIDs = await nativeSearch.search(text, scope: scope, limit: limit)
             }
         }
-        let names = includeNames && scope == .all ? try? await readNames(for: text) : nil
+        let names =
+            includeNames && scope == .all && permission?.work.isClosed == false
+            ? try? await readNames(for: text) : nil
         let currentInventory = await deps.assetsProvider()
-        guard generation == sessionGeneration, allowsPeople,
+        guard generation == sessionGeneration, allowsSearch,
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
         try Task.checkCancellation()
@@ -1611,7 +1694,9 @@ public actor MLSmartSearchLifecycle {
         _ person: FacePersonID, words: String, scope: MLSearchScope, limit: Int,
         ordinary: PhotoSearchMatches? = nil, retaining previous: MLPeopleQueryFilter? = nil
     ) async throws -> MLQueryMatches? {
+        guard let permission = faceSession else { return nil }
         let inventory = await deps.assetsProvider()
+        guard !permission.work.isClosed else { return nil }
         guard inventory.isAuthoritativeForFaces else { throw MLPeopleMembershipPending() }
         let detail: PeopleRead<PersonPhotos>
         do {
@@ -1700,7 +1785,7 @@ public actor MLSmartSearchLifecycle {
         guard !isShutDown, !Task.isCancelled, persistent.isEnabled else { return }
         // Names are readable at once, also before a model or an indexing permit exists.
         let generation = activationGeneration
-        await deps.faces?.open()
+        if allowsPeople { await deps.faces?.open() }
         guard selectionIsCurrent(generation), !Task.isCancelled, nativeSearch == nil, !openingNative,
             nativeRetry == nil, let nativeSearchFactory = deps.nativeSearchFactory, canPrepare(intent)
         else { return }
@@ -2134,6 +2219,14 @@ public actor MLSmartSearchLifecycle {
         }
     }
 
+    private var pendingSearchPasses: (semantic: Bool, native: Bool) {
+        (
+            session != nil && (!lastCoverage.isComplete || semanticIndexedLibraryGeneration != libraryGeneration),
+            nativeSearch != nil
+                && (lastNativeProgress?.isComplete != true || nativeIndexedLibraryGeneration != libraryGeneration)
+        )
+    }
+
     private func runIndexingLoop(generation: UInt64) async {
         var scheduledLibraryGeneration: UInt64?
         var scheduledInventory = MLAssetInventorySnapshot.hydrating
@@ -2164,32 +2257,27 @@ public actor MLSmartSearchLifecycle {
             }
             if semanticRetry?.isDue(now, observedKickGeneration) == true { semanticRetry = nil }
             let observedLibraryGeneration = libraryGeneration
-            let semanticNeedsPass =
-                session != nil
-                && (!lastCoverage.isComplete
-                    || semanticIndexedLibraryGeneration != observedLibraryGeneration)
-            let nativeNeedsPass =
-                nativeSearch != nil
-                && (lastNativeProgress?.isComplete != true
-                    || nativeIndexedLibraryGeneration != observedLibraryGeneration)
+            let (semanticNeedsPass, nativeNeedsPass) = pendingSearchPasses
 
-            let faceModel = catalog.faceModel
+            let permission = faceSession
+            let faceModel = permission == nil ? nil : catalog.faceModel
             if faceModel == nil { lastFaceStep = nil }
             var analyzeFaces = false
             var faceRest: Duration?
             let faceInventory = deps.faces == nil ? .hydrating : await deps.assetsProvider()
-            func current() -> Bool {
-                faceTurnIsCurrent(generation, observedLibraryGeneration, faceModel)
+            func currentFaces() -> Bool {
+                permission == faceSession && faceTurnIsCurrent(generation, observedLibraryGeneration, faceModel)
             }
-            guard current() else { continue }
+            guard currentFaces() else { continue }
             let need = await deps.faces?.need(
                 model: faceModel, allowsInstallation: isNotPaused, permitsWork: indexingExecutionIsAllowed,
                 library: observedLibraryGeneration, inventory: faceInventory,
                 admitted: { [deps, indexTask] in
-                    indexTask?.isCancelled == false && deps.governor.permitsPreparation(in: deps.runtime)
+                    permission?.work.isClosed == false && indexTask?.isCancelled == false
+                        && deps.governor.permitsPreparation(in: deps.runtime)
                 },
                 installed: { [weak self] in await self?.kick() })
-            guard current() else { continue }
+            guard currentFaces() else { continue }
             faceWorkPending = true
             switch need {
             case .analysis:
@@ -2206,20 +2294,25 @@ public actor MLSmartSearchLifecycle {
             case .removal:
                 await deps.faces?.removeMissingPhotos(
                     from: faceInventory, library: observedLibraryGeneration, current: deps.assetsProvider)
-                guard current() else { continue }
+                guard currentFaces() else { continue }
                 faceRest = .zero
             case .nothing, nil: faceWorkPending = false
             }
-            if analyzeFaces, let faceModel {
+            if analyzeFaces, let faceModel, let permission {
                 let interrupted = lastFaceStep?.interrupted
                 do {
-                    try await runFaceStep(
-                        model: faceModel, inventory: faceInventory, generation: generation,
-                        library: observedLibraryGeneration)
+                    try await permission.work.withAdmission { [self] in
+                        try await runFaceStep(
+                            model: faceModel, inventory: faceInventory, generation: generation,
+                            library: observedLibraryGeneration)
+                    }
+                } catch  where permission.work.isClosed && !Task.isCancelled {
+                    continue
                 } catch { return }
-                guard current() else { continue }
+                guard currentFaces() else { continue }
                 faceRetry = recheck(lastFaceStep?.interrupted, after: interrupted)
             }
+            func current() -> Bool { indexingTurnIsCurrent(generation, observedLibraryGeneration) }
             if !semanticNeedsPass, !nativeNeedsPass, !analyzeFaces {
                 if faceRest == .zero { continue }
                 let inventory = await deps.assetsProvider()
@@ -2596,9 +2689,13 @@ public actor MLSmartSearchLifecycle {
         notifyPeople()
     }
 
-    private func faceTurnIsCurrent(_ generation: UInt64, _ library: UInt64, _ model: MLModelCatalogEntry?) -> Bool {
+    private func indexingTurnIsCurrent(_ generation: UInt64, _ library: UInt64) -> Bool {
         !Task.isCancelled && !isShutDown && indexingExecutionIsAllowed && persistent.isEnabled
-            && generation == sessionGeneration && library == libraryGeneration && model == catalog.faceModel
+            && generation == sessionGeneration && library == libraryGeneration
+    }
+
+    private func faceTurnIsCurrent(_ generation: UInt64, _ library: UInt64, _ model: MLModelCatalogEntry?) -> Bool {
+        indexingTurnIsCurrent(generation, library) && model == (allowsPeople ? catalog.faceModel : nil)
     }
 
     /// Keep a storage failure visible while the independent face pass continues.
@@ -2706,7 +2803,7 @@ public actor MLSmartSearchLifecycle {
     private var nativeStartPending: Bool { nativeSearch == nil && deps.nativeSearchFactory != nil }
 
     private var hasUnknownWork: Bool {
-        !inventoryKnown || nativeStartPending || (deps.faces != nil && faceWorkPending)
+        !inventoryKnown || nativeStartPending || (allowsPeople && faceWorkPending)
             || (session == nil && nativeSearch == nil && lastFaceStep == nil)
     }
 
@@ -2727,16 +2824,20 @@ public actor MLSmartSearchLifecycle {
         let (larger, smaller) =
             semanticUIDs.count >= nativeUIDs.count ? (semanticUIDs, nativeUIDs) : (nativeUIDs, semanticUIDs)
         let unavailableCount = larger.count + smaller.count(where: { !larger.contains($0) })
+        let total = semanticTotal + nativeTotal + faceTotal
+        let settled = semanticSettled + nativeSettled + faceTotal - (lastFaceStep?.remaining ?? 0)
+        // The last progress report can precede reconciliation, including when a switch removes the face count.
+        let pending = pendingSearchPasses
         return MLSmartSearchAggregateProgress(
-            totalWorkUnits: semanticTotal + nativeTotal + faceTotal,
-            settledWorkUnits: semanticSettled + nativeSettled + faceTotal - (lastFaceStep?.remaining ?? 0),
+            totalWorkUnits: total,
+            settledWorkUnits: settled,
             permanentlyUnavailableAssets: max(
                 unavailableCount,
                 max(semanticUnavailable, nativeUnavailable)
             ),
             deferredWorkUnits: (nativeSearch == nil ? 0 : (lastNativeProgress?.retryPending ?? 0))
                 + (lastFaceStep?.deferred ?? 0),
-            hasUnknownWork: hasUnknownWork
+            hasUnknownWork: hasUnknownWork || (settled == total && (pending.semantic || pending.native))
         )
     }
 
@@ -2957,10 +3058,9 @@ public actor MLSmartSearchLifecycle {
         begin(operation)
         recommendedStartTask?.cancel()
         pendingRecommendedEnable = nil
-        peopleRevision = MLNameRevision()
+        revokeFaceRecognition()
         persistent.pendingOperation = .purge
         persistent.isEnabled = false
-        revokeAllPeopleAccess()
         let root = deps.layout.rootDirectory
         let journal = Result {
             if operation != .purge(saved: true) {
@@ -2973,6 +3073,8 @@ public actor MLSmartSearchLifecycle {
         phase = .deleting
         indexingState = .idle
         emit()
+        await stoppingFaces?.value
+        stoppingFaces = nil
         await stopActivations()
         await stopCatalogRefreshLoop()
         await stopIndexing()
@@ -2998,6 +3100,7 @@ public actor MLSmartSearchLifecycle {
 
         operation = nil
         persistent = MLSmartSearchPersistentState()
+        faceSaveFailed = false
         blockedRuntimeFailure = nil
         phase = .disabled
         indexingState = .idle
@@ -3012,13 +3115,22 @@ public actor MLSmartSearchLifecycle {
     }
 
     /// Publish a replacement only after its complete state has committed.
-    private func persistState(_ replacement: MLSmartSearchPersistentState? = nil) -> Bool {
+    private func persistState(_ replacement: MLSmartSearchPersistentState? = nil, faceRecognition: Bool? = nil) -> Bool
+    {
         do {
-            try deps.stateStore.save(replacement ?? persistent)
-            if let replacement { persistent = replacement }
+            // A model switch may have captured its replacement before the person changed this choice.
+            var next = replacement ?? persistent
+            next.faceRecognitionEnabled = faceRecognition ?? persistent.faceRecognitionEnabled
+            try deps.stateStore.save(next)
+            persistent = next
+            if faceRecognition != nil { faceSaveFailed = false }
             return true
         } catch {
-            phase = .failed(.init(writing: error))
+            if faceRecognition != nil {
+                faceSaveFailed = true
+            } else {
+                phase = .failed(.init(writing: error))
+            }
             emit()
             return false
         }

@@ -2,6 +2,10 @@ import Foundation
 
 /// Remove local entries and report whether all requested paths are gone.
 public enum LocalFileRemoval {
+    package static func isMissing(_ url: URL) -> Bool {
+        (try? LocalPurgeItemState.read(at: url)) == .missing
+    }
+
     /// True when the item is gone afterwards: removed now, or never there. False for every other failure, for example a
     /// busy file or a missing permission. `fileExists` is no proof of absence (it is also false for an unreadable
     /// parent), so only the missing-file error counts.

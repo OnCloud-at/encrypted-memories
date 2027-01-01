@@ -4,7 +4,7 @@ import PhotosCore
 import SwiftUI
 
 private struct PeopleRoute: Equatable {
-    var controller: ObjectIdentifier?
+    var session: UUID?
     var person: Int64?
 }
 
@@ -13,10 +13,9 @@ public extension View {
         _ model: PeopleModel, route: PhotoFilter?, search: MLSmartSearchController?, closeDetail: @escaping () -> Void
     ) -> some View {
         let open = route == .people || route?.personID != nil
-        let source = open && PeopleModel.sourceID(search) != nil ? search : nil
-        let key = PeopleRoute(controller: source.map(ObjectIdentifier.init), person: route?.personID)
+        let key = PeopleRoute(session: open ? PeopleModel.sourceID(search) : nil, person: route?.personID)
         return task(id: key) {
-            await model.follow(source, person: key.person)
+            await model.follow(key.session == nil ? nil : search, person: key.person)
         }
         .onChange(of: model.shouldCloseDetail) { _, close in
             if close { closeDetail() }

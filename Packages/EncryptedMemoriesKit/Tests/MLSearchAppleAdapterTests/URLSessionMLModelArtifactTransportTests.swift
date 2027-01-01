@@ -3,6 +3,7 @@ import PhotosCore
 import Testing
 
 @testable import MLSearchAppleAdapter
+@testable import MLSearchCore
 
 @Suite(.serialized) struct URLSessionMLModelArtifactTransportTests {
     @Test func responseEndpointValidationRejectsEveryChangedComponent() {
@@ -193,6 +194,23 @@ import Testing
             session: URLSession(configuration: configuration), automaticWork: { false })
         await #expect(throws: CancellationError.self) {
             try await automatic.download(
+                from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!, to: destination,
+                expectedByteCount: Int64(payload.count), progress: { _, _ in })
+        }
+        #expect(RangeProtocol.requests.isEmpty)
+        #expect(try Data(contentsOf: destination) == payload.prefix(37))
+        // The switch closes just after the range was admitted, before the URL task starts.
+        let access = FaceRecognitionAccess()
+        access.enable()
+        let revoked = URLSessionMLModelArtifactTransport(
+            session: URLSession(configuration: configuration), access: access,
+            automaticWork: {
+                let allowed = access.isEnabled
+                _ = access.revoke()
+                return allowed
+            })
+        await #expect(throws: CancellationError.self) {
+            try await revoked.download(
                 from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!, to: destination,
                 expectedByteCount: Int64(payload.count), progress: { _, _ in })
         }

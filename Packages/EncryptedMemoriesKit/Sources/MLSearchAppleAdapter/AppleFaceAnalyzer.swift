@@ -11,17 +11,21 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
     public let version: FaceAnalysisVersion
     private let feed: ThumbnailFeedCore
     private let embedder: CoreMLFaceEmbedder
+    private let mayDecode: @Sendable () -> Bool
 
-    public init(feed: ThumbnailFeedCore, embedder: CoreMLFaceEmbedder) {
+    public init(
+        feed: ThumbnailFeedCore, embedder: CoreMLFaceEmbedder, mayDecode: @escaping @Sendable () -> Bool = { true }
+    ) {
         self.feed = feed
         self.embedder = embedder
+        self.mayDecode = mayDecode
         version = FaceAnalysisVersion(detectorRevision: AppleFaceFinder.revision, model: embedder.descriptor)
     }
 
     public func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
         try await check()
         switch await feed.backgroundThumbnailDecodeResult(
-            for: uid, pixels: Self.imagePixels, identifyRejectedPreview: true)
+            for: uid, pixels: Self.imagePixels, identifyRejectedPreview: true, mayDecode: mayDecode)
         {
         case .missing: return nil
         case .undecodable(let version):

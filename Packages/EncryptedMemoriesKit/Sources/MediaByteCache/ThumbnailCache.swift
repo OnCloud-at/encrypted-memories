@@ -385,7 +385,13 @@ public actor ThumbnailCache {
     /// Direct disk read + decrypt (no in-memory layer). Returns plaintext bytes, or `nil` on a miss, a
     /// missing key, or an authentication failure (the corrupt blob is then deleted so it re-fetches).
     public nonisolated func diskData(for uid: PhotoUID) -> Data? {
-        diskData(for: uid, authorizing: { [retentionAuthorization] in retentionAuthorization.isAllowed(uid) })
+        diskData(for: uid, ifAllowed: { true })
+    }
+
+    /// The extra permission can only narrow the cache's retention scope.
+    package nonisolated func diskData(for uid: PhotoUID, ifAllowed permitted: @Sendable () -> Bool) -> Data? {
+        diskData(
+            for: uid, authorizing: { [retentionAuthorization] in permitted() && retentionAuthorization.isAllowed(uid) })
     }
 
     /// Atomic thumbnail replacement changes the file identity. LRU touches do not change this version.
@@ -433,6 +439,7 @@ public actor ThumbnailCache {
         #if DEBUG
             Self.didReadDiskBlobForTesting?()
         #endif
+        guard authorizing() else { return nil }
         let plaintext = cipher.open(read.data, uid: uid)
         let authenticated =
             writerGeneration.performIfCurrent(generation) {

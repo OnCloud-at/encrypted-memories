@@ -17,13 +17,14 @@ public final class PeopleModel {
     private var refusedForm: UUID?
     @ObservationIgnored private var request = 0
     @ObservationIgnored private weak var search: MLSmartSearchController?
+    private(set) var session: UUID?
 
     public var directory: PeopleDirectory? { directoryRead }
     public var selected: FacePerson? { detailRead?.presented?.person }
     public var title: String { selected?.details.name ?? L10n.string("people.add_name") }
     public private(set) var failed = false
     public var shouldCloseDetail: Bool {
-        guard let detailRead else { return false }
+        guard let detailRead else { return detailID != nil && session == nil }
         return detailRead.presented?.person == nil
     }
     public private(set) var isSaving = false
@@ -94,9 +95,11 @@ public final class PeopleModel {
     }
 
     func bind(_ search: MLSmartSearchController?) {
-        guard self.search !== search else { return }
+        let source = Self.sourceID(search)
+        guard self.search !== search || session != source else { return }
         request &+= 1
         self.search = search
+        session = source
         directoryRead = nil
         detailRead = nil
         failed = false
@@ -107,12 +110,12 @@ public final class PeopleModel {
     }
 
     func isCurrent(_ search: MLSmartSearchController) -> Bool {
-        self.search === search && Self.sourceID(search) != nil
+        self.search === search && session != nil && Self.sourceID(search) == session
     }
 
-    public static func sourceID(_ search: MLSmartSearchController?) -> ObjectIdentifier? {
+    public static func sourceID(_ search: MLSmartSearchController?) -> UUID? {
         guard let search, search.allowsPeople else { return nil }
-        return ObjectIdentifier(search)
+        return search.snapshot.peopleSession
     }
 
     func refresh() async {
@@ -199,14 +202,15 @@ public final class PeopleModel {
 
     func separate(_ face: FaceInPhoto) async {
         guard let search, isCurrent(search) else { return }
+        let source = session
         do {
             let read = try await search.lifecycleActor.personDetail(face.person)
-            guard isCurrent(search), !Task.isCancelled, let person = read.current?.person else {
+            guard source == session, isCurrent(search), !Task.isCancelled, let person = read.current?.person else {
                 throw FaceStoreError.changed
             }
             await save(.separateFace(person, face), feedback: separationMessage(face.details))
         } catch {
-            if isCurrent(search) { editFailure = .changed }
+            if source == session, isCurrent(search) { editFailure = .changed }
         }
     }
 
@@ -240,12 +244,12 @@ public final class PeopleModel {
 
     @discardableResult
     func save(_ edit: PersonEdit, feedback: String? = nil) async -> Bool {
-        guard !isSaving, let search, isCurrent(search) else { return false }
+        guard !isSaving, let search, isCurrent(search), let source = session else { return false }
         let expectedForm = formID
         isSaving = true
         let result: PersonCorrection?
         do {
-            result = try await search.lifecycleActor.editPerson(edit)
+            result = try await search.lifecycleActor.editPerson(edit, session: source)
         } catch {
             isSaving = false
             if isCurrent(search), formID == expectedForm {
@@ -257,17 +261,17 @@ public final class PeopleModel {
             return false
         }
         isSaving = false
-        guard isCurrent(search) else { return false }
+        guard source == session, isCurrent(search) else { return false }
 
         if let result, result.canUndo, let feedback {
             notice = UndoNoticeContent(
                 message: feedback, systemImage: "person.crop.circle", consumesOnTap: false,
                 canUndo: { [weak self] in
-                    result.canUndo && self?.isSaving == false && Self.sourceID(self?.search) != nil
+                    result.canUndo && self?.isSaving == false && Self.sourceID(self?.search) == source
                 },
                 undo: { [weak self] in
                     Task {
-                        guard let self, self.notice != nil else { return }
+                        guard let self, self.session == source, self.notice != nil else { return }
                         await self.save(.undo(result))
                     }
                 })

@@ -81,7 +81,9 @@ struct MainView: View {
     @State private var people = PeopleModel()
 
     private var portrait: PeopleThumbnail {
-        { await feed.feedCore.cachedDecoded(for: $0)?.image }
+        PeoplePortrait.reader(for: model.smartSearch) { [feed] in
+            await feed.feedCore.cachedDecoded(for: $0, mayDecode: $1)?.image
+        }
     }
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
@@ -718,7 +720,9 @@ struct MainView: View {
         }
 
         if selection == .people {
-            PeopleScreen(model: people, thumbnail: portrait, openSettings: showPeopleSearchSettings) {
+            PeopleScreen(
+                model: people, search: model.smartSearch, thumbnail: portrait, openSettings: showPeopleSearchSettings
+            ) {
                 selection = .person($0.id.rawValue)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

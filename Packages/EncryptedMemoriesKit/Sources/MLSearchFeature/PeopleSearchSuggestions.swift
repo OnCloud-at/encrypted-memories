@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor @Observable
 public final class PeopleSearchSuggestions {
     public struct Request: Equatable {
-        private let source: ObjectIdentifier
+        private let source: UUID
         let query: String
 
         @MainActor public init?(_ query: String, search: MLSmartSearchController?) {
