@@ -27,7 +27,6 @@ jobs:
           set -euo pipefail
           # No checkout has run yet, so the helper file is absent.
           release_fail() { echo "::error title=Apple release failed ($1)::$2 Remediation: $3"; exit 1; }
-          retry_command() { while [[ "$1" != "--" ]]; do shift; done; shift; "$@"; }
           [[ "$GITHUB_REF" == "refs/heads/main" ]] || release_fail configuration \
             "External TestFlight workflow used ref '$GITHUB_REF'; expected refs/heads/main." \
             "Run the workflow from main."
@@ -42,11 +41,8 @@ jobs:
       - name: Validate release automation
         run: |
           set -euo pipefail
-          ruby -c .github/scripts/app_store_connect.rb
           ruby .github/scripts/test_app_store_connect.rb
-          ruby -c .github/scripts/release_contract.rb
           ruby .github/scripts/test_release_contract.rb
-          ruby -c .github/scripts/release_build_number.rb
           ruby .github/scripts/test_release_build_number.rb
           bash -n .github/scripts/release_failure.sh
 

@@ -10,7 +10,7 @@ require_relative "test_release_identity"
 
 class ReleaseUpgradeWorkflowTest < Minitest::Test
   def setup
-    @workflow = YAML.load_file(File.expand_path("../workflows/testflight-internal.yml", __dir__))
+    @workflow = YAML.load_file(File.expand_path("../workflows/testflight-internal.yml", __dir__), aliases: true)
     @jobs = @workflow.fetch("jobs")
   end
 
