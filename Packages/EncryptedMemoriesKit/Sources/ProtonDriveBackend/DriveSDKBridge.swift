@@ -3005,8 +3005,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try await moveToTrash(uids, byPerson: true) { _ in try Task.checkCancellation() }
     }
 
-    /// The backup moves the photos that an edit replaced to the trash. This is no deletion by the person.
-    /// Only an edit replacement of the backup trashes a replaced photo.
+    /// Revert to Original moves the edit after verifying the standalone original.
     func trashReplaced(_ uids: [PhotoUID]) async throws {
         try await requestGovernor.causes.run(.backup) { try await moveToTrash(uids) }
     }
@@ -4048,8 +4047,6 @@ extension DriveSDKBridge: PhotoTagAdding {
         }
     }
 }
-
-extension DriveSDKBridge: EditReplacementRemote {}
 
 extension DriveSDKBridge: EditedOriginalRevertRemote {
     /// The hidden original is read like a series member: the same node read supplies the metadata that the restored

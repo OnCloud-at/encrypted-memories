@@ -404,7 +404,7 @@ import XCTest
                     let journal = try XCTUnwrap(EditReplacementJournalFileStore.shared(accountDataDirectory: directory))
                     let pipeline = UploadDedupePipeline(store: identities, checker: server, replacementJournal: journal)
                     let replacement = EditedPhotoReplacement(
-                        remote: server, albums: server, relations: server, identities: identities, journal: journal)
+                        remote: server, relations: server, identities: identities, journal: journal)
                     var configuration = PhotoLibraryBackupController.Configuration(
                         accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults)
                     configuration.currentAccessState = { .full }

@@ -7420,7 +7420,6 @@ private final class CountingPendingJournal: EditReplacementJournaling, @unchecke
     func addSuperseded(_ uid: PhotoUID, for source: UploadSourceIdentity) throws {}
     func addRemoteSuperseded(_ uid: PhotoUID, for source: UploadSourceIdentity) throws {}
     func addProven(_ nodeID: String, inherited: [String], for source: UploadSourceIdentity) throws {}
-    func prepareToRetire(_ relatedByMain: [String: [String]], for source: UploadSourceIdentity) throws {}
     func clearRetireIntent(_ nodeIDs: Set<String>, for source: UploadSourceIdentity) throws {}
     func settle(_ nodeIDs: Set<String>, related: Set<String>, trashed: Bool, for source: UploadSourceIdentity) throws {}
     func settleGone(_ nodeIDs: Set<String>, for source: UploadSourceIdentity) throws {}
@@ -7570,7 +7569,7 @@ extension PendingBackupCoordinatorTests {
             switch replacement {
             case "retired", "retire intent", "unretired":
                 try journal.addSuperseded(remote, for: photo)
-                try journal.prepareToRetire([remote.nodeID: []], for: photo)
+                try journal.seedRetireIntent([remote.nodeID: []], for: photo)
                 if replacement != "retire intent" {
                     try journal.settle([remote.nodeID], related: [], trashed: true, for: photo)
                 }
@@ -7581,7 +7580,7 @@ extension PendingBackupCoordinatorTests {
                 relations.linkVisibilityByID[remote.nodeID] = .init(isActive: true, mainPhotoLinkID: nil)
                 relations.onVisibilityLookup = { [relations] in
                     try? journal.addSuperseded(remote, for: photo)
-                    try? journal.prepareToRetire([remote.nodeID: []], for: photo)
+                    try? journal.seedRetireIntent([remote.nodeID: []], for: photo)
                     relations.linkVisibilityByID[remote.nodeID] = .init(
                         isActive: false, mainPhotoLinkID: nil, trashTime: 1_750_000_002)
                 }
@@ -7592,7 +7591,7 @@ extension PendingBackupCoordinatorTests {
                 relations.onVisibilityLookup = { [relations] in
                     guard reads.next() == 2 else { return }
                     try? journal.addSuperseded(remote, for: photo)
-                    try? journal.prepareToRetire([remote.nodeID: []], for: photo)
+                    try? journal.seedRetireIntent([remote.nodeID: []], for: photo)
                     relations.linkVisibilityByID[remote.nodeID] = .init(
                         isActive: false, mainPhotoLinkID: nil, trashTime: 1_750_000_002)
                 }

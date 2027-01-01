@@ -224,3 +224,10 @@ final class SQLiteAuthorization {
         }
     }
 }
+
+extension EditReplacementJournalFileStore {
+    /// An intent as an earlier release wrote it.
+    func seedRetireIntent(_ relatedByMain: [String: [String]], for source: UploadSourceIdentity) throws {
+        try update(source) { $0.retireIntent = relatedByMain }
+    }
+}

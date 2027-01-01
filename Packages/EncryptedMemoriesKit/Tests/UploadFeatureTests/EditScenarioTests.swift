@@ -48,7 +48,7 @@ final class EditScenarioTests: XCTestCase {
         let entry = try await edit("render-one")
         await harness.drain()
         XCTAssertEqual(harness.state(of: entry), .completed)
-        XCTAssertEqual(harness.server.links.first { $0.uid == earlier }?.state, .trashed)
+        XCTAssertEqual(Set(harness.activeMains.map(\.uid)), [earlier, try harness.liveMain()])
     }
 
     func testFirstEditAfterRelaunch() async throws {
@@ -81,7 +81,8 @@ final class EditScenarioTests: XCTestCase {
         await harness.drain()
         let entry = try await undo()
         await harness.drain()
-        XCTAssertEqual(harness.state(of: entry), .completed)
+        XCTAssertEqual(harness.state(of: entry), .alreadyBackedUp)
+        XCTAssertEqual(harness.activeMains.count, 2)
     }
 
     func testUndoAfterOneEditAndRelaunch() async throws {
@@ -129,7 +130,7 @@ final class EditScenarioTests: XCTestCase {
         try await edit("render-three")
         // No sleeps or scheduling race: all three discoveries exist before the runner resolves current bytes.
         await harness.drain()
-        XCTAssertEqual(harness.activeMains.count, 1, "U3 rapid edits must converge to one main")
+        XCTAssertEqual(harness.activeMains.map(\.generation), [1, 4], "only the final edit joins the original")
         XCTAssertEqual(
             harness.server.steps.filter { $0.action.hasPrefix("upload") }.count, 4,
             "Only the original main, final render main, original secondary, and current adjustment data should upload")
@@ -143,7 +144,7 @@ final class EditScenarioTests: XCTestCase {
         await harness.drain()
     }
 
-    func testTurningTheLiveEffectOffAndOnReplacesTheLivePhotoWithAStillAndBack() async throws {
+    func testTurningTheLiveEffectOffAndOnKeepsBothVersionsAndAdoptsTheLivePhoto() async throws {
         let live = try await firstBackup(live: true)
         let video = try XCTUnwrap(harness.library.snapshot.first?.pairedVideo)
         let videoHash = EditScenarioServer.contentHash(Data(Insecure.SHA1.hash(data: video)))
@@ -162,7 +163,7 @@ final class EditScenarioTests: XCTestCase {
         await harness.drain()
 
         XCTAssertEqual(harness.state(of: off), .completed)
-        XCTAssertEqual(harness.server.links.first { $0.uid == live }?.state, .trashed)
+        XCTAssertEqual(harness.server.links.first { $0.uid == live }?.state, .active)
         let still = try compound(of: try harness.liveMain())
         XCTAssertEqual(still.main.tags, [], "a still photo carries no Live Photo tag")
         XCTAssertEqual(still.video.tags, [], "the paired video stays a plain related file")
@@ -173,10 +174,11 @@ final class EditScenarioTests: XCTestCase {
         let on = try await undo()
         await harness.drain()
 
-        XCTAssertEqual(harness.state(of: on), .completed)
-        XCTAssertEqual(harness.server.links.first { $0.uid == still.main.uid }?.state, .trashed)
-        let liveAgain = try compound(of: try harness.liveMain())
-        XCTAssertEqual(liveAgain.main.tags, liveTag, "the still receives tag 3 after settlement")
+        XCTAssertEqual(harness.state(of: on), .alreadyBackedUp)
+        XCTAssertEqual(harness.server.links.first { $0.uid == still.main.uid }?.state, .active)
+        XCTAssertEqual(harness.identities.record(for: on.source)?.remoteLinkID, live.nodeID)
+        let liveAgain = try compound(of: live)
+        XCTAssertEqual(liveAgain.main.tags, liveTag, "the original Live Photo keeps tag 3")
         XCTAssertEqual(liveAgain.video.tags, [], "the paired video never carries the Live Photo tag")
         harness.assertCurrentManifest()
     }
@@ -211,12 +213,14 @@ final class EditScenarioTests: XCTestCase {
         let original = try await firstBackup()
         try await edit("render-one")
         await harness.drain()
+        harness.server.earlierClientTrash([original])
         harness.server.personRestore(original)
         harness.assertSafety()
         try await undo()
         await harness.drain()
-        harness.check(harness.activeMains.count == 1, "Restore plus undo must not create another identical main")
-        harness.check(try harness.liveMain() == original, "The restored original already holds the current version")
+        XCTAssertEqual(harness.activeMains.count, 2, "Undo adopts the restored original without losing the edit")
+        let current = try harness.library.candidate().snapshot.source
+        XCTAssertEqual(harness.identities.record(for: current)?.remoteLinkID, original.nodeID)
     }
 
     func testPersonTrashesTheEditRestoresTheEarlierVersionThenEditsAgain() async throws {
@@ -224,12 +228,14 @@ final class EditScenarioTests: XCTestCase {
         try await edit("render-one")
         await harness.drain()
         let edited = try harness.liveMain()
+        harness.server.earlierClientTrash([original])
         harness.server.personTrash(edited)
         harness.server.personRestore(original)
         harness.assertSafety()
         try await edit("render-two")
         await harness.drain()
-        XCTAssertEqual(harness.activeMains.count, 1, "the new edit replaces the restored earlier version")
+        XCTAssertEqual(harness.activeMains.count, 2)
+        XCTAssertTrue(harness.activeMains.contains { $0.uid == original })
         XCTAssertEqual(harness.server.links.first { $0.uid == edited }?.state, .trashed, "the person's trash stays")
     }
 
@@ -256,8 +262,8 @@ final class EditScenarioTests: XCTestCase {
         harness.clock.advance(by: waiting.updatedAt.timeIntervalSince(harness.clock.now) + 1)
         await harness.drain()
         XCTAssertEqual(harness.state(of: entry)?.isTerminalSuccess, true)
-        XCTAssertEqual(harness.activeMains.count, 1)
-        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .trashed)
+        XCTAssertEqual(harness.activeMains.count, 2)
+        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .active)
         let main = try harness.liveMain()
         let asset = try XCTUnwrap(harness.library.snapshot.first)
         XCTAssertTrue(
@@ -300,7 +306,7 @@ final class EditScenarioTests: XCTestCase {
         await harness.drain()
         XCTAssertEqual(
             harness.server.links.first { $0.uid == earlier }?.state, .active, "the person's restored photo stays")
-        XCTAssertEqual(harness.server.links.first { $0.uid == edited }?.state, .trashed)
+        XCTAssertEqual(harness.server.links.first { $0.uid == edited }?.state, .active)
     }
 
     /// The person restored the earlier photo, so the photo is in the library: trashing the edit and editing again backs
@@ -395,7 +401,7 @@ final class EditScenarioTests: XCTestCase {
     }
 
     /// Two devices with their own libraries share one server. Device B edits the photo with other render bytes and
-    /// its backup trashes the earlier main while the edit of device A waits for its original.
+    /// a move from an older client arrives while the edit of device A waits for its original.
     private func secondDeviceRetiresTheWaitingEarlierMain(marker: LineageMarker) async throws {
         harness = try EditScenarioHarness()
         let deviceB = try EditScenarioHarness(server: harness.server)
@@ -420,8 +426,9 @@ final class EditScenarioTests: XCTestCase {
         deviceB.clock.advance(by: 5)
         await deviceB.pass()
         XCTAssertEqual(deviceB.state(of: editB), .completed)
-        XCTAssertEqual(harness.server.links.first { $0.uid == earlier }?.state, .trashed)
-        XCTAssertTrue(deviceB.journal.entry(for: source).retired.contains(earlier.nodeID))
+        XCTAssertEqual(harness.server.links.first { $0.uid == earlier }?.state, .active)
+        XCTAssertTrue(deviceB.journal.entry(for: source).retired.isEmpty)
+        harness.server.earlierClientTrash([earlier])
         XCTAssertFalse(harness.server.links.contains { $0.personDeleted })
         func main(rendering bytes: String) throws -> PhotoUID {
             let hash = EditScenarioServer.contentHash(Data(Insecure.SHA1.hash(data: Data(bytes.utf8))))
@@ -439,7 +446,6 @@ final class EditScenarioTests: XCTestCase {
         await harness.pass()
         harness.clock.advance(by: 5)
         await harness.pass()
-        // Both edits stay active mains, so the passes skip the quiescence check of one main.
         XCTAssertEqual(harness.state(of: entry)?.isTerminalSuccess, true)
         let settled = harness.journal.entry(for: source)
         XCTAssertFalse(settled.superseded.contains(earlier))
@@ -450,25 +456,32 @@ final class EditScenarioTests: XCTestCase {
         harness.assertRetired()
     }
 
-    func testFailedTrashThenRelaunch() async throws {
-        let earlier = try await firstBackup(live: true)
-        let entry = try await edit("render-one")
-        harness.server.failNextTrash()
-        harness.clock.advance(by: 5)
-        await harness.pass()
-        XCTAssertEqual(harness.server.links.first { $0.uid == earlier }?.state, .active)
-        XCTAssertFalse(harness.state(of: entry)?.isTerminalSuccess == true)
-        XCTAssertEqual(harness.server.steps.filter { $0.action == "failed backup trash" }.count, 1)
-        // A failed write cannot retire links that remain in the library.
-        harness.assertRetired()
-        let uploadedBeforeRetry = harness.server.steps.filter { $0.action.hasPrefix("upload") }.count
-        try harness.relaunch()
-        harness.clock.advance(by: 8)
+    func testFavoriteAndAlbumAddedDuringAnEditStayOnTheEarlierVersionAfterRelaunch() async throws {
+        harness = try EditScenarioHarness(live: true)
+        try await harness.enqueue()
         await harness.drain()
-        harness.check(harness.activeMains.count == 1, "U3 one main after the retry")
-        harness.check(
-            harness.server.steps.filter { $0.action.hasPrefix("upload") }.count == uploadedBeforeRetry,
-            "A trash retry must not upload the compound again")
+        let earlier = try harness.liveMain()
+        let entry = try await edit("render-one")
+        harness.clock.advance(by: 5)
+        await harness.server.uploadGate.arm(generation: 2)
+        let pass = harness.startPass()
+        await harness.server.uploadGate.waitUntilSuspended()
+        harness.server.decorate(earlier)
+        await harness.server.uploadGate.release()
+        _ = await pass.value
+        let uploads = harness.server.uploadRequestCount
+        try harness.relaunch()
+        await harness.drain()
+
+        XCTAssertTrue(harness.state(of: entry)?.isTerminalSuccess == true)
+        XCTAssertEqual(harness.server.uploadRequestCount, uploads)
+        let old = try XCTUnwrap(harness.activeMains.first { $0.uid == earlier })
+        let edit = try XCTUnwrap(harness.activeMains.first { $0.uid != earlier })
+        XCTAssertTrue(old.favorite)
+        XCTAssertEqual(old.albums.count, 2)
+        XCTAssertFalse(edit.favorite)
+        XCTAssertTrue(edit.albums.isEmpty)
+        XCTAssertTrue(harness.server.steps.allSatisfy { $0.trashedByBackup.isEmpty })
     }
 
     func testLocalDeletionKeepsTheRemoteBackup() async throws {
@@ -544,27 +557,25 @@ final class EditScenarioTests: XCTestCase {
         try await deviceB.enqueue()
         deviceB.clock.advance(by: 5)
         await deviceB.pass()
-        deviceB.check(deviceB.activeMains.count == 1, "S1/U3 mains: the second device's edit must replace the original")
-        deviceB.check(
-            deviceB.server.links.first { $0.uid == original }?.state == .trashed,
-            "N1 the remotely proven original must move to trash")
+        XCTAssertEqual(deviceB.activeMains.count, 2)
+        XCTAssertEqual(deviceB.server.links.first { $0.uid == original }?.state, .active)
         await deviceB.drain()
         deviceB.assertQuiescent()
     }
 
-    func testTwoDevicesReplaceAnEditOutsideTheSecondDevicesJournal() async throws {
-        try await twoDevicesReplaceAnEditOutsideTheSecondDevicesJournal(staleIndex: false)
+    func testTwoDevicesKeepAnEditOutsideTheSecondDevicesJournal() async throws {
+        try await twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(staleIndex: false)
     }
 
-    func testTwoDevicesReplaceAnEditOutsideTheSecondDevicesJournalWithStaleIndex() async throws {
-        try await twoDevicesReplaceAnEditOutsideTheSecondDevicesJournal(staleIndex: true)
+    func testTwoDevicesKeepAnEditOutsideTheSecondDevicesJournalWithStaleIndex() async throws {
+        try await twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(staleIndex: true)
     }
 
-    func testTwoDevicesReplaceLiveEditWithRenderedPairedVideo() async throws {
-        try await twoDevicesReplaceAnEditOutsideTheSecondDevicesJournal(staleIndex: true, live: true)
+    func testTwoDevicesKeepTheLiveEditWithRenderedPairedVideo() async throws {
+        try await twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(staleIndex: true, live: true)
     }
 
-    private func twoDevicesReplaceAnEditOutsideTheSecondDevicesJournal(
+    private func twoDevicesKeepAnEditOutsideTheSecondDevicesJournal(
         staleIndex: Bool, live: Bool = false
     ) async throws {
         harness = try EditScenarioHarness(live: live, staleLineageIndex: staleIndex)
@@ -586,7 +597,7 @@ final class EditScenarioTests: XCTestCase {
         try await edit("device-a-edit-e")
         await harness.drain()
         let editE = try harness.liveMain()
-        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .trashed)
+        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .active)
         XCTAssertEqual(deviceB.identities.record(for: source)?.remoteLinkID, original.nodeID)
         XCTAssertFalse(deviceB.journal.entry(for: source).retired.contains(original.nodeID))
         if staleIndex {
@@ -606,19 +617,15 @@ final class EditScenarioTests: XCTestCase {
             "Edit F's bytes must exist in an active main before checking replacement of E")
         deviceB.check(
             deviceB.state(of: editF) != .skippedRemoteDeletion, "U2 another device's trash is not person deletion")
-        deviceB.check(
-            deviceB.server.links.first { $0.uid == editE }?.state == .trashed,
-            "N2 the second device must trash the first device's edit E")
+        XCTAssertEqual(deviceB.server.links.first { $0.uid == editE }?.state, .active)
+        XCTAssertEqual(deviceB.activeMains.count, 3)
         if staleIndex {
             deviceB.clock.advance(by: 15)
             let refreshed = try await deviceB.index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
             XCTAssertEqual(
                 refreshed.links, Set(deviceB.activeMains.map(\.linkID)),
                 "The index must converge to the server after the replacement pass")
-            XCTAssertFalse(
-                deviceB.server.steps.contains {
-                    $0.trashedByBackup.contains(where: { $0 != original.nodeID && $0 != editE.nodeID })
-                })
+            XCTAssertTrue(deviceB.server.steps.allSatisfy { $0.trashedByBackup.isEmpty })
         }
         XCTAssertFalse(deviceB.server.links.contains { $0.personDeleted })
         await deviceB.drain()
@@ -629,7 +636,7 @@ final class EditScenarioTests: XCTestCase {
         try await divergentOfflineEdits(otherDeviceEditIsNewer: true)
     }
 
-    func testNewerOfflineEditStillReplacesAnOlderEditOfAnotherDevice() async throws {
+    func testNewerOfflineEditKeepsAnOlderEditOfAnotherDevice() async throws {
         try await divergentOfflineEdits(otherDeviceEditIsNewer: false)
     }
 
@@ -658,9 +665,9 @@ final class EditScenarioTests: XCTestCase {
         try await deviceB.enqueue()
         deviceB.clock.advance(by: 5)
         await deviceB.pass()
-        let headB = try XCTUnwrap(deviceB.activeMains.first)
-        XCTAssertEqual(deviceB.activeMains.count, 1, "device B's edit must replace the original first")
-        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .trashed)
+        let headB = try XCTUnwrap(deviceB.activeMains.first { $0.uid != original })
+        XCTAssertEqual(deviceB.activeMains.count, 2)
+        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .active)
         // The server keeps the ModificationTime that Photos set when the person saved the edit.
         let olderTime = try XCTUnwrap(harness.server.links.first { $0.uid == original }?.modificationDate)
         harness.server.setModificationDate(otherDeviceEditIsNewer ? editTimeB : olderTime, of: headB.uid)
@@ -684,15 +691,9 @@ final class EditScenarioTests: XCTestCase {
         XCTAssertNil(journal.deletionCheckStartedAt)
         let headA = try XCTUnwrap(harness.identities.record(for: source)?.remoteLinkID)
         let trashed = harness.server.steps.dropFirst(steps).flatMap(\.trashedByBackup)
-        if otherDeviceEditIsNewer {
-            XCTAssertNil(journal.keptDeleted, "a newer version on the server proves the photo live")
-            XCTAssertEqual(
-                Set(harness.activeMains.map(\.linkID)), [headA, headB.linkID], "both versions of the photo stay")
-            XCTAssertEqual(trashed, [], "device A must not trash the newer version of device B")
-        } else {
-            XCTAssertEqual(harness.activeMains.map(\.linkID), [headA], "the newer edit replaces the older one")
-            XCTAssertTrue(trashed.contains(headB.linkID), "device A must trash the older version of device B")
-        }
+        XCTAssertNil(journal.keptDeleted)
+        XCTAssertEqual(Set(harness.activeMains.map(\.linkID)), [original.nodeID, headA, headB.linkID])
+        XCTAssertTrue(trashed.isEmpty)
         XCTAssertFalse(harness.server.links.contains { $0.personDeleted })
         harness.assertCurrentManifest()
     }
@@ -703,7 +704,7 @@ final class EditScenarioTests: XCTestCase {
         let originalHash = try XCTUnwrap(harness.server.links.first { $0.uid == original }?.contentHash)
         try await edit("render-before-exact-undo")
         await harness.drain()
-        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .trashed)
+        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .active)
 
         harness.library.undo(at: harness.clock.now, restoreEarlierDate: true)
         let undoCandidate = try harness.library.candidate()
@@ -824,19 +825,14 @@ final class EditScenarioTests: XCTestCase {
             harness.server.links.contains { $0.mainLinkID == firstMain.linkID && $0.generation == 2 },
             "The first main must not receive eagerly exported stale secondaries")
         harness.assertCurrentManifest()
-        XCTAssertEqual(harness.activeMains.count, 1)
-        XCTAssertEqual(harness.activeMains.first?.generation, 4, "The third edit must hold the sole active main")
-        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .trashed)
-        XCTAssertTrue(
-            harness.server.links.filter { $0.mainLinkID == nil && $0.generation < 4 }.allSatisfy {
-                $0.state == .trashed
-            },
-            "Every earlier uploaded main must leave the library")
+        XCTAssertEqual(harness.activeMains.map(\.generation), [1, 2, 4])
+        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .active)
+        XCTAssertEqual(harness.server.links.first { $0.uid == firstMain.uid }?.state, .active)
     }
 
     func testSecondEditWhenRelatedLookupRejectsTrashedMains() async throws {
         let original = try await firstBackup(live: true)
-        try await edit("first-edit-with-strict-related-endpoint")
+        let first = try await edit("first-edit-with-strict-related-endpoint")
         await harness.drain()
         let edited = try harness.liveMain()
         let originalHash = try XCTUnwrap(harness.server.links.first { $0.uid == original }?.contentHash)
@@ -844,6 +840,13 @@ final class EditScenarioTests: XCTestCase {
             harness.server.links.contains {
                 $0.mainLinkID == edited.nodeID && $0.state == .active && $0.contentHash == originalHash
             }, "An active original-content row must remain under the edit before undo")
+        // This installation already retired the first version before upgrading.
+        let children = try await harness.server.relatedPhotoLinkIDs(ofMainLinkID: original.nodeID)
+        harness.server.earlierClientTrash([original])
+        try harness.journal.settle([original.nodeID], related: children, trashed: true, for: first.source)
+        XCTAssertTrue(
+            harness.identities.forgetRemoteLinks(children.union([original.nodeID]), of: first.source, in: "vol"))
+        try harness.relaunch()
         harness.server.personTrash(edited)
         harness.server.relatedLookupFailsForTrashedMain = true
         let uploads = harness.server.steps.filter { $0.action.hasPrefix("upload") }.count
@@ -874,9 +877,11 @@ final class EditScenarioTests: XCTestCase {
         harness.clock.advance(by: 200)
         deviceB.clock.advance(by: 200)
         _ = try await deviceB.index.activeMainLinkIDs(forExternalIdentifier: "cloud-asset-1")
+        let original = try harness.liveMain()
         harness.library.edit("device-a-replacement", at: harness.clock.now.addingTimeInterval(-121))
         try await harness.enqueue()
         await harness.pass()
+        harness.server.earlierClientTrash([original])
         harness.library.edit("current-edit", at: deviceB.clock.now.addingTimeInterval(-121))
         let waiting = try await deviceB.enqueue()
         await deviceB.pass()

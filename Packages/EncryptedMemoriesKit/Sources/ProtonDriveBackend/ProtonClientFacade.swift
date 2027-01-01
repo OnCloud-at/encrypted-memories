@@ -187,7 +187,6 @@ public final class ProtonClientFacade {
                 else { return nil }
                 return EditedPhotoReplacement(
                     remote: bridge,
-                    albums: albumCarryOver,
                     relations: checker,
                     identities: identities,
                     journal: journal

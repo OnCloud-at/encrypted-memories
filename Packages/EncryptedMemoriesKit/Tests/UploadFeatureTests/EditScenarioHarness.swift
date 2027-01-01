@@ -399,19 +399,16 @@ final class EditScenarioHarness {
     /// Survives a relaunch like the stored index of a device.
     let index: EditScenarioDeviceIndex
     /// Survives a relaunch, so rule U6 still knows which links this device uploaded.
-    let deviceRemote: EditScenarioDeviceRemote
     private var pipeline: UploadDedupePipeline!
     var identityResolver: any UploadIdentityResolving { pipeline }
     private var runner: BackupSyncRunner!
     private var engine: UploadBackupSyncEngine!
     private(set) var catalog: PhotoLibraryCatalogManifestStore!
-    private var legacyMains: Set<String> = []
     private var sharedMains: [String: String] = [:]
     private var legacyMissingRenders: Set<String> = []
     private(set) var lastScan = UploadBackupSyncScanResult()
     private var entries: [UploadBackupSyncQueueEntry] = []
     private var checkedSteps = 0
-    private var checkedRemoteViolations = 0
 
     init(
         live: Bool = false, basename: String = "IMG_1", server: EditScenarioServer = EditScenarioServer(),
@@ -431,7 +428,6 @@ final class EditScenarioHarness {
         }
         checkedSteps = server.steps.count
         index = EditScenarioDeviceIndex(server: server, staleLineage: staleLineageIndex, now: { clock.now })
-        deviceRemote = EditScenarioDeviceRemote(server: server)
         try open()
     }
 
@@ -564,12 +560,10 @@ final class EditScenarioHarness {
                 {
                     server.setTags([PhotoTag.livePhotos.rawValue], of: uid)
                 }
-                deviceRemote.recordOwnUpload(uid)
                 wasDuplicate = false
             }
             if item.sourceResource == .primary {
                 main = uid
-                legacyMains.insert(uid.nodeID)
                 if let existing, existing.assetID != asset.identifier {
                     sharedMains[asset.identifier] = uid.nodeID
                 }
@@ -654,14 +648,14 @@ final class EditScenarioHarness {
             UploadBackupStateManifestStore(
                 url: directory.appendingPathComponent(UploadBackupStateManifestStore.databaseFileName)))
         let replacement = EditedPhotoReplacement(
-            remote: deviceRemote, albums: server, relations: index, identities: identities, journal: journal)
+            remote: server, relations: index, identities: identities, journal: journal)
         let preflight = UploadBackupPreflightIndex(store: backupState, now: { [clock] in clock.now })
         engine = UploadBackupSyncEngine(
             preflight: preflight, queue: queue, remoteProofResolver: pipeline, now: { [clock] in clock.now })
         runner = BackupSyncRunner(
             queue: queue, preflight: preflight,
             resolver: EditScenarioResolver(library: library, clock: clock), identityResolver: pipeline,
-            uploader: deviceRemote, tagAdder: HarnessTagAdder(server: server), editReplacement: replacement,
+            uploader: server, tagAdder: HarnessTagAdder(server: server), editReplacement: replacement,
             resourceCoordinator: coordinator,
             configuration: .init(
                 retry: .init(baseDelay: 1, maxDelay: 8, maxAttempts: 4),
@@ -829,11 +823,6 @@ final class EditScenarioHarness {
             }
         }
         checkedSteps = steps.count
-        let remoteViolations = deviceRemote.violations
-        for violation in remoteViolations.dropFirst(checkedRemoteViolations) {
-            check(false, violation, file: file, line: line)
-        }
-        checkedRemoteViolations = remoteViolations.count
         // U2: only the asset deleted by the person (S5 state) proves the skip. A person-trashed earlier main alone is no
         // proof.
         let deletedAssets = server.personDeletedAssets
@@ -898,18 +887,11 @@ final class EditScenarioHarness {
             let allMains = links.filter {
                 ($0.assetID == asset.identifier || sharedMains[asset.identifier] == $0.linkID)
                     && $0.mainLinkID == nil && $0.state == .active
-                    // An upgrade keeps unrelated legacy mains; exactly one must still hold today's bytes.
-                    && (!legacyMains.contains($0.linkID)
-                        || $0.contentHash
-                            == EditScenarioServer.contentHash(Data(Insecure.SHA1.hash(data: asset.current))))
             }
-            // An earlier version that the person trashed and restored is the person's photo, not a backup, unless it is
-            // the only main left: then an undo adopted it as the backup of the photo.
-            let backups = allMains.filter { !$0.personRetired }
-            let mains = backups.isEmpty ? allMains : backups
-            // S5: a deleted asset has no active main.
-            if deletedAssets[asset.identifier] != nil {
-                check(mains.isEmpty, "S5 a deleted asset has a new active main", file: file, line: line)
+            if let remaining = deletedAssets[asset.identifier] {
+                check(
+                    Set(allMains.map(\.linkID)).isSubset(of: remaining),
+                    "S5 a deleted asset has a new active main", file: file, line: line)
                 continue
             }
             // Local deletion does not remove a backup from the server.
@@ -919,16 +901,15 @@ final class EditScenarioHarness {
                     false, "K6 missing render cannot count an original as the current version", file: file, line: line)
                 continue
             }
-            check(mains.count == 1, "S1/U3 mains: \(mains.map(\.linkID))", file: file, line: line)
+            // Earlier versions remain live. A single main must hold the current bytes, including after Undo.
+            let currentHash = EditScenarioServer.contentHash(Data(Insecure.SHA1.hash(data: asset.current)))
+            let mains = allMains.filter { $0.contentHash == currentHash }
+            check(mains.count == 1, "S1/U3 current mains: \(mains.map(\.linkID))", file: file, line: line)
             guard let main = mains.first else { continue }
-            check(
-                main.contentHash == EditScenarioServer.contentHash(Data(Insecure.SHA1.hash(data: asset.current))),
-                "S1 the main must hold the current version", file: file, line: line)
             check(main.captureTime == asset.captureTime, "S1 the main keeps the capture time", file: file, line: line)
             let resources = links.filter { $0.mainLinkID == main.linkID && $0.state == .active }
             if asset.hasAdjustments && asset.render != nil {
-                let currentHash = EditScenarioServer.contentHash(Data(Insecure.SHA1.hash(data: asset.current)))
-                for editedMain in mains where editedMain.contentHash == currentHash {
+                for editedMain in mains {
                     let editedResources = links.filter { $0.mainLinkID == editedMain.linkID && $0.state == .active }
                     check(
                         editedResources.contains {
@@ -958,13 +939,13 @@ final class EditScenarioHarness {
                         $0.contentHash == EditScenarioServer.contentHash(Data(Insecure.SHA1.hash(data: renderedVideo)))
                     }, "S3 the Live Photo main lacks its rendered video", file: file, line: line)
             }
-            if links.contains(where: { $0.assetID == asset.identifier && $0.favorite }) {
-                check(main.favorite, "S4 the favorite must move", file: file, line: line)
+            // An earlier main keeps its own favorite and album memberships when a new one uploads.
+            for link in allMains where link.linkID != main.linkID {
+                guard let albums = link.albumsWhenDecorated else { continue }
+                check(
+                    link.favorite && link.albums == albums,
+                    "S4 the earlier version keeps its favorite and albums", file: file, line: line)
             }
-            let ownAlbums = links.filter { $0.assetID == asset.identifier }.reduce(into: Set<SeriesAlbumReference>()) {
-                $0.formUnion($1.albums.filter { $0.volumeID == "vol" })
-            }
-            check(ownAlbums.isSubset(of: main.albums), "S4 own albums must move", file: file, line: line)
         }
         assertRetired(file: file, line: line)
     }

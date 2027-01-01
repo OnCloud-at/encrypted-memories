@@ -5154,7 +5154,7 @@ extension PhotoLibraryBackupControllerStateTests {
             func drain(with resolver: Restore829Resolver) async throws {
                 let replacement = journal.map {
                     EditedPhotoReplacement(
-                        remote: server, albums: server, relations: server, identities: identities, journal: $0)
+                        remote: server, relations: server, identities: identities, journal: $0)
                 }
                 let runner = BackupSyncRunner(
                     queue: queue, preflight: UploadBackupPreflightIndex(store: state, now: { [clock] in clock.now }),

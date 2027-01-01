@@ -55,13 +55,11 @@ final class EditedPhotoReplacementCancellationTests: XCTestCase {
             checker.compoundErrorsByMainLinkID[faultedLink] = [fault.error]
             checker.onCompoundRead = { link in if link == faultedLink { fault.read() } }
             let executor = EditedPhotoReplacement(
-                remote: remote, albums: FakeAlbumCarryOver(), relations: checker,
+                remote: remote, relations: checker,
                 identities: FakeIdentityStore(), journal: journal)
             let operation = Task {
                 try await executor.replaceSuperseded(
-                    of: source, with: replacement, edited: true, holdsOriginal: true,
-                    externalIdentifier: "cloud", localEditTime: Date(timeIntervalSince1970: 2),
-                    localCreationDate: Date(timeIntervalSince1970: 1), externalIdentifierIsUnique: true)
+                    of: source, with: replacement, edited: true, holdsOriginal: true)
             }
             do {
                 _ = try await operation.value
