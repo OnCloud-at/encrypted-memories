@@ -125,9 +125,15 @@ struct AccountDataRefreshRetryTests {
         #expect(fixture.requestCount(for: AccountDataRefreshFixture.refreshPath) == 1)
     }
 
-    @Test(arguments: [503, 401])
-    func aSharedAlbumOpenDistinguishesAnUnavailableRefreshFromRejection(refreshStatus: Int) async throws {
-        let fixture = try AccountDataRefreshFixture(refresh: .http(refreshStatus), rejectsDriveRequests: true)
+    @Test(arguments: [
+        (AccountDataRefreshFixture.RefreshReply.transport(.networkConnectionLost), FailureCause.network),
+        (.http(503), .serviceTemporary),
+        (.http(401), .authentication),
+    ])
+    func aSharedAlbumReadKeepsTheRefreshOutcome(
+        reply: AccountDataRefreshFixture.RefreshReply, cause: FailureCause
+    ) async throws {
+        let fixture = try AccountDataRefreshFixture(refresh: reply, rejectsDriveRequests: true)
         defer { fixture.close() }
         let client = try await EncryptedMemoriesClient.testClient(
             session: fixture.session, governor: fixture.session.requestGovernor,
@@ -138,10 +144,10 @@ struct AccountDataRefreshRetryTests {
             _ = try await catalog.librarySourceItems(for: .init(volumeID: "shared-volume", nodeID: "album"))
         }
         let error = try #require(failure as? ProtonDriveSDKError)
-        let rejected = refreshStatus == 401
+        let rejected = cause == .authentication
         #expect(LibraryOpenFailurePresentation(for: error).isRetryable == !rejected)
         #expect(ProtonFailureClassifier.isUnauthorized(error) == rejected)
-        #expect(ProtonFailureClassifier.requestFailure(error) == (rejected ? .authentication : .network))
+        #expect(ProtonFailureClassifier.requestFailure(error) == cause)
         #expect(error.underlyingHTTPNetworkError?.httpCode != 401)
         #expect(fixture.requestCount(for: AccountDataRefreshFixture.refreshPath) == 1)
         #expect(fixture.session.current == fixture.initial)
@@ -178,20 +184,37 @@ struct AccountDataRefreshRetryTests {
         #expect(fixture.session.current == fixture.initial)
     }
 
-    @Test func anOrdinaryJSONRequestKeepsItsExisting401Error() async throws {
-        let fixture = try AccountDataRefreshFixture(refresh: .http(503))
+    @Test(arguments: [
+        (AccountDataRefreshFixture.RefreshReply.transport(.networkConnectionLost), FailureCause.network),
+        (.http(503), .serviceTemporary),
+        (.http(401), .authentication),
+    ])
+    func aPhotosReadKeepsTheRefreshOutcome(
+        reply: AccountDataRefreshFixture.RefreshReply, cause: FailureCause
+    ) async throws {
+        let fixture = try AccountDataRefreshFixture(refresh: reply)
         defer { fixture.close() }
         let error = try #require(
             await fixture.failure {
-                _ = try await fixture.session.getJSON("/tests/unqualified", as: [String: String].self)
+                _ = try await fixture.session.fetchPhotosList(volumeID: "fixture-volume")
             })
 
-        guard case ProtonAuthError.apiError(let code, _) = error else {
-            Issue.record("an ordinary JSON request must keep its existing ProtonAuthError")
-            return
-        }
-        #expect(code == 401)
+        let readCause = ProtonFailureClassifier.requestFailure(error)
+        #expect(readCause == cause)
+        let failure = WholeLibraryLoadFailure(
+            message: LibraryLoadFailureMessage.message(for: error), cause: readCause ?? .unknown)
+        #expect(failure.canRetry == (cause != .authentication))
+        #expect((failure.message == LibraryLoadFailureMessage.rejectedSession) == (cause == .authentication))
+        #expect(fixture.requestCount(for: AccountDataRefreshFixture.photosPath) == 1)
         #expect(fixture.requestCount(for: AccountDataRefreshFixture.refreshPath) == 1)
+        #expect(fixture.session.current == fixture.initial)
+        #expect(try fixture.store.load() == fixture.initial)
+
+        if cause != .authentication {
+            fixture.setRefreshReply(.success)
+            #expect(try await fixture.session.fetchPhotosList(volumeID: "fixture-volume").isEmpty)
+            #expect(fixture.requestCount(for: AccountDataRefreshFixture.refreshPath) == 2)
+        }
     }
 
     @Test func aCancelledAccountOpenDoesNotStartARefreshOrPublishCredentials() async throws {

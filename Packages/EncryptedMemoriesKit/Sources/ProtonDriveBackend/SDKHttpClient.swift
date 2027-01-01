@@ -6,7 +6,7 @@ import ProtonDriveSDK
 /// storage requests; we add the session auth headers and perform the I/O, refreshing on 401.
 final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
     // The SDK preserves a Swift NSError's domain and code in its error chain.
-    static let rejectedReadRefresh = NSError(domain: "EncryptedMemories.SDKReadRefresh", code: 401)
+    static let rejectedReadRefresh = NSError(domain: AccountDataRefreshError.errorDomain, code: 401)
 
     private let driveSession: DriveSession
     let urlSession: URLSession
@@ -252,17 +252,21 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
                 retryOn401: retryOn401, retryOn429: retryOn429, repeatsUnstartedWrites: repeatsUnstartedWrites,
                 retryAfterRateLimit: { $0 },
                 refreshAfterUnauthorized: { attempt in
-                    let outcome = await self.driveSession.refreshToken(after: attempt.credentialGeneration)
-                    guard outcome == .refreshed else {
-                        guard reportsReadRefreshFailure else { return nil }
+                    switch await self.driveSession.refreshToken(after: attempt.credentialGeneration) {
+                    case .refreshed:
+                        var retry = attempt.request
+                        let auth = self.driveSession.authorization()
+                        for (key, value) in auth.headers { retry.setValue(value, forHTTPHeaderField: key) }
+                        return .init(request: retry, credentialGeneration: auth.generation)
+                    case .rejected where reportsReadRefreshFailure:
                         try Task.checkCancellation()
-                        if outcome == .rejected { throw Self.rejectedReadRefresh }
-                        throw URLError(.resourceUnavailable)
+                        throw Self.rejectedReadRefresh
+                    case .unavailable(let failure) where reportsReadRefreshFailure:
+                        try Task.checkCancellation()
+                        throw failure
+                    case .rejected, .unavailable:
+                        return nil
                     }
-                    var retry = attempt.request
-                    let auth = self.driveSession.authorization()
-                    for (key, value) in auth.headers { retry.setValue(value, forHTTPHeaderField: key) }
-                    return .init(request: retry, credentialGeneration: auth.generation)
                 })
             return .success(
                 HttpClientResponse(

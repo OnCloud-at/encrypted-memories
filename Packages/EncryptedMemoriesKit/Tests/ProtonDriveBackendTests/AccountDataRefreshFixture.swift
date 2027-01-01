@@ -24,6 +24,7 @@ final class AccountDataRefreshFixture: @unchecked Sendable {
     static let usersPath = "/core/v4/users"
     static let addressesPath = "/core/v4/addresses"
     static let refreshPath = "/auth/v4/refresh"
+    static let photosPath = "/drive/volumes/fixture-volume/photos"
     static let unauthorizedBody = #"{"Code":401,"Error":"fixture unauthorized"}"#
 
     let initial: ProtonSession
@@ -129,7 +130,12 @@ final class AccountDataRefreshFixture: @unchecked Sendable {
                     return .http(200, body)
                 }
                 return .http(401, Self.unauthorizedBody)
-            case "/drive/tests/open", "/tests/unqualified":
+            case Self.photosPath:
+                if authorization == "Bearer fixture-renewed-access" {
+                    return .http(200, #"{"Photos":[]}"#)
+                }
+                return .http(401, Self.unauthorizedBody)
+            case "/drive/tests/open":
                 if !rejectRenewedToken, authorization == "Bearer fixture-renewed-access" {
                     return .http(200, #"{"User":{"Keys":[]}}"#)
                 }
