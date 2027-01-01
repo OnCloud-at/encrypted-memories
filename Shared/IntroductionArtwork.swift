@@ -9,20 +9,30 @@ struct IntroductionPhotos {
     var tiles: [String: CGImage] = [:]
     var ground: CGImage?
 
-    static func load(_ names: [String], ambient: String? = nil, pixels: Int) async -> Self {
+    static func load(
+        _ names: [String], ambient: String? = nil, pixels: Int,
+        read: @escaping @Sendable (String) -> Data? = { IntroductionPhotos.photoData($0) }
+    ) async -> Self {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 decodeQueue.async {
                     var photos = Self()
+                    var background: CGImage?
                     for name in names where photos.tiles[name] == nil {
                         guard !cancelled.withLock({ $0 }) else {
                             continuation.resume(returning: Self())
                             return
                         }
-                        photos.tiles[name] = thumbnail(name, pixels: pixels)
+                        guard let data = read(name) else { continue }
+                        photos.tiles[name] = thumbnail(data, pixels: pixels)
+                        if name == ambient, !cancelled.withLock({ $0 }) {
+                            background = thumbnail(data, pixels: 64)
+                        }
                     }
-                    if !cancelled.withLock({ $0 }), let ambient, let image = thumbnail(ambient, pixels: 64) {
+                    if !cancelled.withLock({ $0 }), let ambient,
+                        let image = background ?? read(ambient).flatMap({ thumbnail($0, pixels: 64) })
+                    {
                         let input = CIImage(cgImage: image)
                         let soft = input.clampedToExtent().applyingGaussianBlur(sigma: 9).cropped(to: input.extent)
                         photos.ground = CIContext(options: [.useSoftwareRenderer: true])
@@ -36,11 +46,14 @@ struct IntroductionPhotos {
         }
     }
 
-    private static func thumbnail(_ name: String, pixels: Int) -> CGImage? {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "heic", subdirectory: "IntroductionPhotos"),
-            let data = try? Data(contentsOf: url)
+    static func photoData(_ name: String) -> Data? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "heic", subdirectory: "IntroductionPhotos")
         else { return nil }
-        return ThumbnailImageDecoder.downsample(data, maxPixelSize: CGFloat(pixels))?.image
+        return try? Data(contentsOf: url)
+    }
+
+    private static func thumbnail(_ data: Data, pixels: Int) -> CGImage? {
+        ThumbnailImageDecoder.downsample(data, maxPixelSize: CGFloat(pixels))?.image
     }
 }
 
