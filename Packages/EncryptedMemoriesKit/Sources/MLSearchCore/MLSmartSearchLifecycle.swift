@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import Synchronization
 
 public enum MLSmartSearchQueryError: Error, Equatable {
     /// Smart Search is disabled, has no active model, or has no indexed coverage yet.
@@ -1405,36 +1406,33 @@ public actor MLSmartSearchLifecycle {
         let request = LibraryWorkRequest(workload: .mlInference, intent: .interactive, memoryClass: .small)
         let runtimeGeneration = deps.runtime.snapshot().generation
         let policy = LibraryResourcePolicy()
-        var answer: Answer
-        while true {
-            do {
-                answer = try await deps.resourceCoordinator.withHeavyPermit(request) { lease in
-                    if resumesAfterInterruption, lease.currentRuntimeSnapshot().generation != runtimeGeneration {
-                        throw MLSmartSearchQueryError.staleEpoch
-                    }
-                    do {
-                        return try await run(session) {
-                            let snapshot = lease.currentRuntimeSnapshot()
-                            return (!resumesAfterInterruption || snapshot.generation == runtimeGeneration)
-                                && policy.budget(for: request, snapshot: snapshot).isAdmitted
-                        }
-                    } catch is CancellationError where resumesAfterInterruption && !Task.isCancelled {
-                        // A live viewer scan throws cancellation when its admission check refuses the next block.
-                        throw QueryAdmissionInterrupted()
-                    }
+        func requestAnswer(canRestart: Bool) async throws -> Answer {
+            try await deps.resourceCoordinator.withHeavyPermit(request) { lease in
+                if resumesAfterInterruption, lease.currentRuntimeSnapshot().generation != runtimeGeneration {
+                    throw MLSmartSearchQueryError.staleEpoch
                 }
-                break
-            } catch is QueryAdmissionInterrupted {
-                // Release the interrupted scan's permit before waiting for admission again.
-                for await snapshot in deps.runtime.updates() {
-                    guard generation == sessionGeneration, !isShutDown, snapshot.generation == runtimeGeneration
-                    else {
-                        throw MLSmartSearchQueryError.staleEpoch
+                let admissionLost = Mutex(false)
+                do {
+                    return try await run(session) {
+                        let snapshot = lease.currentRuntimeSnapshot()
+                        let admitted = policy.budget(for: request, snapshot: snapshot).isAdmitted
+                        if canRestart, !admitted { admissionLost.withLock { $0 = true } }
+                        return admitted && (!resumesAfterInterruption || snapshot.generation == runtimeGeneration)
                     }
-                    if policy.budget(for: request, snapshot: snapshot).isAdmitted { break }
+                } catch is CancellationError where canRestart && !Task.isCancelled && admissionLost.withLock({ $0 }) {
+                    throw QueryAdmissionInterrupted()
                 }
-                try Task.checkCancellation()
             }
+        }
+        let answer: Answer
+        do {
+            answer = try await requestAnswer(canRestart: resumesAfterInterruption)
+        } catch is QueryAdmissionInterrupted {
+            try Task.checkCancellation()
+            guard generation == sessionGeneration, !isShutDown, deps.runtime.snapshot().generation == runtimeGeneration
+            else { throw MLSmartSearchQueryError.staleEpoch }
+            // The coordinator admits the replacement scan. A second interruption ends this viewer request.
+            answer = try await requestAnswer(canRestart: false)
         }
         guard generation == sessionGeneration else {
             throw MLSmartSearchQueryError.staleEpoch
