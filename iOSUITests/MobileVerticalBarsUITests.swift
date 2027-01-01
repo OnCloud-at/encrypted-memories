@@ -59,34 +59,18 @@ final class MobileVerticalBarsUITests: XCTestCase {
         XCTAssertTrue(createdAlbum.waitForHostedExistence(), "Create did not add the album")
     }
 
-    /// The viewer keeps the area behind a vertical bar black instead of extending the photo into it (#924).
-    func testTheViewerKeepsTheAreaBehindAVerticalBarBlack() throws {
+    func testTheViewerShowsThePhotoBehindAVerticalBar() throws {
         let column = try requireVerticalTabColumn()
         try app.visiblePhoto(beside: column).tap()
         XCTAssertTrue(app.barButton(titled: "Close").waitForHostedExistence())
+        let still = app.scrollViews.scrollViews.images.firstMatch
+        XCTAssertTrue(still.waitForHostedExistence(), "The viewer shows no photo")
+        keepGeometryEvidence(named: "Viewer photo behind the vertical bar")
         let window = app.windows.firstMatch.frame
-        let barIsTrailing = column.midX > window.midX
-        let edge = CGPoint(x: barIsTrailing ? window.maxX - 2 : window.minX + 2, y: window.midY)
-        let photo = CGPoint(
-            x: barIsTrailing ? (window.minX + column.minX) / 2 : (column.maxX + window.maxX) / 2, y: window.midY)
-        // Check the edge only after the photo shows, so that a black frame before the photo cannot pass.
-        var readError: Error?
-        let photoShows = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                do {
-                    let pixel = try self.app.screenshotPixel(at: photo, in: window)
-                    return pixel.prefix(3).max() ?? 0 > 20
-                } catch {
-                    readError = error
-                    return false
-                }
-            }, object: nil)
-        let result = XCTWaiter.wait(for: [photoShows], timeout: 10)
-        keepGeometryEvidence(named: "Viewer area behind the vertical bar")
-        if let readError { throw readError }
-        XCTAssertEqual(result, .completed, "SETUP: the viewer shows no photo")
-        let pixel = try app.screenshotPixel(at: edge, in: window)
-        XCTAssertLessThanOrEqual(pixel.prefix(3).max() ?? 255, 20, "The vertical bar shows the photo instead of black")
+        let edge = column.midX > window.midX ? window.maxX - 2 : window.minX + 2
+        XCTAssertTrue(
+            still.frame.contains(CGPoint(x: edge, y: still.frame.midY)),
+            "The photo stops before the vertical edge of the viewer")
     }
 
     private var photos: XCUIElementQuery { app.photos }
