@@ -86,7 +86,7 @@ public struct AlbumPhotoPickerSheet<Grid: View>: View {
         .albumActionFailureAlert(model.coordinator)
         .task(id: library.map { ObjectIdentifier($0) }) {
             guard let library else { return }
-            await model.observeLibrary(from: library) { NetworkMonitor.shared.canAttemptRequest }
+            await model.observeLibrary(from: library) { NetworkMonitor.shared.isOnline }
         }
         .onChange(of: NetworkMonitor.shared.isOnline) { _, isOnline in
             if isOnline { model.connectionRestored() }
