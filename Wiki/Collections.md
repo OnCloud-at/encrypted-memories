@@ -11,11 +11,13 @@ Every device offers Favorites, Screenshots, Videos, Live Photos, Motion Photos, 
 Open the **Collections** tab. It shows these sections in this order:
 
 1. **Favorites**
-2. **Albums**, with **Create Album** while the account has no album
+2. **Albums**
 3. **Shared with Me**, while albums are shared with you
 4. **Smart Collections**, with **Cats & Dogs** and **Documents & Receipts**
 5. **Media Types**, such as Videos, Live Photos, and Selfies
 6. **Utilities**, with [[Duplicates|Duplicates]] and Recently Deleted
+
+**Albums** shows a preview of your albums as covers, sorted by name. The grid adapts to the available width on iPhone and iPad. When more albums are available, **See All** opens the complete Albums page. If you have no albums, **Create Album** appears here when your account can create albums.
 
 **Shared with Me** shows up to three rows of albums, and **See All** opens the page with every one. Touch and hold a shared album to see who shares it or to leave it.
 
