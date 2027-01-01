@@ -88,7 +88,8 @@ final class MobilePeopleUITests: XCTestCase {
         XCTAssertTrue(title.waitForHostedExistence())
         XCTAssertTrue(title.wait(for: \.label, toEqual: "Mila", timeout: hostedUIWaitLimit))
 
-        app.pressOnScreen(app.firstPhoto, forDuration: 0.65)
+        let photo = try app.visiblePhoto(beside: app.verticalTabColumn())
+        app.pressOnScreen(photo, forDuration: gridPhotoMenuPressDuration)
         XCTAssertFalse(app.buttons["viewer.originalAvailable"].exists, "Holding a photo opened the viewer")
         let correction = app.buttons["Not Mila"].firstMatch
         XCTAssertTrue(correction.waitForHostedExistence())
