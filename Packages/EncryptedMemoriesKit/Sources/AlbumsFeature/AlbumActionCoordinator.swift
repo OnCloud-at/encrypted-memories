@@ -118,7 +118,7 @@ public final class AlbumActionCoordinator {
         _ = await refreshCatalog(shared: true)
     }
 
-    /// Only a fresh catalog may replace another screen's copy. A cancelled read keeps the previous rows.
+    /// A cancelled catalog read keeps the last published rows.
     public func refreshCatalog(
         shared: Bool, afterChange token: String? = nil, afterAdding addition: Addition? = nil, appearing: Bool = false
     ) async -> Bool {
@@ -127,7 +127,7 @@ public final class AlbumActionCoordinator {
             return await self.shared.refresh { try await repository.listSharedWithMeAlbums() }
         }
         // A monitor token can outlive the screen that last displayed these rows.
-        if appearing { owned.appliedToken = nil }
+        if appearing { owned.invalidateProof() }
         if let revision = addition?.revision, revision == owned.lastAddition, !isWorking, !owned.isLoading {
             owned.lastAddition = nil
             return !Task.isCancelled
@@ -192,7 +192,7 @@ public final class AlbumActionCoordinator {
 
     public func createAlbum(name: String, adding photoUIDs: [PhotoUID] = []) async -> AlbumCreationOutcome? {
         guard !isWorking else { return nil }
-        owned.appliedToken = nil
+        owned.invalidateProof()
         isWorking = true
         actionFailure = nil
         defer { isWorking = false }
@@ -240,7 +240,7 @@ public final class AlbumActionCoordinator {
             missingUIDs = uniqueUIDs
         }
         guard !missingUIDs.isEmpty else { return Addition(revision: nil) }
-        owned.appliedToken = nil
+        owned.invalidateProof()
         isWorking = true
         actionFailure = nil
         defer { isWorking = false }
@@ -299,25 +299,43 @@ public final class AlbumActionCoordinator {
 @MainActor
 @Observable
 private final class AlbumList<Album: Sendable> {
-    var albums: [Album] = []
+    /// Only a completed read can publish a list with a revision.
+    private var published: (albums: [Album], token: String?) = ([], nil)
+
+    var albums: [Album] {
+        get { published.albums }
+        set { published = (newValue, nil) }
+    }
+
     var isLoading = false
     var hasLoaded = false
     var failure: AlbumFailurePresentation?
 
     private enum Resolution {
         case replace
-        case finished(fresh: Bool)
+        case finished(fresh: Bool, coveredToken: String? = nil)
     }
 
     @ObservationIgnored private var waiters: [CheckedContinuation<Resolution, Never>] = []
     @ObservationIgnored private(set) var generation = 0
     @ObservationIgnored var lastAddition: UUID?
-    /// Only a completed read can be reused. A coalesced request, failure or write clears its proof.
-    @ObservationIgnored var appliedToken: String?
+    @ObservationIgnored private var readingToken: String?
+    // Used only to identify the remote revision a running read can cover for its waiters.
+    @ObservationIgnored private var lastKnownReadToken: String?
+
+    func invalidateProof() {
+        clearReusableProof()
+        lastKnownReadToken = nil
+    }
+
+    private func clearReusableProof() {
+        if published.token != nil { published.token = nil }
+        readingToken = nil
+    }
 
     /// A mutation owns the new rows or reload error, even if a previous read is still returning.
     func supersedeRead() {
-        appliedToken = nil
+        invalidateProof()
         lastAddition = nil
         generation &+= 1
         finish(.finished(fresh: false))
@@ -325,34 +343,45 @@ private final class AlbumList<Album: Sendable> {
 
     func refresh(afterChange token: String? = nil, _ read: () async throws -> [Album]) async -> Bool {
         guard !Task.isCancelled else { return false }
-        if !isLoading, LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: appliedToken, to: token) {
-            appliedToken = token
+        if !isLoading, LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: published.token, to: token) {
             return true
         }
-        appliedToken = nil
+        if token == nil { clearReusableProof() }
         lastAddition = nil
         let started = generation
         let replacing = isLoading
         if replacing {
             let resolution = await withCheckedContinuation { waiters.append($0) }
             guard started == generation else { return false }
-            if case .finished(let fresh) = resolution { return fresh && !Task.isCancelled }
+            if case .finished(let fresh, let coveredToken) = resolution {
+                guard fresh, !Task.isCancelled else { return false }
+                let knownToken = published.token ?? coveredToken
+                if let token, knownToken != token,
+                    !LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: knownToken, to: token)
+                {
+                    return await refresh(afterChange: token, read)
+                }
+                return true
+            }
             guard !Task.isCancelled else {
                 finish(.replace)
                 return false
             }
         }
-        appliedToken = replacing ? nil : token
+        readingToken = replacing ? nil : token
+        if let token { lastKnownReadToken = token }
+        let coveredToken = lastKnownReadToken
         isLoading = true
         do {
             let loaded = try await read()
             guard started == generation else { return false }
             try Task.checkCancellation()
-            albums = loaded
+            published = (loaded, readingToken)
+            readingToken = nil
             failure = nil
         } catch {
             guard started == generation else { return false }
-            appliedToken = nil
+            invalidateProof()
             guard let error = AlbumFailurePresentation.read(error) else {
                 finish(replacing ? .finished(fresh: false) : .replace)
                 return false
@@ -360,7 +389,7 @@ private final class AlbumList<Album: Sendable> {
             failure = error
         }
         hasLoaded = true
-        finish(.finished(fresh: failure == nil))
+        finish(.finished(fresh: failure == nil, coveredToken: coveredToken))
         return failure == nil
     }
 

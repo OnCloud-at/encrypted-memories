@@ -7,20 +7,30 @@ import UploadCore
 /// caption) when the wired backend can't perform that write - never silently degraded.
 public struct UploadDestinationSheet: View {
     @Bindable private var coordinator: UploadCoordinator
+    private let albums: () -> [UploadAlbumDestination]
     @Environment(\.dismiss) private var dismiss
 
     private enum Mode: Hashable { case library, existing, newAlbum }
+
+    enum DestinationChoice {
+        case library
+        case existingAlbum(String)
+        case newAlbum(String)
+    }
 
     @State private var mode: Mode = .library
     @State private var selectedAlbumID: String?
     @State private var newAlbumName: String = ""
     @State private var useFirstAsCover = false
 
-    public init(coordinator: UploadCoordinator) {
+    public init(coordinator: UploadCoordinator, albums: @escaping () -> [UploadAlbumDestination]) {
         self._coordinator = Bindable(coordinator)
+        self.albums = albums
     }
 
     public var body: some View {
+        let choices = mode == .existing ? albumChoices : []
+        let selected = choice.flatMap { destination(for: $0, cover: cover, choices: choices) }
         NavigationStack {
             Form {
                 Section(L10n.string("upload.destination_section")) {
@@ -37,7 +47,7 @@ public struct UploadDestinationSheet: View {
                         .pickerStyle(.inline)
                     #endif
 
-                    destinationDetails
+                    destinationDetails(choices: choices)
                 }
 
                 if mode != .library, coordinator.canSetAlbumCover {
@@ -50,7 +60,7 @@ public struct UploadDestinationSheet: View {
                 }
 
                 Section {
-                    Text(summary)
+                    Text(summary(for: selected))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -67,11 +77,10 @@ public struct UploadDestinationSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.string("upload.confirm")) {
-                        confirm()
-                        dismiss()
+                        if let choice { confirm(choice, cover: cover) }
                     }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!canConfirm)
+                    .disabled(!canConfirm(selected))
                 }
             }
         }
@@ -80,20 +89,20 @@ public struct UploadDestinationSheet: View {
         #endif
     }
 
-    @ViewBuilder private var destinationDetails: some View {
+    @ViewBuilder private func destinationDetails(choices: [UploadAlbumDestination]) -> some View {
         switch mode {
         case .library:
             caption(L10n.string("upload.library_caption"))
         case .existing:
             if !coordinator.canAddToAlbum {
                 readOnlyAlbumsMessage
-            } else if coordinator.albums.isEmpty {
+            } else if choices.isEmpty {
                 caption(L10n.string("upload.no_albums"))
             } else {
                 LabeledContent(L10n.string("upload.album_label")) {
                     Picker(L10n.string("upload.album_label"), selection: $selectedAlbumID) {
                         Text(L10n.string("upload.choose_placeholder")).tag(String?.none)
-                        ForEach(coordinator.albums) { album in
+                        ForEach(choices) { album in
                             Text(album.title).tag(String?.some(album.id))
                         }
                     }
@@ -112,6 +121,8 @@ public struct UploadDestinationSheet: View {
         }
     }
 
+    var albumChoices: [UploadAlbumDestination] { albums() }
+
     private var readOnlyAlbumsMessage: some View {
         Label(L10n.string("upload.albums_readonly"), systemImage: "lock")
             .font(.footnote)
@@ -125,15 +136,16 @@ public struct UploadDestinationSheet: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var canConfirm: Bool {
-        switch mode {
+    private func canConfirm(_ destination: UploadDestination?) -> Bool {
+        switch destination?.target {
         case .library: return true
-        case .existing: return coordinator.canAddToAlbum && selectedAlbumID != nil
-        case .newAlbum: return coordinator.canCreateAlbum && !newAlbumName.trimmingCharacters(in: .whitespaces).isEmpty
+        case .existingAlbum: return coordinator.canAddToAlbum
+        case .newAlbum(let name): return coordinator.canCreateAlbum && !name.isEmpty
+        case nil: return false
         }
     }
 
-    private var summary: String {
+    private func summary(for destination: UploadDestination?) -> String {
         if let destination {
             L10n.string("upload.destination_summary \(destination.summary)")
         } else {
@@ -141,27 +153,37 @@ public struct UploadDestinationSheet: View {
         }
     }
 
-    private var destination: UploadDestination? {
-        let cover: UploadDestination.Cover =
-            (useFirstAsCover && coordinator.canSetAlbumCover) ? .firstUploaded : .unchanged
+    private var choice: DestinationChoice? {
         switch mode {
-        case .library:
-            return UploadDestination(target: .library)
-        case .existing:
-            guard let id = selectedAlbumID,
-                let album = coordinator.albums.first(where: { $0.id == id })
-            else {
-                return nil
-            }
-            return UploadDestination(target: .existingAlbum(id: album.id, title: album.title), cover: cover)
-        case .newAlbum:
-            return UploadDestination(
-                target: .newAlbum(name: newAlbumName.trimmingCharacters(in: .whitespaces)), cover: cover)
+        case .library: return .library
+        case .existing: return selectedAlbumID.map(DestinationChoice.existingAlbum)
+        case .newAlbum: return .newAlbum(newAlbumName.trimmingCharacters(in: .whitespaces))
         }
     }
 
-    private func confirm() {
-        guard let destination else { return }
+    private var cover: UploadDestination.Cover {
+        (useFirstAsCover && coordinator.canSetAlbumCover) ? .firstUploaded : .unchanged
+    }
+
+    private func destination(
+        for choice: DestinationChoice, cover: UploadDestination.Cover, choices: [UploadAlbumDestination]
+    ) -> UploadDestination? {
+        switch choice {
+        case .library:
+            return UploadDestination(target: .library)
+        case .existingAlbum(let albumID):
+            guard let album = choices.first(where: { $0.id == albumID }) else { return nil }
+            return UploadDestination(target: .existingAlbum(id: album.id, title: album.title), cover: cover)
+        case .newAlbum(let name):
+            return UploadDestination(target: .newAlbum(name: name), cover: cover)
+        }
+    }
+
+    func confirm(_ choice: DestinationChoice, cover: UploadDestination.Cover = .unchanged) {
+        let choices: [UploadAlbumDestination] = if case .existingAlbum = choice { albumChoices } else { [] }
+        guard let destination = destination(for: choice, cover: cover, choices: choices),
+            canConfirm(destination)
+        else { return }
         coordinator.confirm(destination: destination)
     }
 }

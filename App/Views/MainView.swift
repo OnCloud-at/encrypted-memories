@@ -73,7 +73,6 @@ struct MainView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility  // native sidebar show/hide
     @State private var restoredInitialSidebarVisibility = false
     private let initiallyShowsSidebar: Bool
-    @State private var albumLoadGeneration: UInt64 = 0
     @State private var albumActions: AlbumActionCoordinator
     @State private var showCreateAlbum = false
     @State private var albumAddRequest: AlbumAddRequest?
@@ -482,7 +481,9 @@ struct MainView: View {
                 }
             }
             .sheet(isPresented: $uploadCoordinator.isDestinationSheetPresented) {
-                UploadDestinationSheet(coordinator: uploadCoordinator)
+                UploadDestinationSheet(coordinator: uploadCoordinator) {
+                    albumActions.albums.map { UploadAlbumDestination(id: $0.id, title: $0.title) }
+                }
             }
         }
         .background(
@@ -1797,19 +1798,10 @@ struct MainView: View {
     private func loadAlbums(
         afterChange token: String? = nil, afterAdding addition: AlbumActionCoordinator.Addition? = nil
     ) async {
-        albumLoadGeneration &+= 1
-        let loadGeneration = albumLoadGeneration
         async let owned = albumActions.refreshCatalog(shared: false, afterChange: token, afterAdding: addition)
         async let shared: Void = albumActions.refreshSharedAlbums()
         if !favoriteState.observeLibraryToken(token, proven: token != nil) { await reloadFavorites() }
-        let (fresh, _) = await (owned, shared)
-        // A failed load keeps the last albums.
-        guard fresh, !Task.isCancelled, loadGeneration == albumLoadGeneration, albumActions.loadFailure == nil else {
-            return
-        }
-        uploadCoordinator.albums = albumActions.albums.map {
-            UploadAlbumDestination(id: $0.id, title: $0.title)
-        }
+        _ = await (owned, shared)
     }
 
     // MARK: - Upload

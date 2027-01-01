@@ -61,9 +61,29 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=2#order=1")
         XCTAssertNil(coordinator.loadFailure)
         XCTAssertEqual(backend.listAlbumRequests, before + 7)
-        await coordinator.refresh()
+        let (versioned, releaseVersioned) = await heldAlbumRead(
+            backend, coordinator, afterChange: "c#media=2#order=1")
+        let manual = Task.immediate { await coordinator.refresh() }
+        releaseVersioned.finish()
+        _ = await versioned.value
+        await manual.value
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=3#order=1")
-        XCTAssertEqual(backend.listAlbumRequests, before + 9, "a manual refresh has no monitor proof")
+        XCTAssertEqual(backend.listAlbumRequests, before + 9, "joining a manual refresh clears monitor proof")
+
+        for mediaRevision in [4, 5] {
+            let beforeManualRead = backend.listAlbumRequests
+            let (manualRead, releaseManualRead) = await heldAlbumRead(backend, coordinator)
+            let token = "c#media=\(mediaRevision)#order=1"
+            let local = Task.immediate { await coordinator.refreshCatalog(shared: false, afterChange: token) }
+            releaseManualRead.finish()
+            _ = await manualRead.value
+            let localFresh = await local.value
+            XCTAssertTrue(localFresh)
+            XCTAssertEqual(backend.listAlbumRequests, beforeManualRead + 1, "share the manual read")
+        }
+        let afterManualReads = backend.listAlbumRequests
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=6#order=1")
+        XCTAssertEqual(backend.listAlbumRequests, afterManualReads + 1, "later refresh reads again")
 
         let (old, release) = await heldAlbumRead(backend, coordinator)
         defer { release.finish() }
@@ -78,6 +98,32 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         XCTAssertTrue(publishedNew)
         XCTAssertEqual(backend.deleted, ["album-0"])
         XCTAssertTrue(coordinator.albums.isEmpty)
+    }
+
+    @MainActor
+    func testBothWaitersSeeAlbumsFromTheNewerRemoteRevision() async {
+        let oldAlbum = AlbumSummary(id: "old", title: "Old", photoCount: 0, coverPhotoID: nil)
+        let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites, albums: [oldAlbum])
+        let coordinator = AlbumActionCoordinator(repository: repository(backend))
+        let (old, release) = await heldAlbumRead(backend, coordinator, afterChange: "a#media=1#order=1")
+        backend.albums = [AlbumSummary(id: "new", title: "New", photoCount: 0, coverPhotoID: nil)]
+        let revision = "b#media=1#order=1"
+        let first = Task.immediate {
+            let fresh = await coordinator.refreshCatalog(shared: false, afterChange: revision)
+            return fresh ? coordinator.albums.map(\.id) : []
+        }
+        let second = Task.immediate {
+            let fresh = await coordinator.refreshCatalog(shared: false, afterChange: revision)
+            return fresh ? coordinator.albums.map(\.id) : []
+        }
+        release.finish()
+
+        _ = await old.value
+        let firstAlbums = await first.value
+        let secondAlbums = await second.value
+        XCTAssertEqual(firstAlbums, ["new"])
+        XCTAssertEqual(secondAlbums, ["new"])
+        XCTAssertEqual(backend.listAlbumRequests, 2)
     }
 
     @MainActor
@@ -202,7 +248,7 @@ final class AlbumActionCoordinatorTests: XCTestCase {
 
 @MainActor
 func heldAlbumRead(
-    _ backend: FakeAlbumBackend, _ coordinator: AlbumActionCoordinator
+    _ backend: FakeAlbumBackend, _ coordinator: AlbumActionCoordinator, afterChange token: String? = nil
 ) async -> (
     Task<Bool, Never>, AsyncStream<Void>.Continuation
 ) {
@@ -212,7 +258,7 @@ func heldAlbumRead(
         entered.continuation.finish()
         for await _ in release.stream {}
     }
-    let old = Task { await coordinator.refreshCatalog(shared: false) }
+    let old = Task { await coordinator.refreshCatalog(shared: false, afterChange: token) }
     for await _ in entered.stream {}
     backend.listHold = nil
     return (old, release.continuation)
