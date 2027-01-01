@@ -1,5 +1,6 @@
 import Foundation
 import KeychainTestSupport
+import PhotosCore
 import ProtonAuth
 import Testing
 import UploadCore
@@ -85,8 +86,10 @@ struct DriveSessionRefreshTests {
         #expect(server.bodies(for: "/drive/tests/upload") == [body, body])
     }
 
-    @Test func trashRequiresNewProofAfterRefresh() async throws {
-        let server = RefreshServer.start()
+    @Test(arguments: ["merge", "edit", "series", "direct", "pending", "failedRefresh", "second401"])
+    func trashRequiresNewProofAfterRefresh(origin: String) async throws {
+        let failed = origin == "failedRefresh"
+        let server = RefreshServer.start(refreshFails: failed)
         defer { server.releaseAll() }
         let session = makeSession()
         func keeperExists() async throws -> Bool {
@@ -95,16 +98,41 @@ struct DriveSessionRefreshTests {
             return links["keeper"]?.rootCopyAnswer == .activeMain
         }
         try #require(try await keeperExists())
+        let directory = try TrashedSeriesRestoreJournalTests.Directory()
+        defer { directory.remove() }
+        let bridge = try await DriveSDKBridge.testBridge(
+            directory: directory.url, session: session, governor: session.requestGovernor,
+            protocols: [RefreshServerProtocol.self])
+        let photos = [PhotoUID(volumeID: "volume", nodeID: "original")]
+        if failed || origin == "second401" {
+            let count = failed ? 1 : ExactDuplicateFinder.maximumTrashRequestSize + 1
+            let pending = (0..<count).map { PhotoUID(volumeID: "volume", nodeID: "rejected-\($0)") }
+            let result = await ProtonPendingRemoteEffects.runBatch(pending) { try await bridge.trashPending(pending) }
+            #expect(result == (failed ? .refused(pending) : .retrying(pending)))
+            #expect(server.refreshCount == 1)
+            #expect(server.bodies(for: "/drive/v2/volumes/volume/trash_multiple").count == (failed ? 1 : 2))
+            await bridge.shutdown()
+            return
+        }
+        let personal = origin == "direct" || origin == "pending"
         do {
-            try await session.trash(volumeID: "volume", linkIDs: ["original"])
-            Issue.record("the caller must check the keeper again")
+            switch origin {
+            case "direct": try await bridge.trash(photos)
+            case "pending": try await bridge.trashPending(photos)
+            case "edit": try await bridge.trashReplaced(photos)
+            case "series": try await bridge.trashSeries(photos) {}
+            default: try await bridge.trashDuplicates(photos)
+            }
+            #expect(personal, "the caller must check the keeper again")
         } catch let error as UploadError {
             guard case .retryableBackend(401, _) = error else { throw error }
+            #expect(!personal)
             #expect(ProtonPendingRemoteEffects.classify(error) == .retry)
         }
+        await bridge.shutdown()
         #expect(server.refreshCount == 1)
         #expect(try await !keeperExists())
-        #expect(server.bodies(for: "/drive/v2/volumes/volume/trash_multiple").count == 1)
+        #expect(server.bodies(for: "/drive/v2/volumes/volume/trash_multiple").count == (personal ? 2 : 1))
     }
 
     @Test func aFailedRefreshReturnsThe401AndTheNextRequestRefreshesAgain() async throws {
@@ -328,6 +356,10 @@ private final class RefreshServer: @unchecked Sendable {
                 Recorded(
                     path: path, authorization: request.value(forHTTPHeaderField: "Authorization"),
                     uid: request.value(forHTTPHeaderField: "x-pm-uid"), body: body))
+            if path == "/drive/shares" {
+                let share = #"{"ShareID":"share","VolumeID":"volume","LinkID":"root","State":1}"#
+                return (200, #"{"Code":1000,"Shares":[\#(share)]}"#)
+            }
             // The keeper disappears while the rejected trash request refreshes its credentials.
             if path == "/drive/shares/share/links/fetch_metadata" {
                 let keeper =
@@ -343,6 +375,10 @@ private final class RefreshServer: @unchecked Sendable {
             if rateLimitedFirstPaths.contains(path), key == "\(path)#1" { return (429, "{}") }
             let newest = issued > 0 ? "Bearer access-\(issued)" : "Bearer test-access"
             let accepted = newestValid && request.value(forHTTPHeaderField: "Authorization") == newest
+            if accepted && path.hasSuffix("/trash_multiple") {
+                if String(decoding: body, as: UTF8.self).contains("rejected-") { return (401, "{}") }
+                return (200, #"{"Code":1000,"Responses":[{"LinkID":"original","Response":{"Code":1000}}]}"#)
+            }
             return accepted ? (200, #"{"Code":1000}"#) : (401, "{}")
         }
     }

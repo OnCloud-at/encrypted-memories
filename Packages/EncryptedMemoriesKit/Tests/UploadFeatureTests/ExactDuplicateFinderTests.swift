@@ -3007,7 +3007,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
     }
 
-    func testLegacyKeeperGoneNeedsEveryOriginal() async {
+    func testLegacyKeeperGoneNeedsEveryOriginal() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let source = server.seedLink(digest: digest("a"))
         let other = server.seedLink(digest: digest("a"))
@@ -3032,6 +3032,37 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(mergeJournal.record([intent]))
         let missingChild = await finder.confirmNoPendingMerges()
         XCTAssertFalse(missingChild)
+
+        intent = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
+        XCTAssertTrue(mergeJournal.clear([intent]))
+        intent.recoveryReadPending = nil
+        intent.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = []
+        intent.recoveryRequirements?[kept.nodeID]?.singleValues = [Data(repeating: 1, count: 32)]
+        intent.recoveryRequirements?[kept.nodeID]?.albums = [.init(volumeID: kept.volumeID, albumID: "only-here")]
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let originals = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(originals, "the permanently deleted keeper alone held those details")
+
+        // Neither original alone holds the video and the tag.
+        server.setTags([9999], of: other)
+        intent.recoveryRequirements?[other.nodeID]?.tags = [9999]
+        intent.recoveryRequirements?[kept.nodeID]?.files.insert(.init(link: "video", hash: hash("video")))
+        intent.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = ["video"]
+        intent.recoveryRequirements?[kept.nodeID]?.relatedDetails = ["video": [Data(repeating: 2, count: 32)]]
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let missing = await finder.confirmNoPendingMerges()
+        XCTAssertFalse(missing)
+        _ = server.seedLink(digest: digest("video"), main: source)
+        let twin = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(twin, "only the permanently deleted video had those details")
+
+        // The last original still carries the other source, but never had the keeper's album.
+        server.setTags([9999], of: source)
+        server.personTrash(other)
+        server.personEmptyTrash()
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let holder = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(holder)
     }
 
     func testConcurrentSourceRestoreCannotUndoALaterKeeperDeletion() async {
@@ -3172,7 +3203,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertFalse(allowed)
             XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
             let saved = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
-            base.personRestore(kept)
+            await finder.resolvePendingMerges()
+            XCTAssertEqual(state(of: kept), .active, "a trashed keeper still has its own camera details")
             let afterRestore = await finder.confirmNoPendingMerges()
             XCTAssertTrue(afterRestore)
 
@@ -4075,11 +4107,19 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: source), .active)
 
         let file = directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName)
+        let unscoped = record.replacingOccurrences(of: #""volumeID":"vol""#, with: #""volumeID":"""#)
+        try Data(unscoped.utf8).write(to: file)
+        let unknown = await elsewhere.confirmNoPendingMerges()
+        XCTAssertFalse(unknown)
         try Data(record.utf8).write(to: file)
         for link in [kept, source] { server.personTrash(link) }
-        for finder in [elsewhere, finder(remote: OwnVolumeRemote(base: server, volumeID: nil))] {
-            let canEmpty = await finder.confirmNoPendingMerges()
-            XCTAssertFalse(canEmpty)
+        for volume in ["other", "", nil] {
+            let checking = finder(remote: OwnVolumeRemote(base: server, volumeID: volume))
+            let prompt = await RecentlyDeletedEmptying.Prompt.prepare(
+                includesProtonTrash: true, checkingMergesWith: checking, accountDataDirectory: directory)
+            XCTAssertEqual(prompt == .confirm, volume == "other")
+            let canEmpty = await checking.confirmNoPendingMerges()
+            XCTAssertEqual(canEmpty, volume == "other")
             XCTAssertEqual([kept, source].map(state(of:)), [.trashed, .trashed])
             XCTAssertEqual(try Data(contentsOf: file), Data(record.utf8))
             XCTAssertNil(mergeJournal.pendingMerges()?.first?.recoveryRequirements)

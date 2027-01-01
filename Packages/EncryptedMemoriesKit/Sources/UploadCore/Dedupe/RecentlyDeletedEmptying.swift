@@ -19,7 +19,7 @@ public enum RecentlyDeletedEmptying {
         ) async -> Self {
             guard includesProtonTrash else { return .confirm }
             // Recovery may clear the only record needed if the kept copy disappears before confirmation.
-            if let error = blocker(duplicates, accountDataDirectory) { return .failed(error.reason) }
+            if let error = await blocker(duplicates, accountDataDirectory) { return .failed(error.reason) }
             return .confirm
         }
 
@@ -43,20 +43,22 @@ public enum RecentlyDeletedEmptying {
         if let duplicates {
             try await duplicates.excludingMerges {
                 guard await duplicates.confirmNoPendingMerges() else {
-                    throw blocker(duplicates, accountDataDirectory) ?? PendingMergeCheck()
+                    throw await blocker(duplicates, accountDataDirectory) ?? PendingMergeCheck()
                 }
                 try await perform()
             }
         } else {
-            if let error = blocker(nil, accountDataDirectory) { throw error }
+            if let error = await blocker(nil, accountDataDirectory) { throw error }
             try await perform()
         }
     }
 
-    private static func blocker(_ duplicates: (any ExactDuplicateMerging)?, _ directory: URL?) -> PendingMergeCheck? {
+    private static func blocker(
+        _ duplicates: (any ExactDuplicateMerging)?, _ directory: URL?
+    ) async -> PendingMergeCheck? {
         let count: Int?
         if let duplicates {
-            count = duplicates.pendingMergeCount()
+            count = await duplicates.pendingMergeCount()
         } else if let directory {
             count = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory).pendingMerges()?.count
         } else {

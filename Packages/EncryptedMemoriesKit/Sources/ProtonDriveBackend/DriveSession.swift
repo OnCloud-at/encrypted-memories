@@ -94,7 +94,7 @@ final class DriveSession: @unchecked Sendable {
         path: String,
         method: String,
         body: [String: Any]? = nil,
-        stopAfterRefresh: Int? = nil,
+        trashCount: Int? = nil, requiresFreshProof: Bool = false,
         reportAccountRefreshFailure: Bool = false,
         retryOn429: Bool, beforeSend: (@Sendable () throws -> Void)? = nil
     ) async throws -> Data {
@@ -115,15 +115,12 @@ final class DriveSession: @unchecked Sendable {
             result = try await BufferedHTTPExecutor.perform(
                 try makeRequest(), urlSession: urlSession, governor: requestGovernor,
                 label: .api(method: method, path: path),
-                retryOn401: true, retryOn429: retryOn429, repeatsUnstartedWrites: stopAfterRefresh == nil,
-                beforeSend: beforeSend,
+                retryOn401: true, retryOn429: retryOn429,
+                repeatsUnstartedWrites: !requiresFreshProof && beforeSend == nil, beforeSend: beforeSend,
                 retryAfterRateLimit: { _ in try makeRequest() },
                 refreshAfterUnauthorized: { attempt in
                     let outcome = await self.refreshToken(after: attempt.credentialGeneration)
-                    if let count = stopAfterRefresh {
-                        throw UploadError.retryableBackend(
-                            code: 401, message: DriveBatchActionError.message(failed: count, total: count))
-                    }
+                    if requiresFreshProof { return nil }
                     switch outcome {
                     case .refreshed:
                         return try makeRequest()
@@ -135,6 +132,10 @@ final class DriveSession: @unchecked Sendable {
                 })
         } catch BufferedHTTPExecutor.Failure.invalidResponse {
             throw ProtonAuthError.invalidResponse
+        }
+        if result.response.statusCode == 401, let count = trashCount {
+            throw UploadError.retryableBackend(
+                code: 401, message: DriveBatchActionError.message(failed: count, total: count))
         }
         guard (200...299).contains(result.response.statusCode) else {
             throw ProtonAuthError.apiError(
@@ -616,11 +617,13 @@ extension DriveSession {
     /// in `Responses[].Response`. A failed move must be detected from the body; ignoring it turns every
     /// failure into a silent "success" (photo gone from the grid, never in Recently Deleted).
     func trash(
-        volumeID: String, linkIDs: [String], beforeSend: (@Sendable ([String]) throws -> Void)? = nil
+        volumeID: String, linkIDs: [String], requiresFreshProof: Bool = false,
+        beforeSend: (@Sendable ([String]) throws -> Void)? = nil
     ) async throws {
         try await batchLinkAction(
             "trash", volumeID: volumeID, linkIDs: linkIDs,
-            path: "/drive/v2/volumes/\(volumeID)/trash_multiple", method: "POST", beforeSend: beforeSend)
+            path: "/drive/v2/volumes/\(volumeID)/trash_multiple", method: "POST",
+            requiresFreshProof: requiresFreshProof, beforeSend: beforeSend)
     }
 
     /// Restores photos from trash (batch). Same multistatus contract as `trash`.
@@ -636,7 +639,7 @@ extension DriveSession {
     /// answer, and links whose request failed for a transient reason or was never sent.
     private func batchLinkAction(
         _ action: String, volumeID: String, linkIDs: [String], path: String, method: String,
-        beforeSend: (@Sendable ([String]) throws -> Void)? = nil
+        requiresFreshProof: Bool = false, beforeSend: (@Sendable ([String]) throws -> Void)? = nil
     ) async throws {
         guard !linkIDs.isEmpty else { return }
         var succeeded = 0
@@ -650,7 +653,7 @@ extension DriveSession {
                 // Only the caller can prove that a keeper still exists after an interrupted trash request.
                 data = try await authedData(
                     path: path, method: method, body: ["LinkIDs": chunk],
-                    stopAfterRefresh: action == "trash" ? chunk.count : nil,
+                    trashCount: action == "trash" ? chunk.count : nil, requiresFreshProof: requiresFreshProof,
                     retryOn429: false, beforeSend: beforeSend.map { send in { @Sendable in try send(chunk) } })
             } catch {
                 // A single request keeps its own error for the caller. Otherwise every link settles on its own: a final

@@ -142,13 +142,6 @@ public protocol ExactDuplicateMergeJournaling: Sendable {
     func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool
 }
 
-extension ExactDuplicateMergeJournaling {
-    /// True only when the journal is readable and holds no merge.
-    func confirmsNoOpenMerge() -> Bool {
-        pendingMerges()?.isEmpty == true
-    }
-}
-
 /// The account journal keeps a version 1 record and stores its recovery evidence beside it. A sign-out removes both.
 /// Each call reads both files so stores for the same account agree.
 public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJournaling {

@@ -2631,10 +2631,10 @@ public struct ExactDuplicateFinder: Sendable {
         return .finished
     }
 
-    /// Runs `resolvePendingMerges()` and answers true only when the journal is readable and holds no merge afterwards.
+    /// After recovery, only a readable journal with no merge in this volume permits emptying.
     public func confirmNoPendingMerges() async -> Bool {
         await resolvePendingMerges()
-        return mergeJournal.confirmsNoOpenMerge()
+        return await pendingMergeCount() == 0
     }
 
     /// Checks the merges that a failed trash, a failed read, or the end of the process left in `mergeJournal`.
@@ -2960,9 +2960,11 @@ public struct ExactDuplicateFinder: Sendable {
         let fileCountMatches: Bool
         let hasCompleteDetails: Bool
 
-        func carries(_ required: RecoveryRequirements, from source: String) -> Bool {
+        func carries(_ required: RecoveryRequirements, from source: String, keeperGone: Bool = false) -> Bool {
             guard hasCompleteDetails, required.namedRelatedLinks.isSubset(of: Set(required.files.map(\.link))),
-                required.files.allSatisfy({ $0.link == source || required.relatedDetails[$0.link]?.isEmpty == false })
+                required.files.allSatisfy({
+                    keeperGone || $0.link == source || required.relatedDetails[$0.link]?.isEmpty == false
+                })
             else { return false }
             let files = requirements.files
             // A related file cannot use the holder's main as its twin. An edit successor may keep the
@@ -3283,24 +3285,28 @@ public struct ExactDuplicateFinder: Sendable {
             }
         }
         let keeper = intent.kept
+        // A permanently deleted keeper still needs its files, but no surviving copy needs its metadata.
+        let keeperGone = mains[keeper] == nil
+        let protectingDetails = protectKeeper && !keeperGone
         func keeperRequirements(_ snapshot: ExactDuplicateMergeIntent) -> RecoveryRequirements {
             let known = snapshot.recoveryRequirements?[keeper] ?? RecoveryRequirements()
-            if protectKeeper { return known }
+            if protectingDetails { return known }
             return RecoveryRequirements(
-                files: known.files, namedRelatedLinks: known.namedRelatedLinks, relatedDetails: known.relatedDetails)
+                files: known.files, namedRelatedLinks: known.namedRelatedLinks,
+                relatedDetails: keeperGone ? [:] : known.relatedDetails)
         }
         func preservesKeeper(
             _ snapshot: ExactDuplicateMergeIntent, in copies: [String: RecoveryCopy], sameEpoch: Bool
         ) -> Bool {
             let required = keeperRequirements(snapshot)
-            if !protectKeeper && required.namedRelatedLinks.isEmpty
+            if !protectingDetails && required.namedRelatedLinks.isEmpty
                 && required.files.allSatisfy({ $0.link == keeper })
             {
                 return true
             }
             if copies[keeper]?.provesOriginal(required, sameEpoch: sameEpoch) == true { return true }
             return sameEpoch && snapshot.recoveryRequiresOriginals != true
-                && active.contains { copies[$0]?.carries(required, from: keeper) == true }
+                && active.contains { copies[$0]?.carries(required, from: keeper, keeperGone: keeperGone) == true }
         }
         func coversSources(
             _ copy: RecoveryCopy, requirements: [(source: String, required: RecoveryRequirements)],
@@ -3324,7 +3330,7 @@ public struct ExactDuplicateFinder: Sendable {
             return requirements.allSatisfy {
                 copy.carries($0.required.waiving(waived, on: $0.source), from: $0.source)
             }
-                && copy.carries(planned, from: keeper)
+                && copy.carries(planned, from: keeper, keeperGone: keeperGone)
         }
         let requirements = sourceRequirements(intent)
         let allRestored =
