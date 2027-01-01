@@ -2095,9 +2095,9 @@ private struct MobileVideoPage: View {
     @State private var streamingAsset: StreamingVideoAsset?
     /// The classified cause of the failure that the page shows; nil while nothing failed.
     @State private var failure: VideoPlaybackError?
-    @State private var videoReconnect: ConnectionLossWait.PublishedFailure?
+    @State private var videoReconnect: VideoPlaybackReconnect?
     @State private var reconnectAfter: ConnectionLossWait.RestorationToken?
-    @State private var autoplay = true
+    @State private var autoplayOnNextPreparation = true
     /// Changes when the person taps Try again, so the preparation task starts again.
     @State private var retryCount = 0
     /// True while the failure card is taller than the page and scrolls.
@@ -2125,16 +2125,16 @@ private struct MobileVideoPage: View {
     var body: some View {
         ZStack {
             if let failure {
-                PlaybackFailedView(failure, needsNetwork: !item.uid.isLocalPending, retry: retryPlayback)
+                PlaybackFailedView(failure, needsNetwork: !item.uid.isLocalPending) { reloadPlayback(autoplay: true) }
                     .retryOnConnectionReturn(
-                        after: isCurrent ? videoReconnect : nil,
+                        after: isCurrent ? videoReconnect?.failure : nil,
                         current: { [source = sourceIdentity, revision = libraryModel.scopePresentationRevision] in
                             guard isCurrent, sourceIdentity == source,
                                 libraryModel.scopePresentationRevision == revision
                             else { return nil }
-                            return videoReconnect
+                            return videoReconnect?.failure
                         },
-                        retry: reloadPlayback)
+                        retry: { reloadPlayback(autoplay: videoReconnect?.autoplay ?? true) })
             } else {
                 if let transport {
                     MobileNativeVideoPlayer(
@@ -2190,9 +2190,9 @@ private struct MobileVideoPage: View {
             )
         ) { await prepare() }
         .onChange(of: isCurrent) { _, current in
+            if !current { autoplayOnNextPreparation = true }
             guard let transport else { return }
-            if !current { transport.pause() }
-            if current, autoplay { transport.play() }
+            current ? transport.play() : transport.pause()
             onTransportChange(transport, current)
         }
         .onChange(of: transport?.duration) { _, _ in
@@ -2224,12 +2224,7 @@ private struct MobileVideoPage: View {
     }
 
     private func updatePlaybackHold() {
-        let isPlaying = transport?.isPlaying == true
-        if isPlaying, !holdsVideoAudio {
-            VideoAudioSession.begin()
-            holdsVideoAudio = true
-        }
-        playbackHold.update(isInUse: isPlaying, sceneIsActive: sceneIsActive)
+        playbackHold.update(isInUse: transport?.isPlaying == true, sceneIsActive: sceneIsActive)
     }
 
     private struct LoadToken: Equatable {
@@ -2325,6 +2320,8 @@ private struct MobileVideoPage: View {
         let generation = playbackGeneration
         failure = nil
         videoReconnect = nil
+        let autoplay = autoplayOnNextPreparation
+        autoplayOnNextPreparation = true
         let reconnectAfter = ConnectionLossWait.shared.restorationToken(for: item.uid)
         let preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
         defer { preparation.end() }
@@ -2353,7 +2350,11 @@ private struct MobileVideoPage: View {
             self.reconnectAfter = reconnectAfter
             playbackSourceIdentity = requestedSourceIdentity
             playbackSourceRevision = requestedSourceRevision
-            let newTransport = ViewerVideoTransport(player: newPlayer)
+            let newTransport = ViewerVideoTransport(player: newPlayer) { [holdsAudio = $holdsVideoAudio] in
+                guard !holdsAudio.wrappedValue else { return }
+                VideoAudioSession.begin()
+                holdsAudio.wrappedValue = true
+            }
             if autoplay { newTransport.play() }
             transport = newTransport
             onTransportChange(newTransport, true)
@@ -2365,8 +2366,8 @@ private struct MobileVideoPage: View {
                 requestedSourceIdentity == sourceIdentity,
                 requestedSourceRevision == libraryModel.scopePresentationRevision
             else { return }
-            videoReconnect = ConnectionLossWait.PublishedFailure(
-                uid: item.uid, after: reconnectAfter, error: error, source: backend)
+            videoReconnect = VideoPlaybackReconnect(
+                failure: .init(uid: item.uid, after: reconnectAfter, error: error, source: backend), autoplay: autoplay)
             failure = VideoPlaybackError.classify(error)
         }
     }
@@ -2392,22 +2393,17 @@ private struct MobileVideoPage: View {
         }
     }
 
-    private func retryPlayback() {
-        autoplay = true
-        reloadPlayback()
-    }
-
-    private func reloadPlayback() {
+    private func reloadPlayback(autoplay: Bool) {
+        autoplayOnNextPreparation = autoplay
         videoReconnect = nil
         retryCount += 1
     }
 
     private func failPlayback(_ error: VideoPlaybackError) {
-        let reconnect = transport?.hasStartedPlayback == true
-            ? ConnectionLossWait.shared.playbackFailure(for: item.uid, after: reconnectAfter) : nil
+        let reconnect = VideoPlaybackReconnect.interrupted(
+            uid: item.uid, after: reconnectAfter, hasStartedPlayback: transport?.hasStartedPlayback == true)
         teardown()
         videoReconnect = reconnect
-        if reconnect != nil { autoplay = false }
         failure = reconnect == nil ? error : .networkUnavailable
     }
 }

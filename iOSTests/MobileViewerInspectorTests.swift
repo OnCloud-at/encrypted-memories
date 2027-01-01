@@ -198,6 +198,26 @@ final class MobileViewerInspectorTests: XCTestCase {
         try await waitForVideo("The prepared video can play on request") {
             replacement.timeControlStatus == .playing && replacement.currentTime().seconds > 0
         }
+
+        let pager = try XCTUnwrap(firstViewController(UIPageViewController.self, in: root.presentedViewController))
+        let videoPage = try XCTUnwrap(pager.viewControllers?.first)
+        let nextPage = pager.dataSource?.pageViewController(pager, viewControllerAfter: videoPage)
+        let photoPage = try XCTUnwrap(
+            nextPage ?? pager.dataSource?.pageViewController(pager, viewControllerBefore: videoPage))
+        let direction: UIPageViewController.NavigationDirection = nextPage == nil ? .reverse : .forward
+        func turn(
+            to page: UIViewController, from previous: UIViewController,
+            direction: UIPageViewController.NavigationDirection
+        ) {
+            pager.setViewControllers([page], direction: direction, animated: false)
+            pager.delegate?.pageViewController?(
+                pager, didFinishAnimating: true, previousViewControllers: [previous], transitionCompleted: true)
+        }
+        turn(to: photoPage, from: videoPage, direction: direction)
+        try await waitForVideo("Paging away leaves the video paused") { replacement.timeControlStatus == .paused }
+        turn(to: videoPage, from: photoPage, direction: direction == .forward ? .reverse : .forward)
+        try await waitForVideo("The video is ready after paging back") { player()?.currentItem?.status == .readyToPlay }
+        XCTAssertNotEqual(try XCTUnwrap(player()).timeControlStatus, .paused, "Paging back starts the video as usual")
     }
 
     @MainActor func testPausedVideoKeepsPlayerStreamAndSeekTimeAcrossResizes() async throws {

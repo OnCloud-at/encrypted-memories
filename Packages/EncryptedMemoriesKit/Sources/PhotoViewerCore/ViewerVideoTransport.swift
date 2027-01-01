@@ -8,6 +8,7 @@ import PhotosCore
 @Observable
 public final class ViewerVideoTransport: Equatable {
     @ObservationIgnored public let player: AVPlayer
+    @ObservationIgnored private let beforePlay: @MainActor () -> Void
     /// The person wants playback. It stays true while the video waits for data and while a finger scrubs.
     public private(set) var isPlaying = false
     public private(set) var isScrubbing = false
@@ -21,10 +22,14 @@ public final class ViewerVideoTransport: Equatable {
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
 
-    public init(player: AVPlayer) {
+    public init(player: AVPlayer, beforePlay: @escaping @MainActor () -> Void = {}) {
         self.player = player
+        self.beforePlay = beforePlay
         observations = [
-            player.observe(\.timeControlStatus) { [weak self] _, _ in Task { @MainActor in self?.followPlayer() } }
+            player.observe(\.timeControlStatus) { [weak self] player, _ in
+                let status = player.timeControlStatus
+                Task { @MainActor in self?.followPlayer(observedStatus: status) }
+            }
         ]
         guard let item = player.currentItem else { return }
         observations += [
@@ -58,6 +63,7 @@ public final class ViewerVideoTransport: Equatable {
     public func play() {
         if duration > 0, currentTime >= duration - 0.05 { seek(to: 0) }
         isPlaying = true
+        beforePlay()
         player.play()
     }
 
@@ -118,10 +124,11 @@ public final class ViewerVideoTransport: Equatable {
     }
 
     /// The system can pause and resume the player too, for example at the end, in Picture in Picture or for a call.
-    private func followPlayer() {
-        isProgressing = player.timeControlStatus == .playing
-        if isProgressing { hasStartedPlayback = true }
-        if !isScrubbing { isPlaying = player.timeControlStatus != .paused }
+    private func followPlayer(observedStatus: AVPlayer.TimeControlStatus) {
+        let status = player.timeControlStatus
+        isProgressing = status == .playing
+        if isProgressing || observedStatus == .playing { hasStartedPlayback = true }
+        if !isScrubbing { isPlaying = status != .paused }
     }
 
     private func followItem() {

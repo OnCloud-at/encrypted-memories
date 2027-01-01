@@ -3,6 +3,26 @@ import Foundation
 import Observation
 import PhotosCore
 
+/// The failure that can reload a video and whether that reload should start it.
+public struct VideoPlaybackReconnect {
+    public let failure: ConnectionLossWait.PublishedFailure
+    public let autoplay: Bool
+
+    public init?(failure: ConnectionLossWait.PublishedFailure?, autoplay: Bool) {
+        guard let failure else { return nil }
+        self.failure = failure
+        self.autoplay = autoplay
+    }
+
+    public static func interrupted(
+        uid: PhotoUID, after token: ConnectionLossWait.RestorationToken?, hasStartedPlayback: Bool,
+        connection: ConnectionLossWait = .shared
+    ) -> Self? {
+        guard hasStartedPlayback, let token, connection.isOfflineOrRestored(since: token) else { return nil }
+        return Self(failure: .init(uid: uid, after: token), autoplay: false)
+    }
+}
+
 public struct VideoPlaybackDiagnosticEvent: Equatable, Sendable {
     public let name: String
     public let fields: [String: String]
@@ -28,8 +48,7 @@ public typealias VideoPlaybackDiagnosticSink = @MainActor @Sendable (VideoPlayba
 @Observable
 public final class VideoPlaybackController {
     public private(set) var state: VideoViewerState = .idle
-    public private(set) var reconnect: ConnectionLossWait.PublishedFailure?
-    public private(set) var playsOnReconnect = true
+    public private(set) var reconnect: VideoPlaybackReconnect?
     /// The single AVPlayer (streaming or local file). `nil` for images / before a video is attached.
     public private(set) var player: AVPlayer?
     /// True once the attached video played to its end, until the controller resets or another video attaches.
@@ -110,13 +129,11 @@ public final class VideoPlaybackController {
 
     /// Hard failure (resolution/download path gave up). Shows the error; no player.
     public func fail(
-        _ error: VideoPlaybackError, uid: PhotoUID, reconnect: ConnectionLossWait.PublishedFailure? = nil,
-        playsOnReconnect: Bool = true
+        _ error: VideoPlaybackError, uid: PhotoUID, reconnect: VideoPlaybackReconnect? = nil
     ) {
         guard uid == currentUID || currentUID == nil else { return }
         teardownKeepingState()
         self.reconnect = reconnect
-        self.playsOnReconnect = playsOnReconnect
         transition(.failed(error))
     }
 
@@ -231,20 +248,23 @@ public final class VideoPlaybackController {
     /// `timeControlStatus` is authoritative for native play, pause, replay, and waiting. This handler only
     /// mirrors the native state. It never issues play or pause commands.
     private func onTimeControl(
-        _: Int,
+        observedStatus: Int,
         uid: PhotoUID,
         identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity), let player else { return }
         logPlayer(item: player.currentItem, player: player)
-        switch player.timeControlStatus {
+        let status = player.timeControlStatus
+        if status == .playing || observedStatus == AVPlayer.TimeControlStatus.playing.rawValue {
+            hasStartedPlayback = true
+        }
+        switch status {
         case .waitingToPlayAtSpecifiedRate:
             setPlaysOrWaitsToPlay(true)
             transition(.buffering(nil))
             startWatchdogIfNeeded(uid: uid, identity: identity)
         case .playing:
             setPlaysOrWaitsToPlay(true)
-            hasStartedPlayback = true
             cancelWatchdog()
             transition(.playing)
         case .paused:
@@ -303,8 +323,9 @@ public final class VideoPlaybackController {
         identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity) else { return }
-        let reconnect = hasStartedPlayback ? connection.playbackFailure(for: uid, after: reconnectAfter) : nil
-        fail(reconnect == nil ? error : .networkUnavailable, uid: uid, reconnect: reconnect, playsOnReconnect: false)
+        let reconnect = VideoPlaybackReconnect.interrupted(
+            uid: uid, after: reconnectAfter, hasStartedPlayback: hasStartedPlayback, connection: connection)
+        fail(reconnect == nil ? error : .networkUnavailable, uid: uid, reconnect: reconnect)
     }
 
     // MARK: - Watchdog

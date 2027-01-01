@@ -859,7 +859,8 @@ public final class PhotoViewerModel {
             isLoadingOriginal = false
             logViewer(item, strategy: "range", kind: .video)
             video.playStreaming(
-                asset: stream.asset, retaining: stream, uid: item.uid, reconnectAfter: reconnectAfter, autoplay: autoplay)
+                asset: stream.asset, retaining: stream, uid: item.uid, reconnectAfter: reconnectAfter,
+                autoplay: autoplay)
         } catch is VideoStreamError {
             // A non-video server MIME uses the image path.
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return nil }
@@ -878,9 +879,10 @@ public final class PhotoViewerModel {
                 {
                     return delay
                 }
-                let reconnect = ConnectionLossWait.PublishedFailure(
-                    uid: item.uid, after: reconnectAfter, error: error, source: streamer)
-                video.fail(failure, uid: item.uid, reconnect: reconnect, playsOnReconnect: autoplay)
+                let reconnect = VideoPlaybackReconnect(
+                    failure: .init(uid: item.uid, after: reconnectAfter, error: error, source: streamer),
+                    autoplay: autoplay)
+                video.fail(failure, uid: item.uid, reconnect: reconnect)
             } else {
                 await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
             }
