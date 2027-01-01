@@ -65,9 +65,7 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                 db, "UPDATE backup_sync_queue SET source_kind='invalid-kind' WHERE source_id='broken';", nil, nil, nil),
             SQLITE_OK)
         let runner = BulkPhotoActionRunner()
-        let captured = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
-            runner.prepare($0, action: .backUpAgain)
-        }
+        let captured = await captureBackUpAgain(runner, queue)
         XCTAssertNil(captured, "a valid first row never turns an incomplete read into all photos")
         XCTAssertNil(runner.confirmation)
     }
@@ -107,9 +105,7 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                         updatedAt: Date())))
         }
         let runner = BulkPhotoActionRunner(sleep: { _ in })
-        let captured = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
-            runner.prepare($0, action: .backUpAgain)
-        }
+        let captured = await captureBackUpAgain(runner, queue)
         let confirmation = try XCTUnwrap(captured)
         XCTAssertEqual(confirmation.count, 1, "two revisions are one photo")
         let row = try XCTUnwrap(confirmation.scope?.page()?.rows.first)
@@ -152,9 +148,7 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                     lastError: BackupIssueRecord(kind: .permission, detail: "Permission").persistedValue,
                     updatedAt: Date())))
         let runner = BulkPhotoActionRunner(sleep: { _ in })
-        let captured = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
-            runner.prepare($0, action: .backUpAgain)
-        }
+        let captured = await captureBackUpAgain(runner, queue)
         let confirmation = try XCTUnwrap(captured)
         XCTAssertEqual(confirmation.count, 1_001)
         XCTAssertTrue(confirmation.items.isEmpty)
@@ -187,9 +181,7 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
         let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: directory.appendingPathComponent("queue")))
         queue.close()
         let runner = BulkPhotoActionRunner()
-        let confirmation = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
-            runner.prepare($0, action: .backUpAgain)
-        }
+        let confirmation = await captureBackUpAgain(runner, queue)
         XCTAssertNil(confirmation)
         XCTAssertNil(runner.confirmation)
     }
@@ -363,16 +355,12 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                 }
                 let runner = BulkPhotoActionRunner()
                 let capture = Task {
-                    await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
-                        runner.prepare($0, action: .backUpAgain)
-                    }
+                    await captureBackUpAgain(runner, queue)
                 }
                 let deadline = ContinuousClock.now + .seconds(3)
                 while !gate.hasStarted, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
                 XCTAssertTrue(gate.hasStarted)
-                let overlapping = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
-                    runner.prepare($0, action: .backUpAgain)
-                }
+                let overlapping = await captureBackUpAgain(runner, queue)
                 XCTAssertNil(overlapping, "The runner owns one complete capture at a time")
                 var returned = false
                 let shutdown = Task {
@@ -393,6 +381,14 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
             }
         }
     #endif
+
+    private func captureBackUpAgain(
+        _ runner: BulkPhotoActionRunner, _ queue: UploadBackupSyncQueueManifestStore
+    ) async -> BulkPhotoActionRunner.Confirmation? {
+        await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
+            runner.prepare($0, action: .backUpAgain)
+        }
+    }
 
     private func rows(_ count: Int) -> [BackupFailedItem] {
         (0..<count).map {

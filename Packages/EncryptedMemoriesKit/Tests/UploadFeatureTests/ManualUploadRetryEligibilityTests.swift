@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import XCTest
 
 @testable import UploadCore
@@ -61,7 +62,7 @@ final class ManualUploadRetryEligibilityTests: XCTestCase {
         let databaseURL = directory.appendingPathComponent(UploadManualSettlementStore.databaseFileName)
         let store = try XCTUnwrap(UploadManualSettlementStore(url: databaseURL))
         defer { store.close() }
-        try execute(
+        try sqliteExecute(
             """
             CREATE TRIGGER refuse_terminal_update
             BEFORE UPDATE ON manual_upload_settlement WHEN NEW.stage = 'terminal'
@@ -112,7 +113,7 @@ final class ManualUploadRetryEligibilityTests: XCTestCase {
         XCTAssertEqual(published, items, "The upload list receives the failed snapshot")
 
         // Removing the injected fault restores SQLite writes, but not this store's failed connection.
-        try execute("DROP TRIGGER refuse_terminal_update;", at: databaseURL)
+        try sqliteExecute("DROP TRIGGER refuse_terminal_update;", at: databaseURL)
         for _ in 0..<3 {
             #if DEBUG
                 await manager.pumpForTesting()
@@ -300,16 +301,5 @@ final class ManualUploadRetryEligibilityTests: XCTestCase {
         XCTAssertEqual(uploader.requests.count, 0, "No byte upload runs without a durable receipt")
         XCTAssertEqual(afterRetry, items, "A Retry call that still arrives changes nothing")
         await manager.shutdown()
-    }
-
-    private func execute(_ sql: String, at url: URL) throws {
-        var handle: OpaquePointer?
-        let opened = sqlite3_open(url.path, &handle)
-        defer { sqlite3_close(handle) }
-        XCTAssertEqual(opened, SQLITE_OK)
-        guard opened == SQLITE_OK else { throw UploadError.backend("Test database did not open") }
-        let result = sqlite3_exec(handle, sql, nil, nil, nil)
-        XCTAssertEqual(result, SQLITE_OK)
-        guard result == SQLITE_OK else { throw UploadError.backend("Test database setup failed") }
     }
 }

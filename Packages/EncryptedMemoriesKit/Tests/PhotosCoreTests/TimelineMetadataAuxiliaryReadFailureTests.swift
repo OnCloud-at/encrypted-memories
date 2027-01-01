@@ -1,4 +1,5 @@
 import SQLite3
+import SQLiteTestSupport
 import XCTest
 
 @testable import PhotosCore
@@ -30,7 +31,7 @@ final class TimelineMetadataAuxiliaryReadFailureTests: TimelineMetadataReadFixtu
     private func assertUnmappableTagRow(_ tagLiteral: String) throws {
         let fixture = try makeFixture()
         defer { fixture.store.close() }
-        try execute(
+        try sqliteExecute(
             "INSERT INTO photo_tags(vol, node, tag) VALUES('volume', 'second', \(tagLiteral));", at: fixture.url)
         XCTAssertEqual(fixture.store.validationToken(), "matching-token")
         XCTAssertThrowsError(try fixture.store.load(), "A tag row that cannot be mapped is an incomplete read")
@@ -64,7 +65,7 @@ final class TimelineMetadataAuxiliaryReadFailureTests: TimelineMetadataReadFixtu
         defer { fixture.store.close() }
         var sql = "ALTER TABLE \(table) RENAME TO fixture_rows;"
         if let projection { sql += "CREATE VIEW \(table) AS SELECT \(projection) FROM fixture_rows;" }
-        try execute(sql, at: fixture.url)
+        try sqliteExecute(sql, at: fixture.url)
         if projection != nil, partial {
             var handle: OpaquePointer?
             XCTAssertEqual(sqlite3_open(fixture.url.path, &handle), SQLITE_OK)

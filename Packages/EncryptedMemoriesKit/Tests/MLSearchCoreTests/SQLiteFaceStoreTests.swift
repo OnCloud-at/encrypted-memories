@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import Synchronization
 import Testing
 
@@ -91,7 +92,7 @@ extension SQLiteFaceStore {
                 #expect(persisted.range(of: Data(identity.utf8)) == nil)
             }
 
-            try execute(
+            try sqliteExecute(
                 """
                 UPDATE face_photos SET photo_identity=(
                     SELECT photo_identity FROM face_photos JOIN faces USING(photo_key) LIMIT 1
@@ -100,7 +101,7 @@ extension SQLiteFaceStore {
             #expect(try store.current([photo, noFaces][...], version: version) == [photo])
             #expect(try store.analyzedPhotos() == [photo])
 
-            try execute(
+            try sqliteExecute(
                 "UPDATE face_photos SET photo_identity=x'00' WHERE photo_key IN (SELECT photo_key FROM faces)",
                 at: url)
             #expect(try store.current([photo, noFaces][...], version: version).isEmpty)
@@ -149,11 +150,11 @@ extension SQLiteFaceStore {
                     FaceAnalysis(uid: uid("b1"), faces: [face(ben)]),
                 ], version: version)
             store.close()
-            try execute("PRAGMA user_version=99;", at: url)
+            try sqliteExecute("PRAGMA user_version=99;", at: url)
             #expect(open(url) == nil)
-            try execute("PRAGMA user_version=1;", at: url)
+            try sqliteExecute("PRAGMA user_version=1;", at: url)
             #expect(open(url) == nil)
-            try execute("PRAGMA user_version=3;", at: url)
+            try sqliteExecute("PRAGMA user_version=3;", at: url)
             let reopened = try #require(open(url))
             defer { reopened.close() }
             #expect(try reopened.persons(minimumPhotos: 1).count == 2)
@@ -223,14 +224,14 @@ extension SQLiteFaceStore {
                 try store.replaceFaces([FaceAnalysis(uid: foreign, faces: [face(ben)])], version: version)
                 let foreignID = try faceID(of: foreign, in: store)
                 let collision = sibling.face.id.rawValue
-                try execute("UPDATE faces SET face_id=\(collision) WHERE face_id=\(foreignID)", at: url)
+                try sqliteExecute("UPDATE faces SET face_id=\(collision) WHERE face_id=\(foreignID)", at: url)
                 #expect(try store.writeBatch([ambiguous], version: nextVersion) == [photo])
                 #expect(try store.faces(in: photo).isEmpty)
                 #expect(try storedBlob("SELECT payload FROM retained_faces WHERE photo_key=\(key)", at: url) == saved)
-                try execute("UPDATE faces SET face_id=\(foreignID) WHERE face_id=\(collision)", at: url)
+                try sqliteExecute("UPDATE faces SET face_id=\(foreignID) WHERE face_id=\(collision)", at: url)
                 #expect(try faceID(of: foreign, in: store) == foreignID)
                 try store.removePhotos([foreign])
-                try execute(
+                try sqliteExecute(
                     """
                     CREATE TRIGGER reject_restore BEFORE INSERT ON face_photos
                     BEGIN SELECT RAISE(ABORT, 'reject restore'); END;
@@ -241,7 +242,7 @@ extension SQLiteFaceStore {
                 #expect(try store.faces(in: photo).isEmpty)
                 #expect(try store.analyzedPhotos().isEmpty)
                 #expect(try storedBlob("SELECT payload FROM retained_faces WHERE photo_key=\(key)", at: url) == saved)
-                try execute("DROP TRIGGER reject_restore", at: url)
+                try sqliteExecute("DROP TRIGGER reject_restore", at: url)
 
                 store.close()
                 let reopened = try #require(open(url))
@@ -254,7 +255,7 @@ extension SQLiteFaceStore {
                 #expect(restored.person == manual.person)
                 #expect(try reopened.current([photo][...], version: nextVersion) == [photo])
                 #expect(try reopened.photos(ofPeopleNamed: "Anna") == [photo])
-                try execute(
+                try sqliteExecute(
                     """
                     CREATE TEMP TABLE no_retained_photo(count INTEGER CHECK(count=0));
                     INSERT INTO no_retained_photo SELECT COUNT(*) FROM retained_faces WHERE photo_key=\(key);
@@ -276,7 +277,7 @@ extension SQLiteFaceStore {
             try store.apply(.undo(correction), in: [photo])
             #expect(try store.faces(in: photo).first?.person == old.person)
             #expect(try store.persons(minimumPhotos: 1, matching: correction.person).isEmpty)
-            try execute(
+            try sqliteExecute(
                 """
                 CREATE TEMP TABLE no_retained_photo(count INTEGER CHECK(count=0));
                 INSERT INTO no_retained_photo SELECT COUNT(*) FROM retained_faces WHERE photo_key=\(key);
@@ -415,7 +416,7 @@ extension SQLiteFaceStore {
             try reopened.replaceFaces([back], version: changed)
             #expect(try reopened.faces(in: uid("b")).first?.person == named.id)
             let faceID = try faceID(of: uid("b"), in: reopened)
-            try execute("UPDATE faces SET person_id=\(separate.person.rawValue) WHERE face_id=\(faceID)", at: url)
+            try sqliteExecute("UPDATE faces SET person_id=\(separate.person.rawValue) WHERE face_id=\(faceID)", at: url)
             #expect(throws: FaceStoreError.unavailable) { try reopened.apply(.undo(joined), in: library) }
             #expect(try reopened.persons().map(\.details.name) == ["Anna"])
             try reopened.replaceFaces([back], version: changed)
@@ -426,7 +427,7 @@ extension SQLiteFaceStore {
             #expect(try reopened.photos(ofPeopleNamed: "Ben") == [back.uid])
             #expect(try reopened.faces(in: uid("b")).first?.person == separate.person)
             // The assignment is part of the sealed face, even after moving it and undoing the move.
-            try execute("UPDATE faces SET person_id=\(named.id.rawValue) WHERE face_id=\(faceID)", at: url)
+            try sqliteExecute("UPDATE faces SET person_id=\(named.id.rawValue) WHERE face_id=\(faceID)", at: url)
             #expect(try reopened.faces(in: uid("b")).isEmpty)
             #expect(try reopened.photos(ofPeopleNamed: "Anna") == [uid("a1")])
             try name("Clara", named.id, in: reopened)
@@ -530,7 +531,7 @@ extension SQLiteFaceStore {
                 let winner = try #require(shown.first?.id)
                 if cleanupFirst {
                     let record = try storedBlob("SELECT payload FROM retained_faces WHERE photo_key=\(key)", at: url)
-                    try execute("UPDATE retained_faces SET payload=x'00' WHERE photo_key=\(key)", at: url)
+                    try sqliteExecute("UPDATE retained_faces SET payload=x'00' WHERE photo_key=\(key)", at: url)
                     let independent = try store.merge(shown, winner: winner, choices: nil, in: library)
                     #expect(try store.visiblePhotos(of: winner, in: library) == library)
                     let dormant = try store.persons(minimumPhotos: 1, in: library, matching: losing)
@@ -540,7 +541,7 @@ extension SQLiteFaceStore {
                             == Data([0]))
                     try store.apply(.undo(independent), in: library)
                     #expect(try store.persons(minimumPhotos: 1, in: library) == shown)
-                    try execute(
+                    try sqliteExecute(
                         "UPDATE retained_faces SET payload=\(sqlBlob(record)) WHERE photo_key=\(key)", at: url)
                     let progress = Progress(totalUnitCount: -1)
                     #expect(throws: CancellationError.self) {
@@ -577,7 +578,7 @@ extension SQLiteFaceStore {
             let shown = try store.persons(minimumPhotos: 1)
             let winner = try #require(shown.first).id
             let bFace = try faceID(of: uid("b1"), in: store)
-            try execute("UPDATE faces SET person_id=person_id || 'x' WHERE face_id=\(bFace)", at: url)
+            try sqliteExecute("UPDATE faces SET person_id=person_id || 'x' WHERE face_id=\(bFace)", at: url)
             let repaired = try store.merge(shown, winner: winner, choices: nil, in: library)
             #expect(try store.faces(in: uid("b1")).first?.person == winner)
             try store.apply(.undo(repaired), in: library)
@@ -622,7 +623,7 @@ extension SQLiteFaceStore {
             #expect(before[1].visiblePhotoUIDs == Set(inputs.suffix(2).map(\.uid)))
             let winner = before[0].id
             // Fail while saving the final details, after the membership pages were written.
-            try execute(
+            try sqliteExecute(
                 """
                 CREATE TRIGGER stop_move BEFORE INSERT ON face_persons
                 BEGIN SELECT RAISE(ABORT,'stop'); END;
@@ -633,7 +634,7 @@ extension SQLiteFaceStore {
             }
             #expect(failed.completedUnitCount == 503 && !failed.isFinished)
             store.close()
-            try execute("DROP TRIGGER stop_move", at: url)
+            try sqliteExecute("DROP TRIGGER stop_move", at: url)
             let reopened = try #require(open(url))
             defer { reopened.close() }
             let restored = try reopened.persons(minimumPhotos: 1)
@@ -710,7 +711,7 @@ extension SQLiteFaceStore {
             let participants = try [group(large, in: store), group(other, in: store)]
             let bFace = try faceID(of: uid("b1"), in: store)
             for (index, scopedLibrary) in [("0", all.subtracting([uid("b1")])), ("person_id || 'x'", all)] {
-                try execute("UPDATE faces SET person_id=\(index) WHERE face_id=\(bFace)", at: url)
+                try sqliteExecute("UPDATE faces SET person_id=\(index) WHERE face_id=\(bFace)", at: url)
                 let shown = try store.persons(minimumPhotos: 1, in: scopedLibrary)
                 let repaired = try store.merge(shown, winner: large, choices: .init(name: "Anna"), in: scopedLibrary)
                 #expect(try store.faces(in: uid("b1")).first?.person == large)
@@ -759,7 +760,7 @@ extension SQLiteFaceStore {
             let bFace = try faceID(of: uid("b1"), in: store)
             try name("Other", source, in: store)
             let shown = try [group(winner, in: store), group(source, in: store)]
-            try execute(
+            try sqliteExecute(
                 """
                 CREATE TABLE preserved_face AS SELECT payload FROM faces WHERE face_id=\(bFace);
                 UPDATE faces SET payload=x'00' WHERE face_id=\(bFace);
@@ -775,7 +776,7 @@ extension SQLiteFaceStore {
             let directory = try PeopleDirectory(store.persons(in: library), progress: nil)
             #expect(directory.named.map(\.id) == [winner])
             #expect(try store.photos(ofPeopleNamed: "Other") == [uid("a1"), uid("a2"), uid("b2")])
-            try execute(
+            try sqliteExecute(
                 "UPDATE faces SET payload=(SELECT payload FROM preserved_face) WHERE face_id=\(bFace);",
                 at: url)
             #expect(try store.faces(in: uid("b1")).first?.person == source)
@@ -904,7 +905,8 @@ extension SQLiteFaceStore {
             func seed(_ data: Data) throws -> Data {
                 let sealed = try cipher.seal(data, context: context(person.id))
                 let hex = sealed.map { String(format: "%02x", $0) }.joined()
-                try execute("INSERT OR REPLACE INTO face_persons VALUES(\(person.id.rawValue), x'\(hex)');", at: url)
+                try sqliteExecute(
+                    "INSERT OR REPLACE INTO face_persons VALUES(\(person.id.rawValue), x'\(hex)');", at: url)
                 return sealed
             }
             store.close()
@@ -986,7 +988,7 @@ extension SQLiteFaceStore {
                         artifactNamespace: "face-person")
                     let data = try TestDerivedCipher(key: 0x5A).seal(Data(json.utf8), context: context)
                     let hex = data.map { String(format: "%02x", $0) }.joined()
-                    try execute("INSERT INTO face_persons VALUES(\(id.rawValue), x'\(hex)');", at: url)
+                    try sqliteExecute("INSERT INTO face_persons VALUES(\(id.rawValue), x'\(hex)');", at: url)
                 }
                 let reopened = try #require(open(url))
                 defer { reopened.close() }
@@ -1149,7 +1151,7 @@ extension SQLiteFaceStore {
             try name("Anna", first.person, in: store)
             try store.apply(
                 .update(group(later.person, in: store), [.name("Ben"), .cover(later.face.id)]), in: library)
-            try execute("UPDATE faces SET payload=x'00' WHERE face_id=\(later.face.id.rawValue)", at: url)
+            try sqliteExecute("UPDATE faces SET payload=x'00' WHERE face_id=\(later.face.id.rawValue)", at: url)
 
             let suggestions = try? store.nameSuggestions(in: library, query: "")
             #expect(suggestions?.map(\.name) == ["Anna"])
@@ -1177,12 +1179,12 @@ extension SQLiteFaceStore {
                     let missingKey = try photoKey(of: missing, at: url)
                     try store.removePhotos([b, c])
                     let payload = try storedBlob("SELECT payload FROM retained_faces WHERE photo_key=\(key)", at: url)
-                    try execute("UPDATE retained_faces SET payload=x'00' WHERE photo_key=\(key)", at: url)
-                    try execute("DELETE FROM retained_faces WHERE photo_key=\(missingKey)", at: url)
+                    try sqliteExecute("UPDATE retained_faces SET payload=x'00' WHERE photo_key=\(key)", at: url)
+                    try sqliteExecute("DELETE FROM retained_faces WHERE photo_key=\(missingKey)", at: url)
                     repair = "UPDATE retained_faces SET payload=\(sqlBlob(payload)) WHERE photo_key=\(key)"
                 } else {
-                    try execute("UPDATE faces SET person_id='bad' WHERE face_id=\(id)", at: url)
-                    try execute("DELETE FROM faces WHERE face_id=\(missing)", at: url)
+                    try sqliteExecute("UPDATE faces SET person_id='bad' WHERE face_id=\(id)", at: url)
+                    try sqliteExecute("DELETE FROM faces WHERE face_id=\(missing)", at: url)
                     repair = "UPDATE faces SET person_id=\(split.person.rawValue) WHERE face_id=\(id)"
                 }
 
@@ -1190,7 +1192,7 @@ extension SQLiteFaceStore {
                 #expect(throws: FaceStoreError.unavailable) { try store.apply(.undo(split), in: [a]) }
                 #expect(split.canUndo)
                 #expect(try bytes(at: url) == before)
-                try execute(repair, at: url)
+                try sqliteExecute(repair, at: url)
 
                 try store.apply(.undo(split), in: [a])
                 #expect(!split.canUndo)
@@ -1255,7 +1257,7 @@ extension SQLiteFaceStore {
             try name("Anna", first.person, in: store)
             let expected = try group(first.person, in: store)
             #expect(try store.containsVisibleFace(first))
-            try execute("UPDATE faces SET payload=x'\(bytes)' WHERE face_id=\(first.face.id.rawValue)", at: url)
+            try sqliteExecute("UPDATE faces SET payload=x'\(bytes)' WHERE face_id=\(first.face.id.rawValue)", at: url)
             #expect(throws: FaceStoreError.unavailable) { try store.containsVisibleFace(first) }
             #expect(throws: FaceStoreError.unavailable) {
                 try store.persons(minimumPhotos: 1, in: [a], matching: first.person)
@@ -1273,12 +1275,12 @@ extension SQLiteFaceStore {
                 try store.analyzedPhotos() == [a, b], "re-analysis keeps the marker when an assignment cannot be read")
             #expect(try store.faces(in: a).isEmpty)
             #expect(try group(first.person, in: store).details.name == "Anna")
-            try execute(
+            try sqliteExecute(
                 "UPDATE faces SET person_id=\(first.person.rawValue) WHERE face_id=\(second.face.id.rawValue)", at: url)
             #expect(try store.faces(in: b).isEmpty)
             #expect(try store.photos(ofPeopleNamed: "Anna").isEmpty)
             #expect(try store.analyzedPhotos() == [a, b], "readable markers still identify the damaged photos")
-            try execute(
+            try sqliteExecute(
                 "UPDATE faces SET person_id=\(second.person.rawValue), face_id=0 WHERE face_id=\(second.face.id.rawValue)",
                 at: url)
             #expect(try store.faces(in: b).isEmpty)
@@ -1290,7 +1292,7 @@ extension SQLiteFaceStore {
             let person = try #require(try store.persons(minimumPhotos: 1).first)
             try name("Anna", person.id, in: store)
             store.close()
-            try execute("UPDATE face_persons SET details=x'\(bytes)'; UPDATE faces SET payload=x'00';", at: url)
+            try sqliteExecute("UPDATE face_persons SET details=x'\(bytes)'; UPDATE faces SET payload=x'00';", at: url)
             func reported() -> Int { PhotoDiagnostics.shared.supportSnapshot().counters["ml.faces.unreadable"] ?? 0 }
             let before = reported()
             let reopened = try #require(open(url))
@@ -1322,7 +1324,7 @@ extension SQLiteFaceStore {
             #expect(directory.people.map(\.id) == [other])
             let receipt = try #require(
                 try reopened.apply(.update(group(other, in: reopened), [.name("Updated")]), in: [uid("b1")]))
-            try execute("UPDATE face_persons SET details=x'\(bytes)'", at: url)
+            try sqliteExecute("UPDATE face_persons SET details=x'\(bytes)'", at: url)
             #expect(throws: FaceStoreError.unavailable) {
                 try reopened.apply(.undo(receipt), in: [uid("b1")])
             }
@@ -1418,7 +1420,7 @@ extension SQLiteFaceStore {
             let cover = try #require(try store.faces(in: preferred).first)
             try store.apply(
                 .update(group(cover.person, in: store), [.name("Anna"), .cover(cover.face.id)]), in: library)
-            try execute("UPDATE faces SET payload=x'00' WHERE face_id=\(cover.face.id.rawValue)", at: url)
+            try sqliteExecute("UPDATE faces SET payload=x'00' WHERE face_id=\(cover.face.id.rawValue)", at: url)
 
             #expect(throws: FaceStoreError.unavailable) {
                 try store.nameSuggestions(in: library, query: "Anna")
@@ -1443,7 +1445,7 @@ extension SQLiteFaceStore {
             #expect(throws: FaceStoreError.unavailable) {
                 try store.nameSuggestions(in: library, query: "Anna")
             }
-            try execute(
+            try sqliteExecute(
                 "UPDATE face_photos SET photo_identity=x'00' WHERE photo_key="
                     + "(SELECT photo_key FROM faces WHERE face_id=\(cover.face.id.rawValue))", at: url)
             try checkAbsentCover()
@@ -1453,7 +1455,7 @@ extension SQLiteFaceStore {
             #expect(try !store.removePhotos([preferred]).changed)
             let retry = FaceAnalysis(uid: preferred, faces: [try face(anna)])
             #expect(try store.writeBatch([retry], version: nextVersion) == [preferred])
-            try execute(
+            try sqliteExecute(
                 "DELETE FROM face_photos WHERE photo_key=(SELECT photo_key FROM faces WHERE face_id=\(cover.face.id.rawValue))",
                 at: url)
             let retained = try bytes(at: url)
@@ -1475,7 +1477,7 @@ extension SQLiteFaceStore {
             let ben = try #require(try store.faces(in: removed).first)
             try name("Anna", anna.person, in: store)
             try name("Ben", ben.person, in: store)
-            try execute(
+            try sqliteExecute(
                 "UPDATE faces SET person_id=\(anna.person.rawValue) WHERE face_id=\(ben.face.id.rawValue)", at: url)
             #expect(
                 try store.persons(minimumPhotos: 1, in: [current], matching: anna.person).first?.cover?.uid == current)
@@ -1499,7 +1501,7 @@ extension SQLiteFaceStore {
             let marker = "node-that-must-disappear"
             try store.replaceFaces([FaceAnalysis(uid: uid(marker), faces: [face(anna)])], version: version)
             store.close()
-            try execute("PRAGMA wal_checkpoint(TRUNCATE);", at: url)
+            try sqliteExecute("PRAGMA wal_checkpoint(TRUNCATE);", at: url)
             let payload = try storedBlob("SELECT payload FROM faces LIMIT 1", at: url)
             #expect(try Data(contentsOf: url).range(of: payload) != nil)
 
@@ -1507,10 +1509,10 @@ extension SQLiteFaceStore {
             #expect(try reopened.photoPage(after: nil).ids == [uid(marker)])
             try reopened.removePhotos([uid(marker)])
             reopened.close()
-            try execute("PRAGMA wal_checkpoint(TRUNCATE);", at: url)
+            try sqliteExecute("PRAGMA wal_checkpoint(TRUNCATE);", at: url)
             #expect(try Data(contentsOf: url).range(of: payload) == nil)
             // A photo without a manual assignment leaves no saved record behind.
-            try execute(
+            try sqliteExecute(
                 """
                 CREATE TEMP TABLE no_retained_photo(count INTEGER CHECK(count=0));
                 INSERT INTO no_retained_photo SELECT COUNT(*) FROM retained_faces;
@@ -1555,12 +1557,5 @@ extension SQLiteFaceStore {
 
     private func photoKey(of face: Int64, at url: URL) throws -> String {
         try sqlBlob(storedBlob("SELECT photo_key FROM faces WHERE face_id=\(face)", at: url))
-    }
-
-    private func execute(_ sql: String, at url: URL) throws {
-        var database: OpaquePointer?
-        defer { sqlite3_close(database) }
-        try #require(sqlite3_open(url.path, &database) == SQLITE_OK)
-        try #require(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK)
     }
 }

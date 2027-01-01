@@ -10,8 +10,6 @@ import Testing
         var submitError: (any Error)?
         var beforeAnswer: (() -> Void)?
         var onSlotReleased: (() -> Void)?
-        /// The scheduler answers off the main thread, as `submitTaskRequest(_:)` from iOS 27 does.
-        var answersOffTheMainThread = false
         private(set) var registered: [String] = []
         private(set) var submitted: [String] = []
         private var counter = 0
@@ -34,15 +32,7 @@ import Testing
                     beforeAnswer?()
                     if let error { throw error }
                 },
-                offMainThread: { [unowned self] identifier in
-                    guard answersOffTheMainThread else { return nil }
-                    submitted.append(identifier)
-                    let error = submitError.map { _ in CocoaError(.featureUnsupported) }
-                    return {
-                        try await Task.sleep(for: .milliseconds(10))
-                        if let error { throw error }
-                    }
-                },
+                offMainThread: { _ in nil },
                 onSlotReleased: { [unowned self] in onSlotReleased?() },
                 log: BackgroundWorkLog { _, _ in })
         }

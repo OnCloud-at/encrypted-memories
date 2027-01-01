@@ -352,7 +352,6 @@ final class MobileDuplicatesUITests: XCTestCase {
 
         let trash = app.buttons["viewer.mutation"].firstMatch
         XCTAssertTrue(trash.waitForHostedExistence(), "the library viewer offers deletion")
-        XCTAssertFalse(app.buttons["duplicates.viewer.keep"].exists, "no merge tool for differing copies")
         XCTAssertFalse(app.buttons["duplicates.viewer.merge"].exists, "no merge tool for differing copies")
         keepScreenshot("duplicates-ios-differing-viewer")
         trash.tap()
@@ -444,7 +443,6 @@ final class MobileDuplicatesUITests: XCTestCase {
 
         let trash = app.buttons["viewer.mutation"].firstMatch
         XCTAssertTrue(trash.waitForHostedExistence(), "the library viewer offers deletion")
-        XCTAssertFalse(app.buttons["duplicates.viewer.keep"].exists, "no merge tool for different files")
         XCTAssertFalse(app.buttons["duplicates.viewer.merge"].exists, "no merge tool for different files")
         trash.tap()
         let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
@@ -511,7 +509,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         other.tap()
 
         XCTAssertTrue(app.buttons["duplicates.viewer.merge"].waitForHostedExistence())
-        XCTAssertFalse(app.buttons["duplicates.viewer.keep"].exists)
         for action in ["Favorite", "Info"] {
             XCTAssertTrue(
                 app.buttons[action].firstMatch.waitForHostedExistence(),

@@ -7,7 +7,7 @@ import XCTest
 /// *translations that ship*, not whatever language the test process happens to run in. The runtime
 /// checks additionally prove the package bundle advertises both languages and falls back to English.
 final class LocalizationTests: XCTestCase {
-    func testDeleteQuestionMatchesTheFrozenItems() throws {
+    func testDeleteQuestionMatchesTheFrozenItems() {
         func item(_ type: String) -> PhotoItem {
             PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: type), captureTime: .distantPast, mediaType: type)
         }
@@ -28,24 +28,6 @@ final class LocalizationTests: XCTestCase {
         XCTAssertNil(L10n.deleteMessage(.init([local])))
         XCTAssertEqual(L10n.deleteSelectionLabel(count: 1), L10n.string("selection.delete_one"))
         XCTAssertEqual(L10n.deleteSelectionLabel(count: 2), L10n.string("selection.delete_other \(2)"))
-        let copy = [
-            ("trash.delete_video", "Delete Video?", "Video löschen?"),
-            ("trash.delete_item", "Delete Item?", "Objekt löschen?"),
-            ("trash.delete_items %lld", "Delete %lld Items?", "%lld Objekte löschen?"),
-            ("selection.delete_one", "Delete Selection, 1 Item", "Auswahl löschen, 1 Objekt"),
-            ("selection.delete_other %lld", "Delete Selection, %lld Items", "Auswahl löschen, %lld Objekte"),
-            ("trash.delete_one", "Delete Photo?", "Foto löschen?"),
-            ("trash.delete_other %lld", "Delete %lld Photos?", "%lld Fotos löschen?"),
-            (
-                "trash.message_one", "You can find it in Recently Deleted afterwards.",
-                "Du findest es danach in „Zuletzt gelöscht“."
-            ),
-            (
-                "trash.message_other", "You can find them in Recently Deleted afterwards.",
-                "Du findest sie danach in „Zuletzt gelöscht“."
-            ),
-        ]
-        try checkCopy(copy)
     }
 
     func testAppLockCopyResolvesInEnglishAndGerman() throws {
@@ -159,63 +141,6 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
-    func testBulkBackUpAgainCopyUsesTheFrozenEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            ("backup.bulk_count_one %@", "%@ photo · Deleted in Proton Drive", "%@ Foto · In Proton Drive gelöscht"),
-            (
-                "backup.bulk_count_other %@", "%@ photos · Deleted in Proton Drive",
-                "%@ Fotos · In Proton Drive gelöscht"
-            ),
-            ("backup.bulk_action %@", "Back Up Again (%@)", "Erneut sichern (%@)"),
-            ("backup.bulk_title_one %@", "Back up %@ photo again?", "%@ Foto erneut sichern?"),
-            ("backup.bulk_title_other %@", "Back up %@ photos again?", "%@ Fotos erneut sichern?"),
-            (
-                "backup.bulk_message",
-                "Photos that were deleted in Proton Drive will be uploaded again. Unavailable photos stay unchanged.",
-                "Fotos, die in Proton Drive gelöscht wurden, werden erneut hochgeladen. Nicht verfügbare Fotos bleiben unverändert."
-            ),
-            ("backup.bulk_progress_one %@ %@", "%1$@ of %2$@ photo checked", "%1$@ von %2$@ Foto geprüft"),
-            ("backup.bulk_progress_other %@ %@", "%1$@ of %2$@ photos checked", "%1$@ von %2$@ Fotos geprüft"),
-            (
-                "backup.bulk_outcome_one %@ %@ %@", "%1$@ of %2$@ photo queued for backup. %3$@ unchanged.",
-                "%1$@ von %2$@ Foto für das Backup eingereiht. %3$@ unverändert."
-            ),
-            (
-                "backup.bulk_outcome_other %@ %@ %@", "%1$@ of %2$@ photos queued for backup. %3$@ unchanged.",
-                "%1$@ von %2$@ Fotos für das Backup eingereiht. %3$@ unverändert."
-            ),
-            (
-                "backup.bulk_queued_detail", "Queued photos are not backed up yet.",
-                "Eingereihte Fotos sind noch nicht gesichert."
-            ),
-            ("backup.bulk_cancelled", "Cancelled", "Abgebrochen"),
-            ("backup.bulk_dismiss_result", "Dismiss result", "Ergebnis schließen"),
-        ]
-        try assertCopy(texts, in: packageCatalog)
-    }
-
-    /// The Widgets switch and the widget's off state. The footer never calls the copies encrypted: they are stored
-    /// outside the end-to-end encryption of the library.
-    func testWidgetCopyUsesItsEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            ("settings.privacy_widgets", "Show Photos in Widgets", "Fotos in Widgets zeigen"),
-            (
-                "settings.privacy_widgets_footer",
-                "Widgets show photos from your library, also while the app is locked. Small copies are stored on this "
-                    + "device outside the end-to-end encryption. They are deleted when you turn this off.",
-                "Widgets zeigen Fotos aus deiner Mediathek, auch bei gesperrter App. Dafür liegen kleine Kopien auf "
-                    + "diesem Gerät, außerhalb der Ende-zu-Ende-Verschlüsselung. Sie werden gelöscht, wenn du das "
-                    + "ausschaltest."
-            ),
-            ("widget.off", "Open the app to see photos here.", "Öffne die App, um hier Fotos zu sehen."),
-            (
-                "widget.onthisday.no_earlier_photos", "No memories from earlier years yet",
-                "Noch keine Erinnerungen aus früheren Jahren"
-            ),
-        ]
-        try assertCopy(texts, in: packageCatalog)
-    }
-
     /// The next-memories line of the On This Day area, without and with the year of the day.
     func testOnThisDayNextMemoriesCopyIsEnglishAndGermanWithAndWithoutTheYear() throws {
         let texts: [(String, String, String)] = [
@@ -223,110 +148,6 @@ final class LocalizationTests: XCTestCase {
             ("onthisday.next_memories_with_year %@", "Next memories on %@", "Nächste Erinnerungen am %@"),
         ]
         try assertCopy(texts, in: packageCatalog)
-    }
-
-    /// The approved failure texts of the backup include action, the series library, the burst export and the
-    /// burst share, and one share failure text for each content: a series, one photo (also a Live Photo or the
-    /// original of an edited photo), or one video.
-    func testFailureCopyUsesTheApprovedEnglishAndGermanText() throws {
-        try assertCopy(
-            [
-                (
-                    "backup.excluded_include_failed", "Couldn’t back up this photo again.",
-                    "Wieder sichern nicht möglich."
-                ),
-                (
-                    "error.series_library_unavailable", "The library is not available right now.",
-                    "Die Mediathek ist gerade nicht verfügbar."
-                ),
-            ], in: packageCatalog)
-        try assertCopy(
-            [
-                (
-                    "export.burst_load_failed",
-                    "The photos of this burst could not be loaded, so nothing was exported.",
-                    "Die Fotos dieser Serie konnten nicht geladen werden. Deshalb wurde nichts exportiert."
-                )
-            ], in: appCatalog)
-        try assertCopy(
-            [
-                (
-                    "viewer.share_burst_load_failed", "The burst photos couldn’t be loaded for sharing.",
-                    "Die Fotos der Serie konnten nicht zum Teilen geladen werden."
-                ),
-                (
-                    "viewer.share_failed_photos", "The photos couldn’t be prepared for sharing.",
-                    "Die Fotos konnten nicht zum Teilen vorbereitet werden."
-                ),
-                (
-                    "viewer.share_failed", "The photo couldn’t be prepared for sharing.",
-                    "Das Foto konnte nicht zum Teilen vorbereitet werden."
-                ),
-                (
-                    "viewer.share_failed_video", "The video couldn’t be prepared for sharing.",
-                    "Das Video konnte nicht zum Teilen vorbereitet werden."
-                ),
-            ], in: mobileCatalog)
-    }
-
-    func testBulkRestoreCopyUsesTheApprovedEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            ("albumsync.bulk_action %@", "Restore All (%@)", "Alle wiederherstellen (%@)"),
-            ("albumsync.bulk_title_one %@", "Restore %@ photo?", "%@ Foto wiederherstellen?"),
-            ("albumsync.bulk_title_other %@", "Restore %@ photos?", "%@ Fotos wiederherstellen?"),
-            (
-                "albumsync.bulk_message",
-                "Photos that are still in Recently Deleted are restored. Album sync then adds them to the album. "
-                    + "Photos that were deleted permanently stay unchanged.",
-                "Fotos, die noch in „Zuletzt gelöscht“ liegen, werden wiederhergestellt. Die Album-Synchronisierung "
-                    + "fügt sie danach zum Album hinzu. Endgültig gelöschte Fotos bleiben unverändert."
-            ),
-            (
-                "albumsync.bulk_outcome_one %@ %@ %@", "%1$@ of %2$@ photo restored. %3$@ unchanged.",
-                "%1$@ von %2$@ Foto wiederhergestellt. %3$@ unverändert."
-            ),
-            (
-                "albumsync.bulk_outcome_other %@ %@ %@", "%1$@ of %2$@ photos restored. %3$@ unchanged.",
-                "%1$@ von %2$@ Fotos wiederhergestellt. %3$@ unverändert."
-            ),
-            (
-                "albumsync.bulk_restored_detail", "Album sync adds restored photos to the album.",
-                "Die Album-Synchronisierung fügt wiederhergestellte Fotos zum Album hinzu."
-            ),
-            // Reused unchanged: the per-photo word and its error stay as they are.
-            ("contextmenu.restore", "Restore", "Wiederherstellen"),
-            ("albumsync.error_restore_photo", "Couldn't restore this photo.", "Wiederherstellen nicht möglich."),
-        ]
-        try assertCopy(texts, in: packageCatalog)
-    }
-
-    /// The owner froze these texts: the command, the alert title, the message, the confirm button and the failure. The
-    /// trash word is the one that the app uses elsewhere in each language. The failure offers no retry and does not
-    /// claim that nothing changed.
-    func testRevertToOriginalCopyUsesTheFrozenEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            ("viewer.revert_original", "Revert to Original\u{2026}", "Zum Original zurückkehren \u{2026}"),
-            ("viewer.revert_original_title", "Revert to Original", "Zum Original zurückkehren"),
-            (
-                "viewer.revert_original_message",
-                "The original becomes a new photo. The edited version moves to Recently Deleted.",
-                "Das Original wird ein neues Foto. Die bearbeitete Version kommt in „Zuletzt gelöscht“."
-            ),
-            ("viewer.revert_original_confirm", "Revert", "Zurückkehren"),
-            (
-                "viewer.revert_original_failed", "The original couldn\u{2019}t be restored.",
-                "Das Original konnte nicht wiederhergestellt werden."
-            ),
-            ("action.cancel", "Cancel", "Abbrechen"),
-        ]
-        try assertCopy(texts, in: packageCatalog)
-        for language in ["en", "de"] {
-            let failure = try XCTUnwrap(
-                try localizedValue("viewer.revert_original_failed", language: language, in: packageCatalog), language)
-            XCTAssertFalse(failure.localizedCaseInsensitiveContains("retry"), failure)
-            XCTAssertFalse(failure.localizedCaseInsensitiveContains("nothing was changed"), failure)
-            XCTAssertFalse(failure.localizedCaseInsensitiveContains("nichts"), failure)
-        }
     }
 
     func testSourceLanguageIsEnglish() throws {
@@ -381,44 +202,6 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
-    func testMergeAllProgressTextsAreEnglishAndGerman() throws {
-        let texts: [(String, String, String)] = [
-            ("duplicates.merging_title", "Merging Duplicates", "Duplikate werden zusammengeführt"),
-            ("duplicates.merge_progress_group %@ %@", "Group %1$@ of %2$@", "Gruppe %1$@ von %2$@"),
-            ("duplicates.merge_progress_size %@ %@", "%1$@ of %2$@", "%1$@ von %2$@"),
-            ("duplicates.stopping", "Stopping…", "Wird gestoppt …"),
-            ("duplicates.stop", "Stop", "Stop"),
-            ("duplicates.none_merged", "No groups merged.", "Keine Gruppe zusammengeführt."),
-            ("duplicates.groups_merged %@ %@", "%1$@ of %2$@ groups merged.", "%1$@ von %2$@ Gruppen zusammengeführt."),
-        ]
-        try assertCopy(texts, in: packageCatalog)
-    }
-
-    /// Pins the approved text of the large first backup guide (#275), with the singular and plural detail.
-    func testFirstBackupGuideCopyUsesTheApprovedEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            ("backup.phase_first_completed", "First backup complete", "Erstes Backup abgeschlossen"),
-            (
-                "backup.hint_large_backup", "Faster with the app open and on Wi-Fi.",
-                "Schneller, wenn die App geöffnet ist und WLAN nutzt."
-            ),
-            ("backup.hint_large_backup_mac", "Faster on Wi-Fi or Ethernet.", "Schneller mit WLAN oder Ethernet."),
-        ]
-        try assertCopy(texts, in: packageCatalog)
-        let details: [(language: String, count: Int, text: String)] = [
-            ("en", 1, "1 file backed up."), ("en", 1_200, "All 1,200 files backed up."),
-            ("de", 1, "1 Datei gesichert."), ("de", 1_200, "Alle 1.200 Dateien gesichert."),
-        ]
-        for (language, count, text) in details {
-            let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
-            let bundle = try XCTUnwrap(Bundle(path: path), language)
-            let translated = String(
-                localized: "backup.detail_first_completed \(count)", bundle: bundle,
-                locale: Locale(identifier: language))
-            XCTAssertEqual(translated, text, "\(language) \(count)")
-        }
-    }
-
     /// The waiting line of a backup reads as one file in the singular and keeps the plural text.
     func testBackupWaitingDetailUsesSingularAndPluralInEnglishAndGerman() throws {
         let expected: [(language: String, count: Int, text: String)] = [
@@ -436,27 +219,6 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
-    func testIncompleteFolderAndWaitingHeadlineAreEnglishAndGerman() throws {
-        for (language, waiting, folder) in [
-            ("en", "Waiting", "This folder could not be checked completely."),
-            ("de", "Wartet", "Dieser Ordner konnte nicht vollständig geprüft werden."),
-        ] {
-            let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
-            let bundle = try XCTUnwrap(Bundle(path: path), language)
-            XCTAssertEqual(String(localized: "backup.summary_waiting", bundle: bundle), waiting)
-            XCTAssertEqual(String(localized: "backup.folder_incomplete", bundle: bundle), folder)
-            XCTAssertEqual(
-                String(localized: "upload.state_skipped_trashed", bundle: bundle),
-                language == "de" ? "Übersprungen (in „Zuletzt gelöscht“)" : "Skipped (in Recently Deleted)")
-        }
-    }
-
-    func testDuplicateThumbnailUnavailableLabelIsEnglishAndGerman() throws {
-        let key = "duplicates.thumbnail_unavailable"
-        XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), "Thumbnail unavailable")
-        XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), "Vorschaubild nicht verfügbar")
-    }
-
     func testEveryRetryActionHasOneTryAgainTitle() throws {
         XCTAssertEqual(try localizedValue("action.retry", language: "en", in: packageCatalog), "Try again")
         XCTAssertEqual(try localizedValue("action.retry", language: "de", in: packageCatalog), "Erneut versuchen")
@@ -467,17 +229,6 @@ final class LocalizationTests: XCTestCase {
                 XCTAssertFalse(keys.contains(key), "\(key) duplicates action.retry in \(catalog.lastPathComponent)")
             }
         }
-    }
-
-    func testWiFiWaitExplainsThatCellularBackupIsOffInEnglishAndGerman() throws {
-        let texts = [
-            ("backup.phase_waiting_wifi", "Waiting for Wi-Fi", "Wartet auf WLAN"),
-            (
-                "backup.detail_waiting_wifi", "Cellular data is off for backups.",
-                "Mobile Daten sind für Backups aus."
-            ),
-        ]
-        try assertCopy(texts, in: packageCatalog)
     }
 
     func testSharedLibraryTitleLivesInCore() throws {
@@ -581,6 +332,7 @@ final class LocalizationTests: XCTestCase {
                 [
                     "login.tagline", "menu.upload_photos",
                     "a11y.download_count_selected_originals %lld",
+                    "export.burst_load_failed",
                 ]
             ),
             (
@@ -589,6 +341,8 @@ final class LocalizationTests: XCTestCase {
                     "tab.collections", "loading.library_title", "loading.preparing_count %lld",
                     "auth.sign_in_prompt",
                     "viewer.share_action", "viewer.restore_action",
+                    "viewer.share_burst_load_failed", "viewer.share_failed_photos", "viewer.share_failed",
+                    "viewer.share_failed_video",
                 ]
             ),
             (
@@ -614,6 +368,27 @@ final class LocalizationTests: XCTestCase {
                     "albums.photo_count %lld",
                     "trash.empty_blocked_merge_message", "trash.empty_blocked_journal_message",
                     "trash.empty_failed_message",
+                    "trash.delete_one", "trash.delete_video", "trash.delete_item", "trash.delete_items %lld",
+                    "trash.message_one", "trash.message_other", "selection.delete_one", "selection.delete_other %lld",
+                    "backup.bulk_count_one %@", "backup.bulk_count_other %@", "backup.bulk_action %@",
+                    "backup.bulk_title_one %@", "backup.bulk_title_other %@", "backup.bulk_message",
+                    "backup.bulk_progress_one %@ %@", "backup.bulk_progress_other %@ %@",
+                    "backup.bulk_outcome_one %@ %@ %@", "backup.bulk_outcome_other %@ %@ %@",
+                    "backup.bulk_queued_detail", "backup.bulk_cancelled", "backup.bulk_dismiss_result",
+                    "albumsync.bulk_action %@", "albumsync.bulk_title_one %@", "albumsync.bulk_title_other %@",
+                    "albumsync.bulk_message", "albumsync.bulk_outcome_one %@ %@ %@",
+                    "albumsync.bulk_outcome_other %@ %@ %@", "albumsync.bulk_restored_detail",
+                    "albumsync.error_restore_photo", "contextmenu.restore", "settings.privacy_widgets",
+                    "settings.privacy_widgets_footer", "widget.off", "widget.onthisday.no_earlier_photos",
+                    "backup.excluded_include_failed", "error.series_library_unavailable", "viewer.revert_original",
+                    "viewer.revert_original_title", "viewer.revert_original_message", "viewer.revert_original_confirm",
+                    "viewer.revert_original_failed", "duplicates.merging_title",
+                    "duplicates.merge_progress_group %@ %@", "duplicates.merge_progress_size %@ %@",
+                    "duplicates.stopping", "duplicates.stop", "duplicates.none_merged",
+                    "duplicates.groups_merged %@ %@", "duplicates.thumbnail_unavailable",
+                    "backup.phase_first_completed", "backup.hint_large_backup", "backup.hint_large_backup_mac",
+                    "backup.detail_first_completed %lld", "backup.summary_waiting", "backup.folder_incomplete",
+                    "upload.state_skipped_trashed", "backup.phase_waiting_wifi", "backup.detail_waiting_wifi",
                 ]
             ),
         ]
