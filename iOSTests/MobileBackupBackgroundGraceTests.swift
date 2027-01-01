@@ -266,7 +266,7 @@ import UploadCore
         fixture.runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
         try await fixture.waitUntil { admissions == 2 }
         let runID = try #require(fixture.controller.activeExecutionRunID)
-        #expect(first.runID == runID && second.runID == runID)
+        #expect(first.lastRunID == runID && second.lastRunID == runID)
         #expect(!fixture.controller.isRunnerStopPendingForTesting, "the other resumed window still protects this run")
         #expect(protection.isProtected(owner: fixture.controller, runID: runID))
         fixture.scan.release()
@@ -500,21 +500,29 @@ import UploadCore
     /// With `waitsForThePath`, the window already holds its protection when it ends, before its admission resumes.
     private func checkEndDuringAdmission(cancelled: Bool, waitsForThePath: Bool = false) async throws {
         let fixture = try Fixture(networkKnown: !waitsForThePath)
+        // Keep the controller's stop observable until the cancelled window has finished.
+        fixture.controller.replacePassBodyForTesting { [scan = fixture.scan] in await scan.hold() }
         let protection = BackgroundBackupRunProtection()
         let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         fixture.controller.idleTimerHook = { active in
             guard active else { return }
             if cancelled { attempt.work?.cancel() } else { attempt.didExpire = true }
         }
-        attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
+        var windowFinished = false
+        attempt.work = Task {
+            await attempt.run(controller: fixture.controller)
+            windowFinished = true
+        }
         if waitsForThePath {
             try await fixture.waitUntil { fixture.controller.deferredStartWaiterCountForTesting == 1 }
             fixture.runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
         }
-        _ = await fixture.waitFor { fixture.controller.runnerStopRunIDForTesting != nil }
-        let runID = try #require(attempt.runID)
-        #expect(fixture.controller.runnerStopRunIDForTesting == runID)
-        #expect(!protection.isProtected(owner: fixture.controller, runID: runID))
+        let reachedStop = await fixture.waitFor {
+            cancelled ? windowFinished : fixture.controller.runnerStopRunIDForTesting != nil
+        }
+        let runID = attempt.lastRunID
+        #expect(reachedStop && runID != nil && fixture.controller.runnerStopRunIDForTesting == runID)
+        #expect(runID.map { !protection.isProtected(owner: fixture.controller, runID: $0) } == true)
         fixture.scan.release()
         await attempt.work?.value
         fixture.controller.idleTimerHook = nil
