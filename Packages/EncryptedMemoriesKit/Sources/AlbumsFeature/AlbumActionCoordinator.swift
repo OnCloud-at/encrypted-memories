@@ -118,7 +118,7 @@ public final class AlbumActionCoordinator {
         _ = await refreshCatalog(shared: true)
     }
 
-    /// Only a fresh catalog may replace another screen's copy. A cancelled read keeps the previous rows.
+    /// A cancelled catalog read keeps the last published rows.
     public func refreshCatalog(
         shared: Bool, afterChange token: String? = nil, afterAdding addition: Addition? = nil, appearing: Bool = false
     ) async -> Bool {
@@ -313,7 +313,7 @@ private final class AlbumList<Album: Sendable> {
 
     private enum Resolution {
         case replace
-        case finished(fresh: Bool)
+        case finished(fresh: Bool, coveredToken: String? = nil)
     }
 
     @ObservationIgnored private var waiters: [CheckedContinuation<Resolution, Never>] = []
@@ -339,6 +339,7 @@ private final class AlbumList<Album: Sendable> {
         if !isLoading, LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: published.token, to: token) {
             return true
         }
+        let previouslyPublishedToken = published.token
         if token == nil { invalidateProof() }
         lastAddition = nil
         let started = generation
@@ -346,10 +347,11 @@ private final class AlbumList<Album: Sendable> {
         if replacing {
             let resolution = await withCheckedContinuation { waiters.append($0) }
             guard started == generation else { return false }
-            if case .finished(let fresh) = resolution {
+            if case .finished(let fresh, let coveredToken) = resolution {
                 guard fresh, !Task.isCancelled else { return false }
-                if let token, published.token != token,
-                    !LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: published.token, to: token)
+                let knownToken = published.token ?? coveredToken
+                if let token, knownToken != token,
+                    !LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: knownToken, to: token)
                 {
                     return await refresh(afterChange: token, read)
                 }
@@ -361,6 +363,9 @@ private final class AlbumList<Album: Sendable> {
             }
         }
         readingToken = replacing ? nil : token
+        // A manual read can cover the previous remote revision for its current waiters.
+        // Its result still carries no proof for subsequent refreshes.
+        let coveredToken = token ?? (replacing ? nil : previouslyPublishedToken)
         isLoading = true
         do {
             let loaded = try await read()
@@ -379,7 +384,7 @@ private final class AlbumList<Album: Sendable> {
             failure = error
         }
         hasLoaded = true
-        finish(.finished(fresh: failure == nil))
+        finish(.finished(fresh: failure == nil, coveredToken: coveredToken))
         return failure == nil
     }
 

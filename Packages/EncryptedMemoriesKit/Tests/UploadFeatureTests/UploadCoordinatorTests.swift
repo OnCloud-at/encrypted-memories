@@ -77,9 +77,18 @@ final class UploadCoordinatorTests: XCTestCase {
         var publishedAlbums = [oldAlbum]
         let picker = UploadDestinationSheet(coordinator: uploads, albums: { publishedAlbums })
         XCTAssertEqual(picker.albumChoices, [oldAlbum])
+        let pickedFile = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jpg")
+        uploads.chooseDestination(files: [pickedFile])
 
         publishedAlbums = [newAlbum]
         XCTAssertEqual(picker.albumChoices, [newAlbum])
+        picker.confirm(.existingAlbum(oldAlbum.id))
+        XCTAssertTrue(uploads.isDestinationSheetPresented)
+        XCTAssertFalse(uploads.isQueueVisible)
+
+        picker.confirm(.existingAlbum(newAlbum.id))
+        XCTAssertFalse(uploads.isDestinationSheetPresented)
+        XCTAssertTrue(uploads.isQueueVisible, "the original file choice survives the rejected destination")
     }
 
     func testSnapshotMailboxDropsOutOfOrderOldValueBeforeConsumerRuns() async {
