@@ -241,6 +241,22 @@ import Testing
                 try await waitUntil { isShown(target) && !isShown(excluded) }
                 #expect(selected == [target], "A matching photo stays selected while its file name loads")
 
+                func favoriteSearch(_ favorites: Set<PhotoUID>) -> TimelineFeature.TimelineView {
+                    TimelineView(
+                        model: model, feed: feed, proxy: proxy, searchText: "favorites",
+                        favoriteUIDs: favorites,
+                        onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
+                }
+                root.rootView = favoriteSearch([target, excluded])
+                try await waitUntil { isShown(target) && isShown(excluded) }
+                let favoriteGrid = try #require(host())
+                root.rootView = favoriteSearch([target])
+                root.layoutSubtreeIfNeeded()
+                root.rootView = favoriteSearch([excluded])
+                try await waitUntil { isShown(excluded) && !isShown(target) }
+                #expect(host() === favoriteGrid)
+                #expect(selected.isEmpty)
+
                 await model.select(album)
                 root.rootView = TimelineView(
                     model: model, feed: feed, proxy: proxy, searchText: "beach",

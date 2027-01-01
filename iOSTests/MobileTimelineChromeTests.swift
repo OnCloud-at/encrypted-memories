@@ -324,7 +324,11 @@ final class MobileTimelineChromeTests: XCTestCase {
             toggle(second)
             let removed = await model.toggleFavorite(first.uid)
             XCTAssertTrue(removed)
-            try await waitUntil("The removed favorite leaves the result") { grid.itemUIDs == [second.uid] }
+            XCTAssertEqual(model.favoriteUIDs, [second.uid])
+            try await waitUntil(
+                "The removed favorite leaves the result",
+                state: { "model favorites=\(model.favoriteUIDs.count), grid items=\(grid.itemUIDs.count)" },
+                { grid.itemUIDs == [second.uid] })
             toggle(second)
             try await waitUntil("The remaining photo is selected") { grid.selectedUIDs.contains(second.uid) }
             XCTAssertEqual(grid.selectedUIDs, [second.uid])

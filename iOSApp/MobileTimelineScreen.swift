@@ -254,7 +254,7 @@ struct MobileTimelineScreen: View {
                 .task(id: nameQuery) {
                     await photoNames.load(forQuery: nameQuery, from: model.backend)
                 }
-                .task(id: searchProjectionRequest) { await resolveSearchProjection() }
+                .taskForIdentity(searchProjectionRequest) { await resolveSearchProjection($0) }
                 .onChange(of: hasProjectionCriteria) { _, hasCriteria in
                     guard !hasCriteria else { return }
                     refinementTopPlacementPending = false
@@ -889,8 +889,8 @@ struct MobileTimelineScreen: View {
             && resolvedSearchProjection?.snapshot.isEmpty == true
     }
 
-    private func resolveSearchProjection() async {
-        guard let key = searchProjectionRequest else { return }
+    private func resolveSearchProjection(_ key: TimelineSearchProjectionKey) async {
+        guard !Task.isCancelled, searchProjectionRequest == key else { return }
         let sections = model.sections
         guard let projection = await searchCoordinator.resolve(sections: sections, key: key),
             !Task.isCancelled,
