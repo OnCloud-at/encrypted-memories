@@ -191,8 +191,7 @@ struct MobileCollectionsScreen: View {
             if let page = page(behind: section) {
                 Button(L10n.string("collections.see_all_albums")) { open(page) }
                     .font(.subheadline)
-                    // A full touch target without a taller header.
-                    .padding(.vertical, 12).contentShape(.rect).padding(.vertical, -12)
+                    .headerTouchTarget()
                     .accessibilityLabel("\(L10n.string("collections.see_all_albums")), \(title)")
                     .accessibilityIdentifier(page.entryIdentifier)
             }

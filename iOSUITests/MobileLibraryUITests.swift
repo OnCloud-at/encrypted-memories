@@ -455,15 +455,24 @@ final class MobileLibraryUITests: XCTestCase {
             XCTAssertEqual(photo.value as? String, "\(index + 1) of \(count)")
             return photo
         }
-        let similar = match(1, of: 3)
+        let similar = match(1, of: 6)
         attachScreen(named: "Similar Photos in Info")
+        let showAll = app.buttons["info.similarPhotos.showAll"]
+        XCTAssertTrue(showAll.waitForHostedExistence(), "the longer row offers no way to see all")
+        showAll.tap()
+        XCTAssertTrue(showAll.waitForHostedDisappearance())
+        app.scrollViews["viewer.info"].swipeUp()
+        let last = app.buttons.matching(identifier: "info.similarPhoto").element(boundBy: 5)
+        XCTAssertTrue(last.waitForHostedExistence())
+        XCTAssertTrue(app.frame.contains(last.frame), "the grid does not show the last match")
+        attachScreen(named: "All similar photos in Info")
         similar.tap()
 
         let back = app.buttons["Back"]
         XCTAssertTrue(back.waitForHostedExistence(), "the similar photo offers no way back")
-        XCTAssertTrue(openPage("2 of 3").waitForHostedExistence(), "another photo than the chosen one opened")
+        XCTAssertTrue(openPage("2 of 6").waitForHostedExistence(), "another photo than the chosen one opened")
         app.swipeLeft()
-        XCTAssertTrue(openPage("3 of 3").waitForHostedExistence(), "swiping did not show the next similar photo")
+        XCTAssertTrue(openPage("3 of 6").waitForHostedExistence(), "swiping did not show the next similar photo")
         // The zoom view in the pager contains the loaded still. The filmstrip has its own thumbnails.
         let still = app.scrollViews.scrollViews.images.firstMatch
         XCTAssertTrue(still.waitForHostedExistence(), "the next photo did not load")
@@ -475,15 +484,15 @@ final class MobileLibraryUITests: XCTestCase {
         back.tap()
         XCTAssertTrue(openPage(first).waitForHostedExistence(), "Back did not return to the photo \(first)")
 
-        match(1, of: 3).tap()
-        XCTAssertTrue(openPage("2 of 3").waitForHostedExistence())
+        match(1, of: 6).tap()
+        XCTAssertTrue(openPage("2 of 6").waitForHostedExistence())
         app.buttons["viewer.mutation"].firstMatch.tap()
         let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
         confirm.tap()
         XCTAssertTrue(back.waitForHostedDisappearance())
         XCTAssertTrue(close.waitForHostedExistence())
-        // The three matches are the newest photos, after the starting photo in the library.
+        // The chosen match is one of the newest photos, after the starting photo in the library.
         let position = first.components(separatedBy: " of ")
         let total = try XCTUnwrap(position.last.flatMap(Int.init))
         XCTAssertEqual(opened.value as? String, "\(position[0]) of \(total - 1)")

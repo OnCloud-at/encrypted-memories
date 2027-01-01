@@ -153,13 +153,19 @@ public struct CollectionsHeader<Accessory: View>: View {
                     .foregroundStyle(ProtonColor.textWeak)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier(identifier ?? "")
-                info
-                    .padding(.vertical, 12).contentShape(.rect).padding(.vertical, -12)
+                info.headerTouchTarget()
             }
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
             accessory
         }
         .padding(.horizontal, 4)
+    }
+}
+
+public extension View {
+    /// A full touch target without a taller header.
+    func headerTouchTarget() -> some View {
+        padding(.vertical, 12).contentShape(.rect).padding(.vertical, -12)
     }
 }
 

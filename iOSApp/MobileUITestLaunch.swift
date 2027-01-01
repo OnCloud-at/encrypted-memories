@@ -175,13 +175,13 @@ import TimelineCore
         }
     }
 
-    /// Alternate between two disjoint sets of matches.
+    /// Alternate between two disjoint sets of matches. The first is longer than one row of the Info.
     struct SimilarPhotosFixture: SimilarPhotoSearching {
         let visualSession: UInt64? = 0
         let isVisualIndexComplete = true
         func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID] {
             let photos = library.items.filter { !$0.isVideo }
-            let first = photos.suffix(3).map(\.uid)
+            let first = (photos.suffix(3) + photos.prefix(5).suffix(3)).map(\.uid)
             return first.contains(uid) ? photos.prefix(2).map(\.uid) : first
         }
     }
