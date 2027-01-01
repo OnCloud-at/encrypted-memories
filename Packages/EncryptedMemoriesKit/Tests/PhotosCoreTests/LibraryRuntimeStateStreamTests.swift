@@ -4,6 +4,18 @@ import Testing
 @testable import PhotosCore
 
 @Suite struct LibraryRuntimeStateStreamTests {
+    @Test func repeatedCapacitySamplesLeaveTheResourceSnapshotUnchanged() async {
+        let state = LibraryRuntimeState()
+        let snapshot = state.snapshot()
+        var samples = state.storageCapacitySamples().makeAsyncIterator()
+
+        state.publishStorageCapacity(100)
+        #expect(await samples.next() == 100)
+        state.publishStorageCapacity(100)
+        #expect(await samples.next() == 100)
+        #expect(state.snapshot() == snapshot)
+    }
+
     private final class Flag: @unchecked Sendable {
         private let lock = NSLock()
         private var raised = false

@@ -232,6 +232,7 @@ public actor MLSmartSearchLifecycle {
     /// A verified catalog is present: a read in this process or the last verified copy on disk.
     private var isCatalogVerified = false
     private var catalogRefreshTask: Task<Void, Never>?
+    private var storageRecoveryTask: Task<Void, Never>?
     private var activationGeneration: UInt64 = 0
     /// The preferred languages of a switch-on that waits for the model list; a retry resumes it, and turning
     /// Smart Search off before the list arrives drops it.
@@ -678,6 +679,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func emit() {
+        observeStorageWhileBlocked()
         let snapshot = makeSnapshot()
         for continuation in observers.values {
             continuation.yield(snapshot)
@@ -820,6 +822,8 @@ public actor MLSmartSearchLifecycle {
     public func shutdown() async {
         guard !isShutDown else { return }
         isShutDown = true
+        storageRecoveryTask?.cancel()
+        storageRecoveryTask = nil
         peopleRevision.invalidate()
         revokeAllPeopleAccess()
         resumeStateRestoreWaiters()
@@ -1175,6 +1179,35 @@ public actor MLSmartSearchLifecycle {
     public func noteConditionsChanged() async {
         kick()
         await wake()
+    }
+
+    private func observeStorageWhileBlocked() {
+        guard case .failed(let failure) = phase, failure.kind == .insufficientStorage,
+            failure.requiredBytes != nil, failure.availableBytes != nil, !isShutDown
+        else {
+            storageRecoveryTask?.cancel()
+            storageRecoveryTask = nil
+            return
+        }
+        guard storageRecoveryTask == nil else { return }
+        let samples = deps.runtime.storageCapacitySamples()
+        storageRecoveryTask = Task { [weak self] in
+            for await available in samples {
+                guard !Task.isCancelled, let self else { return }
+                if await self.resumeAfterStorageSample(available) { return }
+            }
+        }
+    }
+
+    private func resumeAfterStorageSample(_ available: Int64) async -> Bool {
+        guard case .failed(let failure) = phase, failure.kind == .insufficientStorage,
+            let required = failure.requiredBytes, let shortage = failure.availableBytes,
+            available >= required, available > shortage, canPrepare(.automatic), canTransfer(.automatic),
+            activationTasks.isEmpty, hostedDownloads.isEmpty, catalogRead == nil, !Task.isCancelled
+        else { return false }
+        storageRecoveryTask = nil
+        await resume(intent: .automatic)
+        return true
     }
 
     public func observeConnectionInSettings() async {
@@ -1988,10 +2021,12 @@ public actor MLSmartSearchLifecycle {
         }
         let kind: MLSmartSearchFailure.Kind
         var requiredBytes: Int64?
+        var availableBytes: Int64?
         switch install {
-        case .insufficientStorage(let required, _):
+        case .insufficientStorage(let required, let available):
             kind = .insufficientStorage
             requiredBytes = required
+            availableBytes = available
         case .checksumMismatch, .sizeMismatch: kind = .verification
         case .cancelled: kind = .download
         default: kind = .installation
@@ -2000,7 +2035,7 @@ public actor MLSmartSearchLifecycle {
             install.failureCause, situation: .awaitedByPerson, safety: .safeRead, retriesExhausted: true)
         return .init(
             kind: kind, isRetryable: policy.retry != .never, debugDescription: String(describing: error),
-            requiredBytes: requiredBytes)
+            requiredBytes: requiredBytes, availableBytes: availableBytes)
     }
 
     private func noteDownloadProgress(

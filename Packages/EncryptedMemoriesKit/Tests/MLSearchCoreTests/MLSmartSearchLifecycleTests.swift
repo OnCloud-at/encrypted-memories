@@ -3253,18 +3253,22 @@ import Vision
         let nativeOnly = uid("asset")
         let nativeSearch = RecordingNativeSearch(results: [nativeOnly])
         let freeSpace = FreeSpace(0)
+        let runtime = LibraryRuntimeState()
+        let required = Int64(payload.count) + MLModelInstaller.storageReserveBytes
+        // Between equal capacity samples, the installer can see an actual shortage.
+        runtime.publishStorageCapacity(required)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entry]),
             payloads: [url: payload],
             assets: [nativeOnly],
             nativeSearch: nativeSearch,
+            runtime: runtime,
             freeSpace: freeSpace
         )
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
 
         await harness.lifecycle.start()
         await harness.lifecycle.enable(with: entry.id)
-        let required = Int64(payload.count) + MLModelInstaller.storageReserveBytes
         #expect(
             await waitUntil {
                 guard case .failed(let failure) = await harness.lifecycle.currentSnapshot().phase else { return false }
@@ -3278,10 +3282,13 @@ import Vision
         let blocked = await harness.lifecycle.currentSnapshot()
         #expect(!MLSmartSearchPresentation(snapshot: blocked).canRetry)
         #expect(!MLSmartSearchModelPresentation(snapshot: blocked).canRetry)
+        let settings = Task { await harness.lifecycle.observeConnectionInSettings() }
+        settings.cancel()
+        await settings.value
         freeSpace.value = required
-        await harness.lifecycle.noteSettingsVisible()
-        try #require(try harness.stateStore.load()?.activatedRevision != nil)
+        runtime.publishStorageCapacity(required)
         #expect(await waitForCompleteIndex(harness, total: 1))
+        try #require(try harness.stateStore.load()?.activatedRevision != nil)
     }
 
     @Test func nativeIndexingRunsWhileTheModelDownloads() async throws {

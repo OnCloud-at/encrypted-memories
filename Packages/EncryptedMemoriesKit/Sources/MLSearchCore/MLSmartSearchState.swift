@@ -49,11 +49,17 @@ public struct MLSmartSearchFailure: Sendable, Equatable {
     /// Free space the failed step needs, including its reserve, when the failure is about space.
     public let requiredBytes: Int64?
 
-    public init(kind: Kind, isRetryable: Bool, debugDescription: String, requiredBytes: Int64? = nil) {
+    /// Capacity observed when the storage check failed.
+    let availableBytes: Int64?
+
+    public init(
+        kind: Kind, isRetryable: Bool, debugDescription: String, requiredBytes: Int64? = nil, availableBytes: Int64? = nil
+    ) {
         self.kind = kind
         self.isRetryable = isRetryable
         self.debugDescription = debugDescription
         self.requiredBytes = requiredBytes
+        self.availableBytes = availableBytes
     }
 }
 
