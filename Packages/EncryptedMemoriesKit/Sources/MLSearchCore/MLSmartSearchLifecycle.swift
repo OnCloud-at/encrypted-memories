@@ -1086,6 +1086,10 @@ public actor MLSmartSearchLifecycle {
             return
         }
         begin(operation)
+        if failure.kind == .insufficientStorage, failure.requiredBytes != nil {
+            phase = .preparingModel
+            emit()
+        }
         startCatalogRefreshLoopIfNeeded()
         await prepare(intent: intent, refresh: failure.kind == .catalog)
     }
@@ -1183,7 +1187,7 @@ public actor MLSmartSearchLifecycle {
 
     private func observeStorageWhileBlocked() {
         guard case .failed(let failure) = phase, failure.kind == .insufficientStorage,
-            failure.requiredBytes != nil, failure.availableBytes != nil, !isShutDown
+            failure.requiredBytes != nil, !isShutDown
         else {
             storageRecoveryTask?.cancel()
             storageRecoveryTask = nil
@@ -2023,12 +2027,10 @@ public actor MLSmartSearchLifecycle {
         }
         let kind: MLSmartSearchFailure.Kind
         var requiredBytes: Int64?
-        var availableBytes: Int64?
         switch install {
-        case .insufficientStorage(let required, let available):
+        case .insufficientStorage(let required, _):
             kind = .insufficientStorage
             requiredBytes = required
-            availableBytes = available
         case .checksumMismatch, .sizeMismatch: kind = .verification
         case .cancelled: kind = .download
         default: kind = .installation
@@ -2037,7 +2039,7 @@ public actor MLSmartSearchLifecycle {
             install.failureCause, situation: .awaitedByPerson, safety: .safeRead, retriesExhausted: true)
         return .init(
             kind: kind, isRetryable: policy.retry != .never, debugDescription: String(describing: error),
-            requiredBytes: requiredBytes, availableBytes: availableBytes)
+            requiredBytes: requiredBytes)
     }
 
     private func noteDownloadProgress(

@@ -49,18 +49,11 @@ public struct MLSmartSearchFailure: Sendable, Equatable {
     /// Free space the failed step needs, including its reserve, when the failure is about space.
     public let requiredBytes: Int64?
 
-    /// Capacity observed when the storage check failed.
-    let availableBytes: Int64?
-
-    public init(
-        kind: Kind, isRetryable: Bool, debugDescription: String,
-        requiredBytes: Int64? = nil, availableBytes: Int64? = nil
-    ) {
+    public init(kind: Kind, isRetryable: Bool, debugDescription: String, requiredBytes: Int64? = nil) {
         self.kind = kind
         self.isRetryable = isRetryable
         self.debugDescription = debugDescription
         self.requiredBytes = requiredBytes
-        self.availableBytes = availableBytes
     }
 }
 
@@ -78,7 +71,7 @@ public enum MLSmartSearchPhase: Sendable, Equatable {
     case downloading(MLModelTransferProgress)
     case verifying
     case installing
-    /// Model artifacts installed; the runtime session (CoreML compile/load) is being prepared.
+    /// Preparing the selected model and runtime session.
     case preparingModel
     case indexing(MLIndexProgress)
     /// Installed but catch-up is paused by resource policy or a transient failure.

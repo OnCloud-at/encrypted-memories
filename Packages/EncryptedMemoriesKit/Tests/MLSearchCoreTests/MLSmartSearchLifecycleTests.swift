@@ -3285,9 +3285,12 @@ import Vision
         let settings = Task { await harness.lifecycle.observeConnectionInSettings() }
         settings.cancel()
         await settings.value
+        let recovery = await harness.lifecycle.snapshots()
         freeSpace.value = required
         runtime.publishStorageCapacity(required)
-        #expect(await waitForCompleteIndex(harness, total: 1))
+        try #require(await waitForCompleteIndex(harness, total: 1))
+        // Clear the storage failure before preparation can publish another status while resuming.
+        #expect(await recovery.first { $0.phase.isBusy }?.phase == .preparingModel)
         try #require(try harness.stateStore.load()?.activatedRevision != nil)
     }
 
