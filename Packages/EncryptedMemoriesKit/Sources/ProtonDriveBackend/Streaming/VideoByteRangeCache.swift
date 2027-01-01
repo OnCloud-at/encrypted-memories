@@ -103,17 +103,19 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         fm.fileExists(atPath: file(for: revision, block: block).path)
     }
 
-    /// The encrypted bytes of one block: from disk (`hit`), else from `load`, which are then kept on disk.
+    /// The encrypted bytes of one block: from disk (`hit`), else from `load`. With an owner they are then kept on disk.
     func encryptedBlock(
-        _ revision: MediaRevision, block: Int, ownerGeneration: CacheWriterGeneration.Token,
+        _ revision: MediaRevision, block: Int, ownerGeneration: CacheWriterGeneration.Token?,
         publicationOwner: VideoCacheWriteOwner? = nil, load: () async throws -> Data
     ) async throws -> EncryptedBlock {
         let lookup = await lookupAsync(revision, block: block)
         if let encrypted = lookup.encrypted { return EncryptedBlock(data: encrypted, cached: lookup) }
         let encrypted = try await load()
-        await storeAsync(
-            revision, block: block, encrypted: encrypted, ticket: lookup.ticket,
-            ownerGeneration: ownerGeneration, publicationOwner: publicationOwner)
+        if let ownerGeneration {
+            await storeAsync(
+                revision, block: block, encrypted: encrypted, ticket: lookup.ticket,
+                ownerGeneration: ownerGeneration, publicationOwner: publicationOwner)
+        }
         return EncryptedBlock(data: encrypted)
     }
 
