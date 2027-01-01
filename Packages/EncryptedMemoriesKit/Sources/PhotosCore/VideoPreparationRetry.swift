@@ -40,7 +40,7 @@ public enum VideoPreparationRetry {
                 let delay = retriedAfterReturn ? nil : nextDelay(after: error, retries: retries, delays: delays)
                 if let restoration, let onConnectionFailure,
                     ConnectionLossWait.readFailureCause(error, source: source) == .network,
-                    connection.isOfflineOrRestored(since: restoration) || (!retriedAfterReturn && delay == nil)
+                    connection.isOfflineOrRestored(since: restoration) || delay == nil
                 {
                     onConnectionFailure()
                     guard await connection.waitForRestoration(after: restoration) else { throw CancellationError() }

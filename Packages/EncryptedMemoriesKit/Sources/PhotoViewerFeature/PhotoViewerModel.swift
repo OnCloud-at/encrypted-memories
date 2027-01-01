@@ -74,9 +74,9 @@ public final class PhotoViewerModel {
 
     var infoReconnect: ConnectionLossWait.PublishedFailure? {
         guard showInfo else { return nil }
-        if metadataLoadState == .failed, metadataReconnect?.uid == current.uid { return metadataReconnect }
-        let membership = albumMembershipFailure?.reconnect
-        return membership?.uid == mutations.libraryItem.uid ? membership : nil
+        return ViewerInfoPublication.reconnectFailure(
+            metadataLoadState: metadataLoadState, metadata: metadataReconnect, photo: current.uid,
+            membership: albumMembershipFailure?.reconnect, libraryPhoto: mutations.libraryItem.uid)
     }
 
     /// Known GPS photos keep their two-line geometry while nearby metadata resolves. Photos without a proven

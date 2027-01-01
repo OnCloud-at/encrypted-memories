@@ -6,7 +6,7 @@ import Testing
 @Suite("Viewer Info publication")
 @MainActor
 struct ViewerInfoPublicationTests {
-    private static let uid = PhotoUID(volumeID: "v", nodeID: "photo")
+    nonisolated private static let uid = PhotoUID(volumeID: "v", nodeID: "photo")
 
     @Test func aPublishedAlbumReadFailureCanFollowAConnectionReturn() async throws {
         let runtime = LibraryRuntimeState(

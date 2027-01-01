@@ -59,18 +59,33 @@ final class VideoFailureRetryTests: XCTestCase {
         let previousNetwork = runtime.snapshot().network
         runtime.update { $0.network = .init(isReachable: false) }
         defer { runtime.update { $0.network = previousNetwork } }
-        let streamer = ScriptedStreamProvider(steps: [
-            .returnConnection, .fail(URLError(.networkConnectionLost)), .fail(Self.codec),
-        ])
         let wait = ControlledWait()
-        let model = try makeModel(streamer: streamer, wait: wait)
-        model.start()
+        var attempts = 0
+        var waitingForConnection = 0
 
-        for await count in Observations({ model.finishedLoadCount }) where count == 1 { break }
-        let calls = await streamer.calls
-        XCTAssertEqual(calls, 2)
+        let result = try? await VideoPreparationRetry.run(
+            wait: { await wait.wait($0) },
+            onConnectionFailure: {
+                waitingForConnection += 1
+                if waitingForConnection == 2 {
+                    runtime.update { $0.network = .init(isReachable: false) }
+                    runtime.update { $0.network = .init() }
+                }
+            }
+        ) {
+            attempts += 1
+            if attempts == 1 {
+                runtime.update { $0.network = .init() }
+                throw URLError(.notConnectedToInternet)
+            }
+            if attempts == 2 { throw URLError(.networkConnectionLost) }
+            return "played"
+        }
+
+        XCTAssertEqual(result, "played")
+        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(waitingForConnection, 2)
         XCTAssertTrue(wait.requested.isEmpty)
-        XCTAssertEqual(model.videoState, .failed(.networkUnavailable))
     }
 
     @MainActor

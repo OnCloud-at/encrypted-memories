@@ -34,4 +34,16 @@ import Testing
         }
         #expect(NetworkMonitor.isOnline(.undetermined))
     }
+
+    @Test @MainActor func theBannerNeedsAnOfflineStateTheMonitorSaw() {
+        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: LibraryNetworkState()))
+        let monitor = NetworkMonitor(state: state)
+        state.update { $0.network = .init(isReachable: false) }
+        monitor.apply(state.update { $0.network = .init() })
+        #expect(!monitor.didRecentlyRestoreConnection)
+
+        monitor.apply(state.update { $0.network = .init(isReachable: false) })
+        monitor.apply(state.update { $0.network = .init() })
+        #expect(monitor.didRecentlyRestoreConnection)
+    }
 }

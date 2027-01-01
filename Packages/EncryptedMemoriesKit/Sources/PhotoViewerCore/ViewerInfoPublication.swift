@@ -20,6 +20,14 @@ public struct ViewerAlbumMembershipFailure: Sendable {
 /// Both start together; each result is shown as soon as it arrives, so a slow album read never holds back the
 /// metadata. A result is dropped when its task was cancelled or the viewer moved to another photo meanwhile.
 public enum ViewerInfoPublication {
+    public static func reconnectFailure(
+        metadataLoadState: PhotoMetadataLoadState, metadata: ConnectionLossWait.PublishedFailure?, photo: PhotoUID,
+        membership: ConnectionLossWait.PublishedFailure?, libraryPhoto: PhotoUID
+    ) -> ConnectionLossWait.PublishedFailure? {
+        if metadataLoadState == .failed, metadata?.uid == photo { return metadata }
+        return membership?.uid == libraryPhoto ? membership : nil
+    }
+
     @MainActor
     public static func run<Metadata: Sendable, Memberships: Sendable>(
         metadata: @escaping @Sendable () async -> Metadata,

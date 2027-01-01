@@ -22,11 +22,11 @@ public final class NetworkMonitor {
     private var restoredPulseTask: Task<Void, Never>?
     private var observationTask: Task<Void, Never>?
 
-    private init() {
-        let snapshot = LibraryRuntimeState.shared.snapshot()
+    package init(state: LibraryRuntimeState = .shared) {
+        let snapshot = state.snapshot()
         observedRestorations = snapshot.restoredConnections
         apply(snapshot)
-        let updates = LibraryRuntimeState.shared.updates()
+        let updates = state.updates()
         observationTask = Task { [weak self] in
             for await snapshot in updates {
                 guard !Task.isCancelled else { return }
@@ -41,8 +41,8 @@ public final class NetworkMonitor {
         network.isReachable
     }
 
-    private func apply(_ snapshot: LibraryRuntimeSnapshot) {
-        let restored = observedRestorations != snapshot.restoredConnections
+    package func apply(_ snapshot: LibraryRuntimeSnapshot) {
+        let restored = !isOnline && observedRestorations != snapshot.restoredConnections
         observedRestorations = snapshot.restoredConnections
         isOnline = Self.isOnline(snapshot.network)
         canAttemptRequest = !snapshot.network.isOffline

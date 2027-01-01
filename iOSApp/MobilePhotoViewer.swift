@@ -879,9 +879,9 @@ struct MobilePhotoViewer: View {
 
     private var infoReconnect: ConnectionLossWait.PublishedFailure? {
         guard showInfo, activeInfoRun == metadataTaskID, let uid = mutations?.libraryItem.uid else { return nil }
-        if metadataLoadState == .failed, metadataReconnect?.uid == uid { return metadataReconnect }
-        let membership = albumMembershipFailure?.reconnect
-        return membership?.uid == uid ? membership : nil
+        return ViewerInfoPublication.reconnectFailure(
+            metadataLoadState: metadataLoadState, metadata: metadataReconnect, photo: uid,
+            membership: albumMembershipFailure?.reconnect, libraryPhoto: uid)
     }
 
     private func resolveCurrentTitleMetadata() async {
@@ -2367,8 +2367,6 @@ private struct MobileVideoPage: View {
             onTransportChange(newTransport, true)
             // Before the preparation ends, so automatic work cannot start in between.
             updatePlaybackHold()
-        } catch is CancellationError {
-            return
         } catch {
             guard !Task.isCancelled, isCurrent,
                 generation == playbackGeneration,

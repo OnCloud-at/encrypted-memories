@@ -556,6 +556,17 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Try again"].exists, "a failure that no new attempt changes still offers Try again")
     }
 
+    func testACancelledVideoRequestShowsAFailureWhileTheViewerStaysOpen() {
+        launch("-EncryptedMemoriesCancelledVideo")
+        XCTAssertTrue(firstVideo.waitForHostedExistence())
+        app.scrollIntoView(firstVideo)
+        app.tapOnScreen(firstVideo)
+        XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(timeout: 20), "the viewer did not open")
+
+        XCTAssertTrue(app.buttons["Try again"].waitForHostedExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["viewer.playback.unknown"].exists)
+    }
+
     func testFailedVideoWaitsForAConnectionWithoutOfferingRetry() {
         launch("-EncryptedMemoriesOfflineVideo")
         XCTAssertTrue(firstVideo.waitForHostedExistence())
