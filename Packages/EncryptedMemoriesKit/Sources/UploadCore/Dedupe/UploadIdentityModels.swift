@@ -535,16 +535,8 @@ extension UploadIdentityStore {
     /// A store that cannot move rows keeps every duplicate.
     public func rebindRemoteLinks(_ moves: [UploadRemoteLinkMove], hashKeyEpoch: String) -> Bool { false }
 
-    /// True when a row that `isCovered` does not accept names one of `linkIDs`, or when the store cannot tell. A
+    /// True when a row that `isCovered` does not accept names one of `linkIDs`, or when `sources` cannot tell. A
     /// trash of such a link would take away the backup of another local source.
-    public func isNeededElsewhere(
-        _ linkIDs: Set<String>, except isCovered: (UploadSourceIdentity, String) -> Bool
-    ) -> Bool {
-        isNeededElsewhere(linkIDs, except: isCovered) { sources(withRemoteLinkID: $0) }
-    }
-
-    /// `isNeededElsewhere(_:except:)` over the rows that `sources` returns, for example one snapshot of
-    /// `sources(withRemoteLinkIDs:)`. A link that `sources` cannot answer counts as needed.
     func isNeededElsewhere(
         _ linkIDs: Set<String>, except isCovered: (UploadSourceIdentity, String) -> Bool,
         sources: (String) -> [UploadSourceIdentity]?
@@ -553,12 +545,6 @@ extension UploadIdentityStore {
             guard let rows = sources(linkID) else { return true }
             return rows.contains { !isCovered($0, linkID) }
         }
-    }
-
-    /// True when another local source, such as a duplicate in Photos, still counts one of `linkIDs` as its backup,
-    /// or when the store cannot tell. Such a photo never goes to the trash for `source`.
-    public func isNeededElsewhere(_ linkIDs: Set<String>, by source: UploadSourceIdentity) -> Bool {
-        isNeededElsewhere(linkIDs) { row, _ in row.kind == source.kind && row.identifier == source.identifier }
     }
 }
 
@@ -956,6 +942,8 @@ public protocol UploadDuplicateChecking: Sendable {
     func compounds(
         of mains: [String], trashed: Set<String>, strict: Bool
     ) async throws -> [String: UploadCompoundSnapshot]
+    /// A strict read of active photos in the own library. A file that the person deleted from a photo stays out.
+    func libraryCompounds(of mains: [String]) async throws -> [String: UploadCompoundSnapshot]
     /// Raw category values for the differing list. A missing link has unknown tags. Nil means the reader has no raw tag source.
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]?
     /// Earlier links named by an active main's lineage. Uses the same completeness boundary as the head reads.
@@ -1106,6 +1094,9 @@ public extension UploadDuplicateChecking {
             result[link] = (compound, named)
         }
         return result
+    }
+    func libraryCompounds(of mains: [String]) async throws -> [String: UploadCompoundSnapshot] {
+        try await compounds(of: mains, trashed: [], strict: true)
     }
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? { nil }
     func activeMainLinkIDs(

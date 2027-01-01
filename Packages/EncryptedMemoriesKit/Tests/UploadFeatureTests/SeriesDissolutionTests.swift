@@ -333,6 +333,28 @@ final class SeriesDissolutionTests: XCTestCase {
         }
     }
 
+    func testADeletedFrameKeepsTheOtherFavoritesSavableAndCannotBeSavedItself() async throws {
+        server.markTrashed(["m3"])
+        let copies = try await keep("m2")
+        XCTAssertEqual(Set(copies), server.activeCopyUIDs)
+        XCTAssertEqual(try journalStore.pendingJournals(), [])
+        server.completeAbsence = true
+        for gone in [false, true] {
+            if gone { server.deleteForGood("m3") }
+            try journalStore.save(
+                .init(
+                    seriesMainUID: main, seriesUIDs: series,
+                    favorites: [.init(memberUID: member("m3"), copyUID: copies.first)]))
+            do {
+                try await keep("m3")
+                XCTFail("the deleted frame is no longer part of the burst")
+            } catch {
+                XCTAssertEqual(error as? SeriesDissolutionError, .invalidSelection)
+                XCTAssertFalse(SeriesFailurePresentation(error: error).canRetry)
+            }
+        }
+    }
+
     func testAHiddenMatchAndAnotherBurstDoNotMaskAnIndependentFavorite() async throws {
         for id in ["a-frame", "b-burst", "c-photo"] {
             server.addRemoteRow(name: "m2.HEIC", contentOf: "m2", state: .active, linkID: id, clientUID: nil)
@@ -1363,6 +1385,18 @@ private final class FakeSeriesServer: SeriesDissolutionRemote, SeriesAlbumCarryO
     }
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        readCompound(linkID, library: false)
+    }
+
+    func libraryCompounds(of mains: [String]) async throws -> [String: UploadCompoundSnapshot] {
+        mains.reduce(into: [:]) { result, link in
+            let compound = readCompound(link, library: true)
+            result[link] = (compound, Set(compound?.related.map(\.linkID) ?? []))
+        }
+    }
+
+    /// Like the service: a trashed related file makes the answer unusable, except for a photo of the library.
+    private func readCompound(_ linkID: String, library: Bool) -> UploadRemoteCompound? {
         lock.withLock {
             func file(_ id: String, _ node: Node) -> UploadRemoteCompound.File {
                 .init(
@@ -1370,7 +1404,9 @@ private final class FakeSeriesServer: SeriesDissolutionRemote, SeriesAlbumCarryO
                     nameHash: "nh(\(node.name))", mimeType: "image/heic")
             }
             guard let main = nodes[linkID], main.mainNodeID == nil, main.state == .active else { return nil }
-            let children = nodes.filter { $0.value.mainNodeID == linkID && $0.value.state == .active }
+            let all = nodes.filter { $0.value.mainNodeID == linkID }
+            let children = all.filter { $0.value.state == .active }
+            guard library || children.count == all.count else { return nil }
             return UploadRemoteCompound(
                 main: file(linkID, main), related: children.map { file($0.key, $0.value) },
                 tags: bursts.contains(linkID) ? [PhotoTag.bursts.rawValue] : [], externalIdentifier: nil,

@@ -67,13 +67,9 @@ public struct RelatedPhotoCopier: Sendable {
             forSHA1Hex: UploadContentSHA1.hexString(digest: sha1Digest))
         let items = try await duplicateChecker.findDuplicates(nameHashes: [nameHash])
         var excluded = compoundLinkIDs
-        var seen = Set<String>()
-        let matches = items.compactMap { item -> String? in
-            guard let id = RelatedPhotoCopyPolicy.match(item, nameHash: nameHash, contentHash: contentHash),
-                id != sourceLinkID, !compoundLinkIDs.contains(id), seen.insert(id).inserted
-            else { return nil }
-            return id
-        }
+        let matches = RelatedPhotoCopyPolicy.matches(
+            in: items, nameHash: nameHash, contentHash: contentHash,
+            excluding: compoundLinkIDs.union([sourceLinkID]))
         // A burst can match other frames and other bursts before an independent photo. Read their roles once.
         let roles =
             canAdopt == nil && !matches.isEmpty
@@ -87,12 +83,10 @@ public struct RelatedPhotoCopier: Sendable {
                     throw UploadError.internalFailure(.copyRoleUnavailable)
                 }
                 if try await canAdopt(PhotoUID(volumeID: sourceUID.volumeID, nodeID: link)) { break }
-            } else if roles[link]?.rootCopyAnswer == .activeMain, let categories = tags?[link] {
-                if !categories.contains(PhotoTag.bursts.rawValue) { break }
             } else {
-                guard let role = roles[link], role.rootCopyAnswer == .elsewhere,
-                    let parent = role.mainPhotoLinkID, !parent.isEmpty, parent != link
-                else { throw UploadError.internalFailure(.copyRoleUnavailable) }
+                let standing = RelatedPhotoCopyPolicy.standing(of: link, role: roles[link], tags: tags?[link])
+                if standing == .independent { break }
+                guard standing == .dependent else { throw UploadError.internalFailure(.copyRoleUnavailable) }
             }
             excluded.insert(link)
         }

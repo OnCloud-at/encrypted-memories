@@ -167,6 +167,9 @@ extension DriveSessionStubSuite {
             // Only a proven own upload can omit an already trashed file.
             try routeMetadata([active, video, next])
             #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: false).isEmpty)
+            let mains = ["main", "next"]
+            #expect(try await service.compounds(of: mains, trashed: [], strict: true)["main"]?.compound == nil)
+            #expect(try await service.libraryCompounds(of: mains)["main"]?.compound?.main.linkID == "main")
             let library = try await service.editCompounds(earlier: "main", replacement: "next", own: true)
             #expect(library["main"]?.related.isEmpty == true)
             #expect(library["main"]?.allRelatedLinkIDs == ["video"])

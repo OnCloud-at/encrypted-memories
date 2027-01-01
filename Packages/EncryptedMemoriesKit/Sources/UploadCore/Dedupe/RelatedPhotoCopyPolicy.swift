@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// The source of a burst favorite or a restored original is already on the server. It cannot count as a
 /// separate copy of itself.
@@ -22,11 +23,39 @@ public enum RelatedPhotoCopyPolicy {
         case blockedByForeignDraft
     }
 
-    static func match(_ item: RemotePhotoDuplicate, nameHash: String, contentHash: String) -> String? {
-        guard item.nameHash == nameHash, item.linkState == .active, item.contentHash == contentHash,
-            let link = item.linkID, !link.isEmpty
-        else { return nil }
-        return link
+    /// What current server evidence says about one possible copy.
+    enum Standing: Equatable {
+        /// An active photo of its own.
+        case independent
+        /// A file of another photo, or a burst.
+        case dependent
+        case gone, unknown
+    }
+
+    static func standing(of link: String, role: RemoteLinkVisibility?, tags: Set<Int>?) -> Standing {
+        switch role?.rootCopyAnswer {
+        case .activeMain:
+            guard let tags else { return .unknown }
+            return tags.contains(PhotoTag.bursts.rawValue) ? .dependent : .independent
+        case .elsewhere:
+            guard let parent = role?.mainPhotoLinkID, !parent.isEmpty, parent != link else { return .unknown }
+            return .dependent
+        case .trashed, nil: return .gone
+        case .notFinal: return .unknown
+        }
+    }
+
+    /// The links of active rows with the same name and bytes outside `excluded`, each once, in the order of the rows.
+    static func matches(
+        in items: [RemotePhotoDuplicate], nameHash: String, contentHash: String, excluding excluded: Set<String>
+    ) -> [String] {
+        var seen = excluded
+        return items.compactMap { item in
+            guard item.nameHash == nameHash, item.linkState == .active, item.contentHash == contentHash,
+                let link = item.linkID, !link.isEmpty, seen.insert(link).inserted
+            else { return nil }
+            return link
+        }
     }
 
     /// Decides how one related photo becomes a standalone copy.
@@ -47,14 +76,15 @@ public enum RelatedPhotoCopyPolicy {
         compoundLinkIDs: Set<String>,
         currentClientUID: String?
     ) -> Decision {
-        let candidates = remoteItems.filter { item in
-            item.nameHash == nameHash && item.linkID != sourceLinkID
-                && !(item.linkID.map { compoundLinkIDs.contains($0) } ?? false)
-        }
-        if let linkID = candidates.lazy.compactMap({ match($0, nameHash: nameHash, contentHash: contentHash) }).first {
+        let excluded = compoundLinkIDs.union([sourceLinkID])
+        if let linkID = matches(
+            in: remoteItems, nameHash: nameHash, contentHash: contentHash, excluding: excluded
+        ).first {
             return .adopt(remoteLinkID: linkID)
         }
-        let drafts = candidates.filter { $0.linkState == .draft }
+        let drafts = remoteItems.filter {
+            $0.nameHash == nameHash && $0.linkState == .draft && !($0.linkID.map(excluded.contains) ?? false)
+        }
         guard !drafts.isEmpty else { return .upload(replacingDraft: false) }
         if let currentClientUID, drafts.allSatisfy({ $0.clientUID == currentClientUID }) {
             return .upload(replacingDraft: true)

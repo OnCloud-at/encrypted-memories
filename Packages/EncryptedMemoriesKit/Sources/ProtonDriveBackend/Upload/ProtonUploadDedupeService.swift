@@ -323,6 +323,10 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         try await readCompounds(mains, trashed: trashed, strict: strict)
     }
 
+    func libraryCompounds(of mains: [String]) async throws -> [String: UploadCompoundSnapshot] {
+        try await readCompounds(mains, trashed: [], strict: true, library: mains)
+    }
+
     /// Keep each main with its files. Only an oversized photo needs more than one answer.
     private static func resourcePages(_ mains: [String], related: [String: Set<String>]) -> [[String]] {
         let limit = UploadDedupePipeline.protonDuplicateBatchSize

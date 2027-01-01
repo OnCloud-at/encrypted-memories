@@ -453,6 +453,16 @@ public actor SeriesDissolutionOrchestrator {
         }
         let members = Set(journal.seriesUIDs)
         let roles = try await remote.memberRoles(of: Self.union(journal.favorites.map(\.memberUID), copies))
+        let selected = journal.favorites.map(\.memberUID)
+        let omitted = Set((selected + copies).filter { roles[$0] == nil }.map(\.nodeID))
+        if !omitted.isEmpty {
+            let states = try await duplicateChecker.linkStateSnapshot(of: omitted.sorted())
+            guard states.confirmsOmission(of: omitted) else { throw SeriesDissolutionError.copyNotConfirmed }
+        }
+        // A selected photo was deleted since. Another attempt cannot bring it back.
+        guard selected.allSatisfy({ roles[$0].map { $0.isActive || $0.trashTime == nil } ?? false }) else {
+            throw SeriesDissolutionError.invalidSelection
+        }
         let sources: [Source] = journal.favorites.map { favorite in
             let member = favorite.memberUID
             guard member != main, let role = roles[member], role.hasExplicitPhotoState else {
@@ -463,7 +473,7 @@ public actor SeriesDissolutionOrchestrator {
         }
         let roots = Set(sources.map(\.root))
         let mains = roots.union(copies.filter { roles[$0]?.rootCopyAnswer == .activeMain }.map(\.nodeID))
-        let read = try await duplicateChecker.compounds(of: mains.sorted(), trashed: [], strict: true)
+        let read = try await duplicateChecker.libraryCompounds(of: mains.sorted())
         var files: [String: (parent: String, hash: String)] = [:]
         for root in roots {
             guard let source = read[root]?.compound, source.main.linkID == root else {
@@ -475,32 +485,18 @@ public actor SeriesDissolutionOrchestrator {
                 }
             }
         }
-        let omitted = Set(copies.filter { roles[$0] == nil }.map(\.nodeID))
-        if !omitted.isEmpty {
-            let states = try await duplicateChecker.linkStateSnapshot(of: omitted.sorted())
-            guard states.confirmsOmission(of: omitted) else { throw SeriesDissolutionError.copyNotConfirmed }
-        }
         for (index, favorite) in journal.favorites.enumerated() {
             guard let file = files[favorite.memberUID.nodeID], file.parent == sources[index].root, !file.hash.isEmpty
             else { throw SeriesDissolutionError.copyNotConfirmed }
             let copy = copies[index]
-            switch roles[copy]?.rootCopyAnswer {
-            case .activeMain:
-                guard let photo = read[copy.nodeID]?.compound, photo.main.linkID == copy.nodeID else {
-                    throw SeriesDissolutionError.copyNotConfirmed
-                }
-                if !members.contains(copy), !roots.contains(copy.nodeID),
-                    !photo.tags.contains(PhotoTag.bursts.rawValue),
-                    photo.main.contentHash == file.hash
-                {
+            let photo = read[copy.nodeID]?.compound
+            switch RelatedPhotoCopyPolicy.standing(of: copy.nodeID, role: roles[copy], tags: photo?.tags) {
+            case .independent:
+                if !members.contains(copy), !roots.contains(copy.nodeID), photo?.main.contentHash == file.hash {
                     continue
                 }
-            case .elsewhere:
-                guard let parent = roles[copy]?.mainPhotoLinkID, !parent.isEmpty, parent != copy.nodeID else {
-                    throw SeriesDissolutionError.copyNotConfirmed
-                }
-            case .trashed, nil: break
-            case .notFinal: throw SeriesDissolutionError.copyNotConfirmed
+            case .dependent, .gone: break
+            case .unknown: throw SeriesDissolutionError.copyNotConfirmed
             }
             journal.favorites[index] = .init(memberUID: favorite.memberUID)
         }
