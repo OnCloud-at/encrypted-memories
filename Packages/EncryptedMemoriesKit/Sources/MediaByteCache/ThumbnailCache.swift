@@ -53,6 +53,10 @@ public actor ThumbnailCache {
     }
 
     #if DEBUG
+        @TaskLocal static var didReadDiskBlobForTesting: (@Sendable () -> Void)?
+    #endif
+
+    #if DEBUG
         nonisolated func supportSnapshotForTesting(
             deadline: ContinuousClock.Instant, onEntry: @Sendable () -> Void,
             afterLease: @Sendable () -> Void = {},
@@ -360,32 +364,22 @@ public actor ThumbnailCache {
         let (cipher, account) = crypto.snapshot()
         guard let cipher else { return false }  // A locked cache has no usable data.
         let name = filename(uid: uid, account: account)
-        let url = directory.appendingPathComponent(name)
-        if trustValidatedPresence, validated.contains(name, generation: generation) {
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                validated.remove(name, generation: generation)
-                return false
-            }
-            return writerGeneration.isCurrent(generation)
-                && retentionAuthorization.isAllowed(uid)
+        if trustValidatedPresence {
+            let url = directory.appendingPathComponent(name)
+            let proven =
+                writerGeneration.performIfCurrent(generation) {
+                    guard let identity = validated.identity(for: name, generation: generation) else { return false }
+                    guard identity == CacheFileIdentity(at: url) else {
+                        validated.remove(name, generation: generation)
+                        return false
+                    }
+                    return retentionAuthorization.isAllowed(uid)
+                } ?? false
+            if proven { return true }
         }
-        guard let blob = try? Data(contentsOf: url) else { return false }
-        guard cipher.open(blob, uid: uid) != nil else {
-            // Do not let a read from the prior generation delete a replacement written after clear/configure.
-            _ = writerGeneration.performIfCurrent(generation) {
-                try? FileManager.default.removeItem(at: url)  // Drop unreadable data so the network path refetches it.
-                validated.remove(name, generation: generation)
-                diskUsage.invalidate()
-            }
-            return false
-        }
-        let authenticated =
-            writerGeneration.performIfCurrent(generation) {
-                guard retentionAuthorization.isAllowed(uid) else { return false }
-                validated.insert(name, generation: generation)
-                return true
-            } ?? false
-        return authenticated && retentionAuthorization.isAllowed(uid)
+        return authenticatedDiskData(for: uid, name: name, cipher: cipher, generation: generation) {
+            retentionAuthorization.isAllowed(uid)
+        } != nil
     }
 
     /// Direct disk read + decrypt (no in-memory layer). Returns plaintext bytes, or `nil` on a miss, a
@@ -421,33 +415,39 @@ public actor ThumbnailCache {
         let (cipher, account) = crypto.snapshot()
         guard let cipher else { return nil }  // locked
         let name = filename(uid: uid, account: account)
+        return authenticatedDiskData(
+            for: uid, name: name, cipher: cipher, generation: generation, authorizing: authorizing)
+    }
+
+    private nonisolated func authenticatedDiskData(
+        for uid: PhotoUID, name: String, cipher: SecureBlobCipher,
+        generation: CacheWriterGeneration.Token, authorizing: @Sendable () -> Bool
+    ) -> Data? {
         let url = directory.appendingPathComponent(name)
-        guard let blob = try? Data(contentsOf: url) else {
-            // The cache directory may be purged while the process is alive. Never let a stale
-            // validation proof suppress the network fallback after the file disappeared.
-            validated.remove(name, generation: generation)
-            return nil
-        }
-        guard let plaintext = cipher.open(blob, uid: uid) else {
-            // The delete must join the generation fence. Otherwise an old auth failure can remove a new
-            // generation's replacement blob after a destructive clear.
+        guard let read = CacheFileRead(at: url) else {
             _ = writerGeneration.performIfCurrent(generation) {
-                try? FileManager.default.removeItem(at: url)  // Drop auth failures or corruption for a later refetch.
                 validated.remove(name, generation: generation)
-                diskUsage.invalidate()
             }
             return nil
         }
-        guard
-            writerGeneration.performIfCurrent(
-                generation,
-                {
-                    guard authorizing() else { return false }
-                    validated.insert(name, generation: generation)
-                    return true
-                }) == true
-        else { return nil }
-        return authorizing() ? plaintext : nil
+        #if DEBUG
+            Self.didReadDiskBlobForTesting?()
+        #endif
+        let plaintext = cipher.open(read.data, uid: uid)
+        let authenticated =
+            writerGeneration.performIfCurrent(generation) {
+                guard read.matchesFile(at: url) else { return false }
+                guard plaintext != nil else {
+                    try? FileManager.default.removeItem(at: url)
+                    validated.remove(name, generation: generation)
+                    diskUsage.invalidate()
+                    return false
+                }
+                guard authorizing() else { return false }
+                validated.record(read.identity, for: name, generation: generation)
+                return true
+            } ?? false
+        return authenticated && authorizing() ? plaintext : nil
     }
 
     /// URL of the on-disk encrypted blob (bytes are ciphertext - not directly decodable).
@@ -546,7 +546,7 @@ public actor ThumbnailCache {
                     #endif
 
                     diskUsage.record(name, from: previousBytes, to: Int64(sealed.count))
-                    validated.insert(name, generation: generation)  // we just sealed it - it's decryptable
+                    validated.record(CacheFileIdentity(at: url), for: name, generation: generation)
                     return ThumbnailCacheStoreResult.stored
                 } catch {
                     validated.remove(name, generation: generation)
@@ -1147,23 +1147,26 @@ private final class CryptoBox: @unchecked Sendable {
     }
 }
 
-/// Thread-safe set of blob filenames proven decryptable this session, so `hasUsableDiskData` only pays the
-/// decrypt-probe once per file.
+/// The file last proven decryptable at each cache name. Access is serialized with file writes.
 private final class ValidatedPresence: @unchecked Sendable {
     private let lock = NSLock()
-    private var good: [CacheWriterGeneration.Token: Set<String>] = [:]
+    private var good: [CacheWriterGeneration.Token: [String: CacheFileIdentity]] = [:]
 
-    func contains(_ name: String, generation: CacheWriterGeneration.Token) -> Bool {
-        lock.withLock { good[generation]?.contains(name) == true }
+    func identity(for name: String, generation: CacheWriterGeneration.Token) -> CacheFileIdentity? {
+        lock.withLock { good[generation]?[name] }
     }
 
-    func insert(_ name: String, generation: CacheWriterGeneration.Token) {
-        _ = lock.withLock { good[generation, default: []].insert(name) }
+    func record(_ identity: CacheFileIdentity?, for name: String, generation: CacheWriterGeneration.Token) {
+        guard let identity else {
+            remove(name, generation: generation)
+            return
+        }
+        lock.withLock { good[generation, default: [:]][name] = identity }
     }
 
     func remove(_ name: String, generation: CacheWriterGeneration.Token) {
         lock.withLock {
-            guard good[generation]?.remove(name) != nil else { return }
+            guard good[generation]?.removeValue(forKey: name) != nil else { return }
             if good[generation]?.isEmpty == true { good.removeValue(forKey: generation) }
         }
     }

@@ -41,7 +41,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     private(set) var prefetchTasks: [Int: PrefetchTask] = [:]
     private struct EncryptedFetch {
         let id: UUID
-        let task: Task<(Data, Bool), Error>
+        let task: Task<VideoByteRangeCache.EncryptedBlock, Error>
         let completion: VideoPrefetchCompletion
         let priorityHandle: ProtonRequestGovernor.PriorityHandle
         let startedAsPrefetch: Bool
@@ -317,18 +317,18 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             return (recent, true)
         }
         guard block.clearSize > 0 else { return (Data(), false) }
-        let (encrypted, hit) = try await sharedEncryptedBlock(block, priority: priority)
+        let encrypted = try await sharedEncryptedBlock(block, priority: priority)
         try checkOpen()
         let clear = try await decryptedBlocks.block(block.index) { [crypto, prepared, cache] in
-            try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: hit ? cache : nil)
+            try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: cache)
         }
         try checkOpen()
-        return (clear, hit)
+        return (clear, encrypted.cached != nil)
     }
 
     private func sharedEncryptedBlock(
         _ block: VideoBlock, priority: ProtonRequestPriority, canRetryPrefetch: Bool = true
-    ) async throws -> (Data, Bool) {
+    ) async throws -> VideoByteRangeCache.EncryptedBlock {
         try checkOpen()
         let fetch = try lock.withLock { () throws -> EncryptedFetch in
             guard !isClosed else { throw CancellationError() }
@@ -336,7 +336,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             let id = UUID()
             let completion = VideoPrefetchCompletion()
             let handle = ProtonRequestGovernor.PriorityHandle(priority: priority)
-            let task = Task { [weak self] () throws -> (Data, Bool) in
+            let task = Task { [weak self] () throws -> VideoByteRangeCache.EncryptedBlock in
                 defer { completion.finish() }
                 guard let self else { throw CancellationError() }
                 defer {
@@ -372,7 +372,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     private func fetchEncryptedBlock(
         _ block: VideoBlock, priority: ProtonRequestPriority,
         priorityHandle: ProtonRequestGovernor.PriorityHandle
-    ) async throws -> (Data, Bool) {
+    ) async throws -> VideoByteRangeCache.EncryptedBlock {
         let result = try await cache.encryptedBlock(
             prepared.revision, block: block.index, ownerGeneration: ownerGeneration,
             publicationOwner: publicationOwner

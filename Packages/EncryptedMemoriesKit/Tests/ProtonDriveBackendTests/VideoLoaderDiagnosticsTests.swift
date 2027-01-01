@@ -113,6 +113,46 @@ struct VideoLoaderDiagnosticsTests {
         #expect(await requestsAfterReadAhead(from: 0) == Array(1...8), "1 and 2 fail, and the disk refuses the rest")
     }
 
+    #if DEBUG
+        @Test func aFailedVideoReadKeepsTheReplacementBlock() async throws {
+            let (loader, cache, _, root) = try makeLoader(failingBlockIndices: [1])
+            defer {
+                loader.close()
+                try? FileManager.default.removeItem(at: root)
+            }
+            let revision = self.revision
+            let owner = cache.captureOwnerGeneration()
+            let block = VideoBlock(
+                index: 1, url: "https://example.invalid/\(root.lastPathComponent)/1", token: nil, clearOffset: 0,
+                clearSize: 64)
+            let replacement = LoaderDiagnosticBlockURLProtocol.encryptedFixture
+            #expect(
+                cache.store(revision, block: block.index, encrypted: Data([1]), ticket: owner, ownerGeneration: owner))
+            await #expect(throws: (any Error).self) {
+                try await loader.decryptedBlock(block, priority: .immediate)
+            }
+            #expect(!cache.contains(revision, block: block.index))
+
+            #expect(
+                cache.store(revision, block: block.index, encrypted: Data([1]), ticket: owner, ownerGeneration: owner))
+            await #expect(throws: (any Error).self) {
+                try await PreparedVideo.$didReadCachedBlockForTesting.withValue(
+                    {
+                        _ = cache.store(
+                            revision, block: block.index, encrypted: replacement, ticket: owner, ownerGeneration: owner)
+                    },
+                    operation: {
+                        try await loader.decryptedBlock(block, priority: .immediate)
+                    })
+            }
+
+            #expect(cache.lookup(revision, block: block.index).encrypted == replacement)
+            let (clear, hit) = try await loader.decryptedBlock(block, priority: .immediate)
+            #expect(hit)
+            #expect(clear == Data(repeating: 7, count: 64))
+        }
+    #endif
+
     /// `total` is the rate of the connection, and `each` is the most that the server gives one request, in blocks per
     /// second.
     @Test(arguments: [
@@ -212,6 +252,8 @@ private final class LoaderDiagnosticBlockURLProtocol: URLProtocol {
     nonisolated(unsafe) private static var failingBlockIndices: Set<Int> = []
     nonisolated(unsafe) private static var damagedBlockIndices: Set<Int> = []
     nonisolated(unsafe) private static var requests: [URL] = []
+    static var encryptedFixture: Data { lock.withLock { bytes } }
+
     static func configure(_ data: Data, failingBlockIndices: Set<Int>, damagedBlockIndices: Set<Int>) {
         lock.withLock {
             self.bytes = data

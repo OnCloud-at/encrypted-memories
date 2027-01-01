@@ -79,20 +79,28 @@ final class PreparedVideo: @unchecked Sendable {
 
     func block(at index: Int) -> VideoBlock? { byIndex[index] }
 
+    #if DEBUG
+        @TaskLocal static var didReadCachedBlockForTesting: (@Sendable () -> Void)?
+    #endif
+
     /// The clear bytes of a block. A block that was read from `cache` and does not decrypt to its size is removed there,
     /// so the next try loads it.
     func decrypt(
-        _ encrypted: Data, of block: VideoBlock, crypto: DriveCrypto, readFrom cache: VideoByteRangeCache?
+        _ encrypted: VideoByteRangeCache.EncryptedBlock, of block: VideoBlock,
+        crypto: DriveCrypto, readFrom cache: VideoByteRangeCache
     ) throws -> Data {
+        #if DEBUG
+            if encrypted.cached != nil { Self.didReadCachedBlockForTesting?() }
+        #endif
         do {
-            let clear = try crypto.decryptBlock(encrypted, sessionKey: sessionKey)
+            let clear = try crypto.decryptBlock(encrypted.data, sessionKey: sessionKey)
             guard clear.count >= block.clearSize else {
                 throw StreamingError.decryptedBlockLengthMismatch(
                     blockIndex: block.index, expected: block.clearSize, actual: clear.count)
             }
             return clear
         } catch {
-            cache?.remove(revision, block: block.index)
+            if let lookup = encrypted.cached { cache.remove(revision, block: block.index, matching: lookup) }
             throw error
         }
     }
@@ -168,11 +176,12 @@ actor PhotoVideoStreamSource {
         for block in prepared.blocks {
             try Task.checkCancellation()
             guard block.clearSize > 0 else { continue }
-            let (encrypted, hit) =
+            let encrypted =
                 if let owner { try await storedBlock(block, of: prepared, ownerGeneration: owner) } else {
-                    (try await encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork), false)
+                    VideoByteRangeCache.EncryptedBlock(
+                        data: try await encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork))
                 }
-            let clear = try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: hit ? cache : nil)
+            let clear = try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: cache)
             try await onChunk(Data(clear.prefix(block.clearSize)))
             streamed += block.clearSize
             onProgress(min(1, Double(streamed) / Double(total)))
@@ -185,7 +194,7 @@ actor PhotoVideoStreamSource {
 
     private func storedBlock(
         _ block: VideoBlock, of prepared: PreparedVideo, ownerGeneration: CacheWriterGeneration.Token
-    ) async throws -> (data: Data, hit: Bool) {
+    ) async throws -> VideoByteRangeCache.EncryptedBlock {
         try await cache.encryptedBlock(prepared.revision, block: block.index, ownerGeneration: ownerGeneration) {
             try await encryptedBlockData(block)
         }
