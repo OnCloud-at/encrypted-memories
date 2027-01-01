@@ -121,6 +121,7 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
         let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
         let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
         library.failure = .init(message: "", cause: .permission)
+        library.beforeReturn = { model.connectionRestored() }
 
         await model.loadLibrary(from: library, isOnline: { true })
         await model.update(from: library, albumItems: [])

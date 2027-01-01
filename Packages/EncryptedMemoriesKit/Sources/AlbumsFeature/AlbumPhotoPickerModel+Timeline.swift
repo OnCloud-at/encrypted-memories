@@ -54,18 +54,17 @@ extension AlbumPhotoPickerModel {
         for await request in requests {
             guard !Task.isCancelled else { return }
             if request == .reconnect, !isOnline() || libraryLoadFailure?.cause != .network { continue }
-            await loadLibrary(from: library, isOnline: isOnline, afterReconnect: request == .reconnect)
+            await loadLibrary(from: library, isOnline: isOnline)
         }
     }
 
     func loadLibrary(
-        from library: any AlbumPhotoPickerLibrarySource, isOnline: () -> Bool = { false },
-        afterReconnect: Bool = false
+        from library: any AlbumPhotoPickerLibrarySource, isOnline: () -> Bool = { false }
     ) async {
         guard content != .choose, !Task.isCancelled else { return }
         libraryLoadGeneration &+= 1
         let generation = libraryLoadGeneration
-        var usedConnection = afterReconnect ? libraryReconnectGeneration : nil
+        var usedConnection = libraryReconnectGeneration
         libraryLoadFailure = nil
         while !Task.isCancelled {
             let failure = await library.loadWholeLibraryIfNeeded()
