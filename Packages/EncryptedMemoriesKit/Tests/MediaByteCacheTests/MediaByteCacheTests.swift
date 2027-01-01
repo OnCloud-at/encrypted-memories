@@ -315,7 +315,13 @@ struct MediaByteCacheTests {
         let token = cache.captureWriterGeneration()
         let url = cache.diskURL(for: photo)
         #expect(cache.storeToDisk(png(), for: photo, ifCurrent: token) == .stored)
-        #expect(cache.hasUsableDiskData(photo))
+        #if DEBUG
+            ThumbnailCache.$didReadDiskBlobForTesting.withValue(
+                { Issue.record("A matching validation proof should not reopen the file") },
+                operation: { #expect(cache.hasUsableDiskData(photo)) })
+        #else
+            #expect(cache.hasUsableDiskData(photo))
+        #endif
 
         try FileManager.default.removeItem(at: url)
         #expect(!cache.hasUsableDiskData(photo))

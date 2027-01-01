@@ -5236,7 +5236,7 @@ struct ThumbnailFeedCoreTests {
         await feed.stopPrefetch()
     }
 
-    @Test func restartedCrawlDoesNotDecryptBlobsThatThisFeedAlreadyAuthenticated() async throws {
+    @Test func restartedCrawlRefetchesOnlyTheCorruptReplacement() async throws {
         let first = Self.uid("restart-proven-first")
         let second = Self.uid("restart-proven-second")
         let cache = Self.cache("restart-proven")
@@ -5251,13 +5251,14 @@ struct ThumbnailFeedCoreTests {
         await feed.startPrefetch([first, second])
         try await Self.waitForCrawl(feed)
 
-        // A source change (for example after an upload) restarts the crawl. The first crawl authenticated both
-        // blobs, so the restart only looks them up. A blob changed in place shows whether the restart read it.
+        // A restarted crawl can reuse the unchanged file's proof. A replacement needs authentication.
         try Data(repeating: 0xA5, count: 64).write(to: cache.diskURL(for: second), options: .atomic)
         await feed.startPrefetch([first, second])
         try await Self.waitForCrawl(feed)
 
-        #expect(await loader.requestCount() == 0)
+        #expect(await loader.requestCount() == 1)
+        #expect(await loader.fetched(second))
+        #expect(await loader.fetched(first) == false)
         await feed.stopPrefetch()
     }
 

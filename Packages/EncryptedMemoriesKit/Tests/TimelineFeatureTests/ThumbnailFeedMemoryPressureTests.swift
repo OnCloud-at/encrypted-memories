@@ -114,7 +114,6 @@ import TimelineCore
             try FileManager.default.removeItem(at: cache.diskURL(for: uid))
         } else if diskState == "damaged" {
             try Data([0]).write(to: cache.diskURL(for: uid), options: .atomic)
-            try #require(cache.hasUsableDiskData(uid), "The old validation is still memoized")
         } else if diskState == "invalid" {
             cache.storeToDisk(Data([0]), for: uid)
         }
