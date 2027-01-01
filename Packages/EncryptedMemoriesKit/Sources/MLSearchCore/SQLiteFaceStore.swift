@@ -167,7 +167,7 @@ public struct PersonCorrection: Sendable {
     public let person: FacePersonID
     fileprivate let lease = MLNameRevision()
     public var canUndo: Bool { lease.valid }
-    fileprivate var prior: [FaceID: (FacePersonID, Bool)] = [:]
+    fileprivate var prior: [FaceID: (uid: PhotoUID, person: FacePersonID, decided: Bool)] = [:]
     fileprivate var restoresCachedMembers = false
     fileprivate var originals: [FacePersonID: Original] = [:]
     var affectedPeople: [FacePersonID] { Array(originals.keys) }
@@ -177,8 +177,8 @@ private struct Original: Sendable {
     var sealed: Data?
 }
 
-/// The account's boxes, embeddings, assignments and person details are sealed. The group index, photo IDs,
-/// capture quality and analysis versions are readable. Manual assignments survive a missed detection.
+/// Photo identities, face geometry, embeddings, assignments and person details are sealed. Opaque photo keys,
+/// the group index, capture quality and analysis versions are readable. Manual assignments survive a missed detection.
 package final class SQLiteFaceStore: @unchecked Sendable {
     public static let databaseFileName = SmartSearchLocalFiles.faceDatabase
 
@@ -192,30 +192,32 @@ package final class SQLiteFaceStore: @unchecked Sendable {
 
     static let schema = """
         CREATE TABLE face_photos(
-          volume_id         TEXT NOT NULL,
-          node_id           TEXT NOT NULL,
+          photo_key         BLOB NOT NULL PRIMARY KEY,
+          photo_identity    BLOB NOT NULL,
           detector_revision TEXT NOT NULL,
           model_identifier  TEXT NOT NULL,
-          model_version     INTEGER NOT NULL,
-          PRIMARY KEY(volume_id, node_id)
+          model_version     INTEGER NOT NULL
         ) WITHOUT ROWID;
         CREATE TABLE faces(
           face_id      INTEGER PRIMARY KEY,
-          volume_id    TEXT NOT NULL,
-          node_id      TEXT NOT NULL,
+          photo_key    BLOB NOT NULL,
           person_id    INTEGER NOT NULL,
           quality      REAL NOT NULL,
           payload      BLOB NOT NULL
         );
-        CREATE INDEX faces_photo ON faces(volume_id, node_id);
+        CREATE INDEX faces_photo ON faces(photo_key);
         CREATE INDEX faces_person ON faces(person_id, face_id);
         CREATE INDEX faces_sample ON faces(quality, face_id);
         CREATE TABLE face_persons(
           person_id INTEGER PRIMARY KEY,
           details   BLOB NOT NULL
         );
+        CREATE TABLE retained_faces(
+          photo_key BLOB NOT NULL PRIMARY KEY,
+          payload   BLOB NOT NULL
+        ) WITHOUT ROWID;
         """
-    private static let version = SQLiteUserVersion(version: 1)
+    private static let version = SQLiteUserVersion(version: 3)
 
     /// An empty vector keeps a manual assignment when the detector missed the face.
     private struct Member {
@@ -230,8 +232,42 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             return result
         }
     }
+    private struct RetainedFace: Codable {
+        let id: FaceID
+        var person: Int64
+        let box: MLNormalizedRect
+        var decided: Bool
+        let quality: Double
+
+        init(_ row: Member) {
+            id = row.face.id
+            person = row.person.rawValue
+            box = row.face.box
+            decided = row.decided
+            quality = row.quality
+        }
+
+        func member(in uid: PhotoUID) -> Member {
+            Member(
+                face: StoredFace(id: id, uid: uid, box: box), person: FacePersonID(rawValue: person),
+                decided: decided, quality: quality, embedding: Data())
+        }
+    }
+
+    private struct RetainedPhoto: Codable {
+        var rows: [RetainedFace] = []
+
+        var hasManualAssignment: Bool { rows.contains(where: \.decided) }
+    }
+
+    private struct PriorPhoto {
+        let key: Data
+        var active: [Member] = []
+        var retained = RetainedPhoto()
+    }
+
     private static let facesPerPage = 500
-    private static let columns = "face_id, person_id, volume_id, node_id, quality, payload"
+    private static let columns = "face_id, person_id, faces.photo_key, quality, payload"
 
     private var observingPeople: (revision: MLNameRevision, changed: @Sendable () -> Void)?
 
@@ -240,6 +276,12 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             guard revision.valid else { throw FaceStoreError.changed }
             observingPeople = (revision, changed)
         }
+    }
+
+    private func invalidateObservedPeople(notify: Bool = false) {
+        guard let observation = observingPeople, observation.revision.valid else { return }
+        observation.revision.invalidate()
+        if notify { observation.changed() }
     }
 
     /// An edit invalidates the previous undo. Background analysis does not.
@@ -264,7 +306,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         )?
     private var directoryEditGeneration: UInt64 = 0
 
-    private func clearDirectoryCache() {
+    private func clearPeopleCache() {
+        groups = nil
         directoryCache = nil
         directoryEditGeneration &+= 1
     }
@@ -274,6 +317,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     /// Loaded by the first write of a pass. Nil after every change that it does not follow.
     private struct Sample {
         let version: FaceAnalysisVersion
+        let library: Set<PhotoUID>?
         var value: FaceGroups
         var cursor: (Double, Int64)? = (.infinity, .max)
         var counts: [FacePersonID: Int] = [:]
@@ -310,21 +354,41 @@ package final class SQLiteFaceStore: @unchecked Sendable {
 
     // MARK: - Analysis
 
-    /// Includes faces without a marker. A cursor only advances after the caller commits this page.
-    func photoPage(after cursor: PhotoUID?) throws -> (ids: Set<PhotoUID>, next: PhotoUID?) {
+    /// Scan both key indexes once. Only an authenticated marker identifies a completed analysis.
+    func photoPage(after cursor: Data?) throws -> (ids: Set<PhotoUID>, next: Data?, refused: Bool) {
         try connection.withLock {
-            let suffix = cursor == nil ? "" : " WHERE (volume_id,node_id) > (?,?)"
-            let args = cursor.map(Self.values) ?? []
-            var ids: [PhotoUID] = []
-            let select = "SELECT volume_id,node_id FROM "
+            let range = cursor == nil ? "" : " WHERE photo_key>?"
+            let args = cursor.map { [Value.blob($0)] } ?? []
+            var ids = Set<PhotoUID>()
+            var refused = false
+            var count = 0
+            var last: Data?
             try run(
-                select + "face_photos" + suffix + " UNION ALL " + select + "faces" + suffix
-                    + " ORDER BY 1,2 LIMIT ?;", args + args + [.integer(Int64(Self.photosPerRemoval))]
+                """
+                SELECT page.photo_key, face_photos.photo_identity FROM (
+                    SELECT photo_key FROM face_photos\(range)
+                    UNION
+                    SELECT photo_key FROM faces\(range)
+                    ORDER BY 1 LIMIT ?
+                ) AS page LEFT JOIN face_photos USING(photo_key)
+                ORDER BY page.photo_key;
+                """, args + args + [.integer(Int64(Self.photosPerRemoval))]
             ) {
-                ids.append(Self.uid($0, 0))
+                guard let key = Self.blob($0, 0) else { throw FaceStoreError.unavailable }
+                count += 1
+                last = key
+                if let uid = markerUID($0, column: 1, key: key) {
+                    ids.insert(uid)
+                } else {
+                    refused = true
+                }
             }
-            return (Set(ids), ids.count < Self.photosPerRemoval ? nil : ids.last)
+            return (ids, count < Self.photosPerRemoval ? nil : last, refused)
         }
+    }
+
+    private func markerUID(_ statement: OpaquePointer, column: Int32, key: Data) -> PhotoUID? {
+        Self.blob(statement, column).flatMap { openIdentity($0, context: photoContext(key))?.uid }
     }
 
     /// Check only a bounded slice of the current inventory, including every face behind a marker.
@@ -333,17 +397,29 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return try connection.withLock {
             var current = Set<PhotoUID>()
             var damaged = Set<PhotoUID>()
-            let pairs = Array(repeating: "(?,?)", count: photos.count).joined(separator: ",")
+            var identities: [Data: PhotoUID] = [:]
+            for uid in photos {
+                if let previous = identities.updateValue(uid, forKey: try photoKey(uid)), previous != uid {
+                    throw FaceStoreError.invalidFace
+                }
+            }
+            let values = Array(repeating: "(?)", count: identities.count).joined(separator: ",")
             try run(
                 """
-                WITH input(volume_id,node_id) AS (VALUES \(pairs))
-                SELECT \(Self.columns) FROM input JOIN face_photos USING(volume_id,node_id)
-                LEFT JOIN faces USING(volume_id,node_id)
+                WITH input(photo_key) AS (VALUES \(values))
+                SELECT \(Self.columns), face_photos.photo_key, photo_identity
+                FROM input JOIN face_photos USING(photo_key) LEFT JOIN faces USING(photo_key)
                 WHERE detector_revision=? AND model_identifier=? AND model_version=?;
-                """, photos.flatMap(Self.values) + Self.values(of: version)
+                """, identities.keys.map { .blob($0) } + Self.values(of: version)
             ) {
-                let uid = Self.uid($0, 2)
-                current.insert(uid)
+                guard let key = Self.blob($0, 5), let uid = identities[key] else { throw FaceStoreError.unavailable }
+                if !current.contains(uid), !damaged.contains(uid) {
+                    if markerUID($0, column: 6, key: key) == uid {
+                        current.insert(uid)
+                    } else {
+                        damaged.insert(uid)
+                    }
+                }
                 if sqlite3_column_type($0, 0) != SQLITE_NULL && member($0) == nil { damaged.insert(uid) }
             }
             return current.subtracting(damaged)
@@ -351,15 +427,24 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     /// Nil while sampling groups. A commit reports photos deferred because a face could not be verified.
-    package func writeBatch(_ analyses: [FaceAnalysis], version: FaceAnalysisVersion) throws -> [PhotoUID]? {
+    package func writeBatch(
+        _ analyses: [FaceAnalysis], version: FaceAnalysisVersion, in library: Set<PhotoUID>? = nil
+    ) throws -> [PhotoUID]? {
         try connection.withLock {
-            if groups?.version != version { groups = nil }
+            if groups?.version != version || groups?.library != library { groups = nil }
             var sample =
-                groups ?? Sample(version: version, value: FaceGroups(dimension: version.model.embeddingDimension))
+                groups
+                ?? Sample(
+                    version: version, library: library, value: FaceGroups(dimension: version.model.embeddingDimension))
             groups = nil
-            // Before starting a cold sample, check that at least one photo can take a new assignment.
-            let needsGroups = try analyses.contains {
-                try !$0.faces.isEmpty && (sample.cursor?.0 != .infinity || priorFaces($0.uid) != nil)
+            // Avoid sampling for a batch that was already refused on this call.
+            var refused = Set<PhotoUID>()
+            let needsGroups = try analyses.contains { item in
+                guard !item.faces.isEmpty else { return false }
+                if sample.cursor?.0 != .infinity { return true }
+                if try priorForAnalysis(item.uid) != nil { return true }
+                refused.insert(item.uid)
+                return false
             }
             if needsGroups, try !loadGroups(&sample) {
                 groups = sample
@@ -369,56 +454,113 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             var changesFaces = false
             try transaction {
                 for item in analyses {
-                    if let prior = try priorFaces(item.uid) {
-                        changesFaces = changesFaces || !prior.isEmpty || !item.faces.isEmpty
-                        try replace(item, prior: prior, version: version, groups: &sample.value)
-                    } else {
+                    guard !refused.contains(item.uid), let prior = try priorForAnalysis(item.uid) else {
                         deferred.append(item.uid)
+                        continue
                     }
+                    try replace(item, prior: prior, version: version, groups: &sample.value)
+                    changesFaces =
+                        changesFaces || !prior.active.isEmpty
+                        || !prior.retained.rows.isEmpty || !item.faces.isEmpty
                 }
+                try Task.checkCancellation()
             }
             groups = sample
-            if changesFaces, let observation = observingPeople, observation.revision.valid {
-                observation.revision.invalidate()
-                observation.changed()
-            }
+            if changesFaces { invalidateObservedPeople(notify: true) }
             return deferred
         }
     }
 
-    /// One removal batch. Names stay.
-    func removePhotos(_ uids: Set<PhotoUID>) throws {
-        try connection.withLock {
+    /// Keep a refusal pending even when this page safely removes other photos.
+    @discardableResult
+    func removePhotos(_ uids: Set<PhotoUID>) throws -> (changed: Bool, refused: Bool) {
+        guard !uids.isEmpty else { return (false, false) }
+        return try connection.withLock {
+            let before = sqlite3_total_changes64(connection.database)
+            var refused = false
             try transaction {
                 for uid in uids {
-                    try run("DELETE FROM faces WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
-                    try run("DELETE FROM face_photos WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
+                    guard let prior = try priorPhoto(uid) else {
+                        refused = true
+                        continue
+                    }
+                    guard !prior.active.isEmpty else {
+                        try run("DELETE FROM face_photos WHERE photo_key=?;", [.blob(prior.key)])
+                        continue
+                    }
+                    try saveRetained(
+                        RetainedPhoto(rows: prior.active.map(RetainedFace.init)), for: uid, key: prior.key)
+                    try run("DELETE FROM faces WHERE photo_key=?;", [.blob(prior.key)])
+                    try run("DELETE FROM face_photos WHERE photo_key=?;", [.blob(prior.key)])
                 }
             }
-            groups = nil
-            clearDirectoryCache()
+            let changed = sqlite3_total_changes64(connection.database) != before
+            if changed {
+                clearPeopleCache()
+                // FaceIndex publishes the change after this transaction.
+                invalidateObservedPeople()
+            }
+            return (changed, refused)
         }
+    }
+
+    func canAnalyze(_ uid: PhotoUID) throws -> Bool {
+        try connection.withLock { try priorForAnalysis(uid) != nil }
+    }
+
+    private func priorForAnalysis(_ uid: PhotoUID) throws -> PriorPhoto? {
+        guard let prior = try priorPhoto(uid) else { return nil }
+        // Replace can delete an unmatched old face by ID. None of the dormant IDs may be active.
+        for face in prior.retained.rows {
+            var occupied = false
+            try run("SELECT 1 FROM faces WHERE face_id=?", [.integer(face.id.rawValue)]) { _ in occupied = true }
+            if occupied { return nil }
+        }
+        return prior
     }
 
     /// Frees the groups that a pass keeps in memory.
     public func releaseMemory() {
-        connection.withLock {
-            groups = nil
-            clearDirectoryCache()
-        }
+        connection.withLock { clearPeopleCache() }
     }
 
-    private func priorFaces(_ uid: PhotoUID) throws -> [Member]? {
-        var old: [Member]? = []
-        try run("SELECT " + Self.columns + " FROM faces WHERE volume_id=? AND node_id=?", Self.values(of: uid)) {
-            if let row = member($0, requireIndex: false) { old?.append(row) } else { old = nil }
+    private func priorPhoto(_ uid: PhotoUID) throws -> PriorPhoto? {
+        let key = try photoKey(uid)
+        var prior: PriorPhoto? = PriorPhoto(key: key)
+        try run(
+            """
+            SELECT photo_identity,payload FROM (SELECT ? AS photo_key)
+            LEFT JOIN face_photos USING(photo_key) LEFT JOIN retained_faces USING(photo_key)
+            """, [.blob(key)]
+        ) {
+            if sqlite3_column_type($0, 0) != SQLITE_NULL, markerUID($0, column: 0, key: key) != uid {
+                prior = nil
+            } else if sqlite3_column_type($0, 1) != SQLITE_NULL {
+                if sqlite3_column_type($0, 0) == SQLITE_NULL, let (owner, retained) = openRetained($0, key: key),
+                    owner == uid
+                {
+                    prior?.retained = retained
+                } else {
+                    prior = nil
+                }
+            }
         }
-        return old
+        guard prior != nil else { return nil }
+        try run("SELECT " + Self.columns + " FROM faces WHERE photo_key=?", [.blob(key)]) {
+            guard prior != nil else { return }
+            if let row = member($0, requireIndex: false), row.face.uid == uid, prior?.retained.rows.isEmpty == true {
+                prior?.active.append(row)
+            } else {
+                prior = nil
+            }
+        }
+        return prior
     }
 
     private func replace(
-        _ analysis: FaceAnalysis, prior old: [Member], version: FaceAnalysisVersion, groups: inout FaceGroups
+        _ analysis: FaceAnalysis, prior: PriorPhoto, version: FaceAnalysisVersion, groups: inout FaceGroups
     ) throws {
+        let old = prior.active + prior.retained.rows.map { $0.member(in: analysis.uid) }
         let matches = analysis.faces.map { face in
             old.filter { $0.face.box.overlap(with: face.box) >= Self.sameFaceOverlap }
         }
@@ -453,9 +595,12 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                     decided: prior?.decided ?? false, quality: Double(face.quality),
                     embedding: MLFloat16Codec.encodeLittleEndian(vector)))
         }
+        let key = prior.key
+        if !prior.retained.rows.isEmpty { try saveRetained(RetainedPhoto(), for: analysis.uid, key: key) }
+        let identity = try cipher.seal(Self.encodeUID(analysis.uid), context: photoContext(key))
         try run(
             "INSERT OR REPLACE INTO face_photos VALUES(?,?,?,?,?);",
-            Self.values(of: analysis.uid) + Self.values(of: version))
+            [.blob(key), .blob(identity)] + Self.values(of: version))
     }
 
     /// Walk the quality index instead of sorting the entire library. Empty vectors are retained decisions only.
@@ -464,18 +609,19 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         var count = 0
         try run(
             """
-            SELECT \(Self.columns), detector_revision,model_identifier,model_version FROM faces
-            LEFT JOIN face_photos USING(volume_id,node_id) WHERE (quality,face_id)<(?,?)
+            SELECT \(Self.columns), detector_revision,model_identifier,model_version
+            FROM faces JOIN face_photos USING(photo_key) WHERE (quality,face_id)<(?,?)
             ORDER BY quality DESC,face_id DESC LIMIT 64
             """, [.real(quality), .integer(id)]
         ) {
             count += 1
-            sample.cursor = (sqlite3_column_double($0, 4), sqlite3_column_int64($0, 0))
-            guard sample.remaining > 0, let detector = sqlite3_column_text($0, 6),
+            sample.cursor = (sqlite3_column_double($0, 3), sqlite3_column_int64($0, 0))
+            guard sample.remaining > 0, let detector = sqlite3_column_text($0, 5),
                 String(cString: detector) == sample.version.detectorRevision,
-                String(cString: sqlite3_column_text($0, 7)) == sample.version.model.identifier,
-                sqlite3_column_int64($0, 8) == sample.version.model.version,
-                let row = member($0), row.embedding.count == 2 * sample.version.model.embeddingDimension,
+                String(cString: sqlite3_column_text($0, 6)) == sample.version.model.identifier,
+                sqlite3_column_int64($0, 7) == sample.version.model.version,
+                let row = member($0), sample.library?.contains(row.face.uid) != false,
+                row.embedding.count == 2 * sample.version.model.embeddingDimension,
                 sample.counts[row.person, default: 0] < Self.facesPerGroup
             else { return }
             sample.counts[row.person, default: 0] += 1
@@ -500,7 +646,9 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         var persons: [FacePersonID: EnteredPerson] = [:]
         var conditions: [String] = []
         if id != nil { conditions.append("person_id=?") }
-        if withFaces { conditions.append("EXISTS(SELECT 1 FROM faces WHERE faces.person_id=face_persons.person_id)") }
+        if withFaces {
+            conditions.append("EXISTS(SELECT 1 FROM faces WHERE faces.person_id=face_persons.person_id)")
+        }
         let clause = conditions.isEmpty ? "" : " WHERE " + conditions.joined(separator: " AND ")
         try run("SELECT person_id, details FROM face_persons" + clause, id.map { [.integer($0.rawValue)] } ?? []) {
             let (id, sealed) = (FacePersonID(rawValue: sqlite3_column_int64($0, 0)), Self.blob($0, 1))
@@ -591,7 +739,10 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     ) throws {
         var person = id?.rawValue ?? 0
         var face: Int64 = 0
-        let select = "SELECT \(Self.columns) FROM faces"
+        var scope = PeoplePhotoScope(library: library ?? [])
+        let marker = library == nil ? "" : ",photo_identity"
+        let source = library == nil ? "faces" : "faces LEFT JOIN face_photos USING(photo_key)"
+        let select = "SELECT \(Self.columns)\(marker) FROM \(source)"
         let samePerson = select + " WHERE person_id=?1 AND face_id>?2"
         // A noninteger group cannot advance the grouped cursor or serve as membership evidence.
         let range =
@@ -609,9 +760,10 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 count += 1
                 person = sqlite3_column_int64($0, 1)
                 face = sqlite3_column_int64($0, 0)
+                if library != nil, try !isInScope($0, keyColumn: 2, markerColumn: 5, scope: &scope) { return }
                 if let row = member($0) {
                     rows.append(row)
-                } else if library?.contains(Self.uid($0, 2)) == true {
+                } else if library != nil {
                     throw FaceStoreError.unavailable
                 }
             }
@@ -650,14 +802,14 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 try run(
                     """
                     SELECT \(Self.columns), model_identifier, model_version
-                    FROM faces JOIN face_photos USING(volume_id,node_id) WHERE face_id IN (\(placeholders));
+                    FROM faces JOIN face_photos USING(photo_key) WHERE face_id IN (\(placeholders));
                     """, covers.keys.map { .integer($0.rawValue) }
                 ) {
                     if let row = member($0), let (person, uid) = covers[row.face.id],
                         row.person == person, row.face.uid == uid, !row.embedding.isEmpty
                     {
                         result[person] = (
-                            String(cString: sqlite3_column_text($0, 6)), sqlite3_column_int64($0, 7), row.vector
+                            String(cString: sqlite3_column_text($0, 5)), sqlite3_column_int64($0, 6), row.vector
                         )
                     }
                 }
@@ -685,16 +837,16 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             try run(
                 """
                 SELECT \(Self.columns), details FROM faces LEFT JOIN face_persons USING(person_id)
-                WHERE volume_id=? AND node_id=?;
-                """, Self.values(of: uid)
+                WHERE photo_key=?;
+                """, [.blob(try photoKey(uid))]
             ) {
-                guard let row = member($0) else {
+                guard let row = member($0), row.face.uid == uid else {
                     if complete { throw FaceStoreError.unavailable }
                     return
                 }
                 let id = row.person
                 var details = FacePersonDetails()
-                if let sealed = Self.blob($0, 6) {
+                if let sealed = Self.blob($0, 5) {
                     guard let value = openDetails(sealed, of: id) else {
                         if complete { throw FaceStoreError.unavailable }
                         return
@@ -713,6 +865,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         guard !library.isEmpty else { return [] }
         let entered = try connection.withLock { try enteredPersons(withFaces: true) }
         let limit = PeopleSearchToken.suggestionLimit
+        var scope = PeoplePhotoScope(library: library)
         var matches: [(id: FacePersonID, name: String, coverID: FaceID?)] = []
         for (id, person) in entered {
             try Task.checkCancellation()
@@ -720,6 +873,10 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 query.isEmpty || name.localizedStandardContains(query)
                     || details.contact?.nickname?.localizedStandardContains(query) == true
             else { continue }
+            let eligible = try connection.withLock {
+                try !scopedFaceIDs("person_id", id.rawValue, limit: 1, scope: &scope).isEmpty
+            }
+            guard eligible else { continue }
             let position =
                 matches.firstIndex {
                     let order = name.localizedStandardCompare($0.name)
@@ -732,20 +889,23 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         var result: [PeopleSearchToken] = []
         for (id, name, coverID) in matches {
             try Task.checkCancellation()
-            var cover: StoredFace?
-            if let coverID {
-                cover = try connection.withLock {
-                    try member(coverID).flatMap { row in
-                        row.person == id && library.contains(row.face.uid) ? row.face : nil
+            do {
+                let cover = try connection.withLock { () throws -> StoredFace? in
+                    if let coverID,
+                        try !scopedFaceIDs("face_id", coverID.rawValue, limit: 1, scope: &scope).isEmpty,
+                        let row = try member(coverID), row.person == id, library.contains(row.face.uid)
+                    {
+                        return row.face
                     }
-                }
-            }
-            if cover == nil {
-                var quality = -Double.infinity
-                try connection.withLock {
+
+                    let ids = try scopedFaceIDs("person_id", id.rawValue, limit: limit, scope: &scope)
+                    guard !ids.isEmpty else { return nil }
+                    let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+                    var cover: StoredFace?
+                    var quality = -Double.infinity
                     try run(
-                        "SELECT \(Self.columns) FROM faces WHERE person_id=? ORDER BY face_id LIMIT ?",
-                        [.integer(id.rawValue), .integer(Int64(limit))]
+                        "SELECT \(Self.columns) FROM faces WHERE face_id IN (\(placeholders)) ORDER BY face_id",
+                        ids.map(Value.integer)
                     ) {
                         guard let row = member($0), row.quality > quality, library.contains(row.face.uid) else {
                             return
@@ -753,11 +913,31 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                         cover = row.face
                         quality = row.quality
                     }
+                    return cover
                 }
+                if let cover { result.append(.init(id: id, name: name, cover: cover)) }
+            } catch FaceStoreError.unavailable where !result.isEmpty {
+                break
             }
-            if let cover { result.append(.init(id: id, name: name, cover: cover)) }
         }
         return result
+    }
+
+    /// Collect visible IDs using only analysis markers. Ineligible rows never spend the portrait budget.
+    private func scopedFaceIDs(
+        _ column: String, _ id: Int64, limit: Int, scope: inout PeoplePhotoScope
+    ) throws -> [Int64] {
+        var ids: [Int64] = []
+        try run(
+            "SELECT face_id,faces.photo_key,photo_identity FROM faces LEFT JOIN face_photos USING(photo_key) WHERE \(column)=? ORDER BY face_id",
+            [.integer(id)], until: { ids.count == limit },
+            row: {
+                try Task.checkCancellation()
+                if try isInScope($0, keyColumn: 1, markerColumn: 2, scope: &scope) {
+                    ids.append(sqlite3_column_int64($0, 0))
+                }
+            })
+        return ids
     }
 
     /// Find a person when every search word starts a word in their name or nickname.
@@ -836,7 +1016,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             return try merge(people, winner: winner, choices: choices, in: library, progress: progress, draft: draft)
         case .undo(let correction):
             guard correction.canUndo else { throw FaceStoreError.unavailable }
-            try undo(correction, in: library)
+            try undo(correction)
         }
         return nil
     }
@@ -995,8 +1175,14 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 cursor = id
                 guard let row = member(statement, requireIndex: false) else {
                     hasUnreadable = true
-                    let uid = Self.uid(statement, 2)
-                    if library.contains(uid), people.contains(where: { $0.members[FaceID(rawValue: id)] == uid }) {
+                    if let key = Self.blob(statement, 2),
+                        try people.contains(where: {
+                            guard let uid = $0.members[FaceID(rawValue: id)], library.contains(uid) else {
+                                return false
+                            }
+                            return try photoKey(uid) == key
+                        })
+                    {
                         encountered += 1
                     }
                     return
@@ -1046,9 +1232,11 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             }
             result.details = try PersonMergeProposal(people, draft: draft).resolved(choosing: choices)
             let hasUnreadable = try mergeAssignments(people, in: library, progress: progress, change: &change)
+            let hasUnreadableRetained = try mergeRetained(
+                Set(people.map(\.id)), progress: progress, change: &change)
             try write(result, of: winner)
             change.restoresCachedMembers = true
-            if !hasUnreadable {
+            if !hasUnreadable && !hasUnreadableRetained {
                 for person in people where person.id != winner { try save(Original(), for: person.id) }
             }
             try Self.checkMergeCancellation(progress)
@@ -1112,14 +1300,14 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             if repairIndex { try save(row) }
             return
         }
-        change.prior[row.face.id] = (row.person, row.decided)
+        change.prior[row.face.id] = (row.face.uid, row.person, row.decided)
         var updated = row
         updated.person = person
         updated.decided = true
         try save(updated)
     }
 
-    private func undo(_ change: PersonCorrection, in library: Set<PhotoUID>) throws {
+    private func undo(_ change: PersonCorrection) throws {
         try connection.withLock {
             guard lastEdit === change.lease else { throw FaceStoreError.unavailable }
             groups = nil
@@ -1129,17 +1317,29 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                     guard current.row.sealed != nil || (change.restoresCachedMembers && person != change.person)
                     else { throw FaceStoreError.changed }
                 }
-                for (person, row) in change.originals { try save(row, for: person) }
-                for (id, prior) in change.prior {
-                    guard var row = try member(id),
-                        change.restoresCachedMembers || library.contains(row.face.uid)
-                    else { continue }
-                    (row.person, row.decided) = prior
-                    try save(row)
+                for (uid, edits) in Dictionary(grouping: change.prior, by: { $0.value.uid }) {
+                    let key = try photoKey(uid)
+                    var saved = try retainedPhoto(for: uid, key: key)
+                    var edited = false
+                    for (id, prior) in edits {
+                        if var row = try member(id) {
+                            guard row.face.uid == uid else { throw FaceStoreError.unavailable }
+                            (row.person, row.decided) = (prior.person, prior.decided)
+                            try save(row)
+                        } else if let index = saved?.rows.firstIndex(where: { $0.id == id }) {
+                            saved?.rows[index].person = prior.person.rawValue
+                            saved?.rows[index].decided = prior.decided
+                            edited = true
+                        }
+                    }
+                    if let saved, edited {
+                        try saveRetained(saved, for: uid, key: key)
+                    }
                 }
+                for (person, row) in change.originals { try save(row, for: person) }
             }
             lastEdit = nil
-            clearDirectoryCache()
+            clearPeopleCache()
         }
     }
 
@@ -1150,8 +1350,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         try connection.withLock {
             try transaction { try body(&change) }
             if !change.originals.isEmpty || !change.prior.isEmpty {
-                groups = nil
-                clearDirectoryCache()
+                clearPeopleCache()
                 lastEdit = change.lease
             } else {
                 change.lease.invalidate()
@@ -1160,11 +1359,157 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return change
     }
 
+    // MARK: - Retained decisions
+
+    private func openRetained(_ statement: OpaquePointer, key: Data) -> (PhotoUID, RetainedPhoto)? {
+        guard let payload = Self.blob(statement, 1),
+            let decoded = openIdentity(payload, context: photoContext(key, namespace: "retained-faces")),
+            let photo = try? JSONDecoder().decode(RetainedPhoto.self, from: decoded.data.dropFirst(decoded.offset)),
+            !photo.rows.isEmpty, Set(photo.rows.map(\.id)).count == photo.rows.count
+        else { return nil }
+        return (decoded.uid, photo)
+    }
+
+    /// A missing record has no dormant rows. An unverified record cannot authorize an edit.
+    private func retainedPhoto(for uid: PhotoUID, key: Data) throws -> RetainedPhoto? {
+        var result: RetainedPhoto?
+        try run("SELECT photo_key,payload FROM retained_faces WHERE photo_key=?", [.blob(key)]) {
+            guard let (owner, record) = openRetained($0, key: key), owner == uid else {
+                throw FaceStoreError.unavailable
+            }
+            result = record
+        }
+        return result
+    }
+
+    private func saveRetained(_ photo: RetainedPhoto, for uid: PhotoUID, key: Data) throws {
+        guard photo.hasManualAssignment else {
+            try run("DELETE FROM retained_faces WHERE photo_key=?", [.blob(key)])
+            return
+        }
+        var content = Self.encodeUID(uid)
+        try content.append(JSONEncoder().encode(photo))
+        let sealed = try cipher.seal(content, context: photoContext(key, namespace: "retained-faces"))
+        try run("INSERT OR REPLACE INTO retained_faces VALUES(?,?)", [.blob(key), .blob(sealed)])
+    }
+
+    /// An unreadable snapshot can refer to any group, so keep the losing groups' details in that case.
+    private func mergeRetained(
+        _ participants: Set<FacePersonID>, progress: Progress?, change: inout PersonCorrection
+    ) throws -> Bool {
+        var cursor: Data?
+        var count = 0
+        var hasUnreadable = false
+        repeat {
+            let after = cursor == nil ? "" : " WHERE photo_key>?"
+            let parameters = (cursor.map { [Value.blob($0)] } ?? []) + [.integer(Int64(Self.facesPerPage))]
+            var updates: [(key: Data, uid: PhotoUID, photo: RetainedPhoto)] = []
+            count = 0
+            try run("SELECT photo_key,payload FROM retained_faces\(after) ORDER BY photo_key LIMIT ?", parameters) {
+                try Self.checkMergeCancellation(progress)
+                guard let key = Self.blob($0, 0) else { throw FaceStoreError.unavailable }
+                cursor = key
+                count += 1
+                guard let (uid, saved) = openRetained($0, key: key) else {
+                    hasUnreadable = true
+                    return
+                }
+                var photo = saved
+                var edited = false
+                for index in photo.rows.indices {
+                    let row = photo.rows[index]
+                    let person = FacePersonID(rawValue: row.person)
+                    guard participants.contains(person), person != change.person || !row.decided else { continue }
+                    guard change.prior.updateValue((uid, person, row.decided), forKey: row.id) == nil else {
+                        throw FaceStoreError.unavailable
+                    }
+                    photo.rows[index].person = change.person.rawValue
+                    photo.rows[index].decided = true
+                    edited = true
+                }
+                if edited { updates.append((key, uid, photo)) }
+            }
+            for (key, uid, photo) in updates {
+                try Self.checkMergeCancellation(progress)
+                try saveRetained(photo, for: uid, key: key)
+            }
+        } while count == Self.facesPerPage
+        return hasUnreadable
+    }
+
     // MARK: - Sealing
 
-    private func context(_ uid: PhotoUID, _ id: FaceID) -> MLDerivedDataCipherContext {
+    private func photoContext(_ key: Data, namespace: String = "face-photo-identity") -> MLDerivedDataCipherContext {
         MLDerivedDataCipherContext(
-            accountIdentifier: accountIdentifier, uid: uid, artifactNamespace: "face-\(id.rawValue)")
+            accountIdentifier: accountIdentifier, uid: PhotoUID(volumeID: "", nodeID: key.base64EncodedString()),
+            artifactNamespace: namespace)
+    }
+
+    private func faceContext(_ key: Data, _ id: FaceID) -> MLDerivedDataCipherContext {
+        photoContext(key, namespace: "face-\(id.rawValue)")
+    }
+
+    private func photoKey(_ uid: PhotoUID) throws -> Data {
+        try cipher.tokenDigest(
+            normalizedToken: Self.encodeUID(uid).base64EncodedString(),
+            accountIdentifier: accountIdentifier, artifactNamespace: "face-photo-lookup")
+    }
+
+    private static func encodeUID(_ uid: PhotoUID) -> Data {
+        var data = Data()
+        for field in [uid.volumeID, uid.nodeID] {
+            withUnsafeBytes(of: UInt64(field.utf8.count).littleEndian) { data.append(contentsOf: $0) }
+            data.append(contentsOf: field.utf8)
+        }
+        return data
+    }
+
+    private func openIdentity(
+        _ sealed: Data, context: MLDerivedDataCipherContext
+    ) -> (uid: PhotoUID, offset: Int, data: Data)? {
+        guard let data = try? cipher.open(sealed, context: context) else { return nil }
+        var offset = 0
+        let uid: PhotoUID? = data.withUnsafeBytes { bytes in
+            func string() -> String? {
+                guard bytes.count - offset >= MemoryLayout<UInt64>.size else { return nil }
+                let raw = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+                offset += MemoryLayout<UInt64>.size
+                guard let length = Int(exactly: raw), length <= bytes.count - offset else { return nil }
+                let end = offset + length
+                let result = String(bytes: bytes[offset..<end], encoding: .utf8)
+                offset = end
+                return result
+            }
+            guard let volume = string(), let node = string() else { return nil }
+            return PhotoUID(volumeID: volume, nodeID: node)
+        }
+        guard let uid else { return nil }
+        return (uid, offset, data)
+    }
+
+    private struct PeoplePhotoScope {
+        let library: Set<PhotoUID>
+        var keys: Set<Data>?
+    }
+
+    /// For a large library, resolve only the markers visited by this read. A small scope or an unverified
+    /// marker can use the library's opaque keys directly.
+    private func isInScope(
+        _ statement: OpaquePointer, keyColumn: Int32, markerColumn: Int32, scope: inout PeoplePhotoScope
+    ) throws -> Bool {
+        guard let key = Self.blob(statement, keyColumn) else { throw FaceStoreError.unavailable }
+        if scope.keys == nil {
+            if scope.library.count > PeopleSearchToken.suggestionLimit,
+                let uid = markerUID(statement, column: markerColumn, key: key)
+            {
+                return scope.library.contains(uid)
+            }
+            scope.keys = try scope.library.reduce(into: Set<Data>()) { keys, uid in
+                try Task.checkCancellation()
+                keys.insert(try photoKey(uid))
+            }
+        }
+        return scope.keys?.contains(key) == true
     }
 
     private func context(of person: FacePersonID) -> MLDerivedDataCipherContext {
@@ -1176,21 +1521,23 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     /// The indexed person is only a lookup aid. Bind the sealed assignment to this account, photo and face.
     private func save(_ row: Member) throws {
         let face = row.face
-        var data = Data()
+        let key = try photoKey(face.uid)
+        var data = Self.encodeUID(face.uid)
         for side in [face.box.x, face.box.y, face.box.width, face.box.height] {
             withUnsafeBytes(of: side.bitPattern.littleEndian) { data.append(contentsOf: $0) }
         }
         withUnsafeBytes(of: row.person.rawValue.littleEndian) { data.append(contentsOf: $0) }
         data.append(row.decided ? 1 : 0)
         data.append(row.embedding)
-        let sealed = try cipher.seal(data, context: context(face.uid, face.id))
+        let sealed = try cipher.seal(data, context: faceContext(key, face.id))
         try run(
             """
-            INSERT INTO faces VALUES(?,?,?,?,?,?) ON CONFLICT(face_id) DO UPDATE SET
+            INSERT INTO faces VALUES(?,?,?,?,?) ON CONFLICT(face_id) DO UPDATE SET
             person_id=excluded.person_id,quality=excluded.quality,payload=excluded.payload
-            WHERE volume_id=excluded.volume_id AND node_id=excluded.node_id
+            WHERE photo_key=excluded.photo_key
             """,
-            [.integer(face.id.rawValue)] + Self.values(of: face.uid) + [
+            [
+                .integer(face.id.rawValue), .blob(key),
                 .integer(row.person.rawValue), .real(row.quality), .blob(sealed),
             ])
         guard sqlite3_changes(connection.database) == 1 else { throw FaceStoreError.invalidFace }
@@ -1213,28 +1560,31 @@ package final class SQLiteFaceStore: @unchecked Sendable {
 
     /// The only membership reader. An unreadable row supplies neither a match nor identity evidence.
     private func member(_ statement: OpaquePointer, requireIndex: Bool = true) -> Member? {
-        let uid = Self.uid(statement, 2)
         let id = FaceID(rawValue: sqlite3_column_int64(statement, 0))
-        guard let sealed = Self.blob(statement, 5),
-            let data = try? cipher.open(sealed, context: context(uid, id)), data.count >= 41,
-            data.count % 2 == 1, data[40] <= 1
+        guard let key = Self.blob(statement, 2), let sealed = Self.blob(statement, 4),
+            let decoded = openIdentity(sealed, context: faceContext(key, id)),
+            decoded.data.count - decoded.offset >= 41, (decoded.data.count - decoded.offset) % 2 == 1
         else {
             PhotoDiagnostics.shared.increment("ml.faces.unreadable")
             return nil
         }
-        return data.withUnsafeBytes { bytes in
+        return decoded.data.withUnsafeBytes { bytes in
+            let start = decoded.offset
+            guard bytes[start + 40] <= 1 else { return nil }
             let person = FacePersonID(
-                rawValue: Int64(littleEndian: bytes.loadUnaligned(fromByteOffset: 32, as: Int64.self)))
+                rawValue: Int64(littleEndian: bytes.loadUnaligned(fromByteOffset: start + 32, as: Int64.self)))
             guard !requireIndex || Self.index(statement, agreesWith: person) else { return nil }
             let sides = (0..<4).map {
-                Double(bitPattern: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self)))
+                Double(
+                    bitPattern: UInt64(
+                        littleEndian: bytes.loadUnaligned(fromByteOffset: start + $0 * 8, as: UInt64.self)))
             }
             guard let box = try? MLNormalizedRect(x: sides[0], y: sides[1], width: sides[2], height: sides[3]) else {
                 return nil
             }
             return Member(
-                face: StoredFace(id: id, uid: uid, box: box), person: person, decided: data[40] == 1,
-                quality: sqlite3_column_double(statement, 4), embedding: data.dropFirst(41))
+                face: StoredFace(id: id, uid: decoded.uid, box: box), person: person, decided: bytes[start + 40] == 1,
+                quality: sqlite3_column_double(statement, 3), embedding: decoded.data.dropFirst(start + 41))
         }
     }
 
@@ -1251,8 +1601,6 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         case text(String)
         case blob(Data?)
     }
-
-    private static func values(of uid: PhotoUID) -> [Value] { [.text(uid.volumeID), .text(uid.nodeID)] }
 
     private static func values(of version: FaceAnalysisVersion) -> [Value] {
         [.text(version.detectorRevision), .text(version.model.identifier), .integer(Int64(version.model.version))]
@@ -1277,8 +1625,14 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         }
     }
 
-    /// Call inside `withLock`. Runs one statement to its end and calls `row` for each result row.
+    /// Call inside `withLock`. Reads rows until the statement ends or the caller has enough.
     private func run(_ sql: String, _ values: [Value] = [], row: (OpaquePointer) throws -> Void = { _ in }) throws {
+        try run(sql, values, until: { false }, row: row)
+    }
+
+    private func run(
+        _ sql: String, _ values: [Value], until complete: () -> Bool, row: (OpaquePointer) throws -> Void
+    ) throws {
         guard let statement = connection.prepare(sql) else { throw FaceStoreError.unavailable }
         defer { sqlite3_finalize(statement) }
         for (offset, value) in values.enumerated() {
@@ -1295,19 +1649,13 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         var step = sqlite3_step(statement)
         while step == SQLITE_ROW {
             try row(statement)
+            if complete() { return }
             step = sqlite3_step(statement)
         }
         guard connection.requireOperationalRecordingSQLiteError(step == SQLITE_DONE) else {
             if step & 0xFF == SQLITE_FULL { throw POSIXError(.ENOSPC) }
             throw FaceStoreError.unavailable
         }
-    }
-
-    /// Reads a photo ID from two columns that start at `column`.
-    private static func uid(_ statement: OpaquePointer, _ column: Int32) -> PhotoUID {
-        PhotoUID(
-            volumeID: String(cString: sqlite3_column_text(statement, column)),
-            nodeID: String(cString: sqlite3_column_text(statement, column + 1)))
     }
 
     private static func blob(_ statement: OpaquePointer, _ column: Int32) -> Data? {

@@ -7,7 +7,7 @@ import PhotosCore
 public enum BackgroundThumbnailDecodeResult: Sendable {
     case decoded(DecodedThumbnail)
     case missing
-    case undecodable
+    case undecodable(version: String?)
 }
 
 public struct ThumbnailFeedCoreConfiguration: Sendable, Equatable {
@@ -803,6 +803,12 @@ public actor ThumbnailFeedCore {
         return isCurrent() ? isCurrent : nil
     }
 
+    package nonisolated func analysisThumbnailPreviewVersion(for uid: PhotoUID) -> String? {
+        guard let isCurrent = analysisThumbnailLease(for: uid) else { return nil }
+        let version = cache.diskPreviewVersion(for: uid)
+        return isCurrent() ? version : nil
+    }
+
     /// Cache-only decode for low-priority consumers such as local ML indexing. The result tells a thumbnail that may
     /// still arrive from bytes that are present but cannot be decoded. With `pixels`, the thumbnail always decodes at
     /// that size and skips the decoded tier.
@@ -812,15 +818,20 @@ public actor ThumbnailFeedCore {
     /// LRU or emit redraw callbacks. A miss never starts a network request; the caller can retry
     /// after the normal thumbnail crawl has populated the encrypted disk tier.
     public nonisolated func backgroundThumbnailDecodeResult(
-        for uid: PhotoUID, pixels: CGFloat? = nil
+        for uid: PhotoUID, pixels: CGFloat? = nil, identifyRejectedPreview: Bool = false
     ) async -> BackgroundThumbnailDecodeResult {
         let cache = self.cache
         let maxPixels = pixels ?? configuration.targetPixels
         return await backgroundThumbnailDecodeResult(for: uid, readsDecodedTier: pixels == nil) { uid in
-            guard let data = cache.diskData(for: uid) else { return (false, nil) }
+            guard let data = cache.diskData(for: uid) else { return .missing }
             // The read and decrypt are done; a cancelled reader skips the downsample.
             guard !Task.isCancelled else { return nil }
-            return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
+            if let image = ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels) { return .decoded(image) }
+            // An opted-in version must identify the same bytes that failed to decode.
+            guard identifyRejectedPreview, let version = cache.diskPreviewVersion(for: uid),
+                cache.diskData(for: uid) == data, cache.diskPreviewVersion(for: uid) == version
+            else { return .undecodable(version: nil) }
+            return .undecodable(version: version)
         }
     }
 
@@ -828,30 +839,29 @@ public actor ThumbnailFeedCore {
     /// task was cancelled before it finished: a cancelled reader gets `.missing` and records nothing about the disk.
     package nonisolated func backgroundThumbnailDecodeResult(
         for uid: PhotoUID, readsDecodedTier: Bool = true,
-        readDisk: @escaping @Sendable (PhotoUID) -> (dataPresent: Bool, image: DecodedThumbnail?)?
+        readDisk: @escaping @Sendable (PhotoUID) -> BackgroundThumbnailDecodeResult?
     ) async -> BackgroundThumbnailDecodeResult {
         guard readAllowed(uid) else { return .missing }
         let cache = self.cache
         let generation = cache.captureWriterGeneration()
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
-            decoded.removeAll()
-            return .missing
-        }
-        guard readAllowed(uid) else { return .missing }
-        if readsDecodedTier, let image = decoded.image(for: uid) {
+        func canRead() -> Bool {
             guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
                 decoded.removeAll()
-                return .missing
+                return false
             }
-            guard readAllowed(uid) else { return .missing }
-            return .decoded(image)
+            return readAllowed(uid)
+        }
+
+        guard canRead() else { return .missing }
+        if readsDecodedTier, let image = decoded.image(for: uid) {
+            return canRead() ? .decoded(image) : .missing
         }
 
         guard !Task.isCancelled else { return .missing }
         // The handler is in place before the read starts, and a cancel that arrives first still stops the read.
-        let reader = CancellableReadBox<(dataPresent: Bool, image: DecodedThumbnail?)?>()
+        let reader = CancellableReadBox<BackgroundThumbnailDecodeResult?>()
         let answer = await withTaskCancellationHandler {
-            let read = Task.detached(priority: .utility) { () -> (dataPresent: Bool, image: DecodedThumbnail?)? in
+            let read = Task.detached(priority: .utility) { () -> BackgroundThumbnailDecodeResult? in
                 guard !Task.isCancelled else { return nil }
                 return readDisk(uid)
             }
@@ -860,51 +870,13 @@ public actor ThumbnailFeedCore {
         } onCancel: {
             reader.cancel()
         }
-        guard let result = answer else { return .missing }
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
-            decoded.removeAll()
-            return .missing
-        }
-        guard readAllowed(uid) else { return .missing }
-        guard result.dataPresent else {
-            guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
-                decoded.removeAll()
-                return .missing
-            }
-            guard readAllowed(uid) else { return .missing }
+        guard let result = answer, canRead() else { return .missing }
+        if case .missing = result {
             diskPresence.set(uid, present: false)
-            guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
-                decoded.removeAll()
-                return .missing
-            }
-            guard readAllowed(uid) else { return .missing }
-            return .missing
+        } else {
+            diskPresence.set(uid, present: true)
         }
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
-            decoded.removeAll()
-            return .missing
-        }
-        guard readAllowed(uid) else { return .missing }
-        diskPresence.set(uid, present: true)
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
-            decoded.removeAll()
-            return .missing
-        }
-        guard readAllowed(uid) else { return .missing }
-        guard let image = result.image else {
-            guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
-                decoded.removeAll()
-                return .missing
-            }
-            guard readAllowed(uid) else { return .missing }
-            return .undecodable
-        }
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
-            decoded.removeAll()
-            return .missing
-        }
-        guard readAllowed(uid) else { return .missing }
-        return .decoded(image)
+        return canRead() ? result : .missing
     }
 
     public nonisolated func memoryDecoded(for uid: PhotoUID, access: VisibleThumbnailAccess? = nil) -> DecodedThumbnail?

@@ -1033,6 +1033,7 @@ private actor SQLiteRecordingExecutor: MLDerivedPipelineExecutor {
 
 struct TestDerivedCipher: MLDerivedDataCipher {
     @TaskLocal static var didSeal: (@Sendable (MLDerivedDataCipherContext) -> Void)?
+    @TaskLocal static var beforeOpen: (@Sendable () throws -> Void)?
     let key: UInt8
     private let scopeTokenDigests: Bool
 
@@ -1047,6 +1048,7 @@ struct TestDerivedCipher: MLDerivedDataCipher {
     }
 
     func open(_ ciphertext: Data, context: MLDerivedDataCipherContext) throws -> Data {
+        try Self.beforeOpen?()
         let tag = contextTag(context)
         guard ciphertext.starts(with: tag) else { throw TestDerivedCipherError.wrongContext }
         return Data(ciphertext.dropFirst(tag.count).map { $0 ^ key }.reversed())

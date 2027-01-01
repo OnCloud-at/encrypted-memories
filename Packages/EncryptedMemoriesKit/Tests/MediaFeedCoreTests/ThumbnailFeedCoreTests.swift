@@ -4791,7 +4791,7 @@ struct ThumbnailFeedCoreTests {
         #expect(feed.memoryDecoded(for: uid) != nil)  // the off-render warm fills the RAM tier
     }
 
-    @Test func backgroundCachedDecodeNeverStartsNetworkWork() async {
+    @Test func backgroundCachedDecodeNeverStartsNetworkWork() async throws {
         let present = Self.uid("background-cache-hit")
         let missing = Self.uid("background-cache-miss")
         let cache = Self.cache("background-cache")
@@ -4804,6 +4804,27 @@ struct ThumbnailFeedCoreTests {
         #expect(decoded?.pixelHeight == 8)
         #expect(feed.memoryDecoded(for: present) == nil)
         #expect(await Self.backgroundDecoded(feed, missing) == nil)
+
+        cache.storeToDisk(Data("invalid preview".utf8), for: present)
+        guard case .undecodable(let ordinary) = await feed.backgroundThumbnailDecodeResult(for: present, pixels: 16)
+        else {
+            Issue.record("The ordinary sized reader must report an undecodable cache entry")
+            return
+        }
+        #expect(ordinary == nil, "a caller requesting a size alone does not identify rejected previews")
+        guard
+            case .undecodable(let rejected) = await feed.backgroundThumbnailDecodeResult(
+                for: present, pixels: 16, identifyRejectedPreview: true)
+        else {
+            Issue.record("The rejected cached bytes must supply a preview version")
+            return
+        }
+        let version = try #require(rejected)
+        #expect(feed.analysisThumbnailPreviewVersion(for: present) == version)
+        cache.storeToDisk(Self.pngData(width: 12, height: 24), for: present)
+        let replacement = try #require(feed.analysisThumbnailPreviewVersion(for: present))
+        #expect(replacement != version)
+        #expect(await Self.backgroundDecoded(feed, present)?.pixelHeight == 16)
         #expect(await loader.requestCount() == 0)
     }
 
@@ -4819,7 +4840,7 @@ struct ThumbnailFeedCoreTests {
             await gate.wait()
             return await feed.backgroundThumbnailDecodeResult(for: uid) { _ in
                 reads.increment()
-                return (true, nil)
+                return .undecodable(version: nil)
             }
         }
         cancelled.cancel()
@@ -4858,7 +4879,7 @@ struct ThumbnailFeedCoreTests {
                     readerSawCancel.set()
                     return nil
                 }
-                return (true, nil)
+                return .undecodable(version: nil)
             }
         }
         cancelCaller.set { decode.cancel() }

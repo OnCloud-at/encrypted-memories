@@ -20,8 +20,14 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
 
     public func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
         try await check()
-        switch await feed.backgroundThumbnailDecodeResult(for: uid, pixels: Self.imagePixels) {
-        case .missing, .undecodable: return nil
+        switch await feed.backgroundThumbnailDecodeResult(
+            for: uid, pixels: Self.imagePixels, identifyRejectedPreview: true)
+        {
+        case .missing: return nil
+        case .undecodable(let version):
+            try await check()
+            guard let version else { return nil }
+            throw FacePreviewFailure.undecodable(version: version)
         case .decoded(let thumbnail):
             var faces: [DetectedFace] = []
             for face in try await AppleFaceFinder.faces(in: thumbnail.image, check: check) {
@@ -33,6 +39,10 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
             }
             return faces
         }
+    }
+
+    public func previewHasChanged(for uid: PhotoUID, since version: String) -> Bool {
+        feed.analysisThumbnailPreviewVersion(for: uid).map { $0 != version } ?? false
     }
 
     public func releaseMemory() async { await embedder.releaseModel() }
