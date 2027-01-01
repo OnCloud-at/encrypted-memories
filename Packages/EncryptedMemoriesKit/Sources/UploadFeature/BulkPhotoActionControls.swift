@@ -160,7 +160,11 @@ struct BulkPhotoActivity: View {
                     Text(outcome(completed: summary.completed, total: summary.total, stayed: summary.stayed))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("backup.bulk.result")
-                    Text(detail).font(.caption)
+                    if summary.originalUnavailable {
+                        Text(L10n.string("backup.issue_source_unavailable")).font(.caption)
+                    } else if action != .backUpAgain || summary.total > 1 {
+                        Text(detail).font(.caption)
+                    }
                     Button(L10n.string("action.ok")) { runner.dismissSummary() }
                         .accessibilityLabel(L10n.string("backup.bulk_dismiss_result"))
                         .accessibilityIdentifier("backup.bulk.dismissResult")
