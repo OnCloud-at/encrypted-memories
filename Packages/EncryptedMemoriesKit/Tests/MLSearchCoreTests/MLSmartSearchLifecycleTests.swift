@@ -3936,16 +3936,17 @@ import Vision
         let library = TimelineSnapshot(orderedItems: photos)
         let controller = MLSmartSearchController(lifecycle: harness.lifecycle)
         let attempts = CommitCounter()
+        let checkAdmission: @Sendable (() -> Bool) -> Bool = { check in
+            guard attempts.value < interruptions else { return check() }
+            attempts.increment()
+            runtime.update { $0.memoryPressure = .critical }
+            defer { runtime.update { $0.memoryPressure = .normal } }
+            let admitted = check()
+            #expect(!admitted)
+            return admitted
+        }
         func lookup() async throws -> [PhotoUID] {
-            try await InMemoryMLIndexStore.$checkVectorAdmission.withValue({ check in
-                guard attempts.value < interruptions else { return check() }
-                attempts.increment()
-                runtime.update { $0.memoryPressure = .critical }
-                defer { runtime.update { $0.memoryPressure = .normal } }
-                let admitted = check()
-                #expect(!admitted)
-                return admitted
-            }) {
+            try await InMemoryMLIndexStore.$checkVectorAdmission.withValue(checkAdmission) {
                 try await controller.similarPhotoUIDs(to: source, in: library)
             }
         }
