@@ -72,6 +72,12 @@ public struct ConnectionLossWait: Sendable {
             && (snapshot.network.isOffline || snapshot.restoredConnections != token.returns)
     }
 
+    /// Publishes an interruption only when the network changed since the attached video was prepared.
+    public func playbackFailure(for uid: PhotoUID, after token: RestorationToken?) -> PublishedFailure? {
+        guard let token, isOfflineOrRestored(since: token) else { return nil }
+        return PublishedFailure(uid: uid, after: token)
+    }
+
     /// Waits for a return since a failed visible read began. The owner cancels the wait when the read is no longer shown.
     public func waitForRestoration(after token: RestorationToken) async -> Bool {
         for await snapshot in state.updates() {

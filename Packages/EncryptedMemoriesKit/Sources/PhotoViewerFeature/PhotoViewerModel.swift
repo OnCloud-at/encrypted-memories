@@ -207,7 +207,7 @@ public final class PhotoViewerModel {
         self.sessionCache = originalsCache ?? previewCache
         self.sessionLease = (originalsCache ?? previewCache)?.captureSessionLease()
         Self.prepareFullImageCache(cache: self.sessionCache, lease: self.sessionLease)
-        self.video = VideoPlaybackController(recoverOnReconnect: true) { event in
+        self.video = VideoPlaybackController { event in
             PhotoDiagnostics.shared.emit(event.name, event.fields, throttleSeconds: event.throttleSeconds)
         }
     }
@@ -684,7 +684,7 @@ public final class PhotoViewerModel {
         if !keepingSeries || isLoadingBurst { loadBurstGroupIfNeeded(for: item) }
     }
 
-    private func loadDisplayedItem(_ item: PhotoItem) {
+    private func loadDisplayedItem(_ item: PhotoItem, autoplay: Bool = true) {
         visibleThumbnail?.select(item.uid)
         originalLoadGeneration &+= 1
         cancelPageLoads()
@@ -760,7 +760,7 @@ public final class PhotoViewerModel {
             }
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return }
 
-            await self.resolveMedia(for: item, needsDisplayFallback: !hasDisplayPreview)
+            await self.resolveMedia(for: item, needsDisplayFallback: !hasDisplayPreview, autoplay: autoplay)
         }
     }
 
@@ -815,12 +815,12 @@ public final class PhotoViewerModel {
     /// Selects the media path after resolving the item's actual type. The SDK does not always expose a useful
     /// MIME type, so the streaming probe performs a lightweight metadata check and rejects images before key
     /// setup. Videos then use byte-range streaming while images continue through the original-data path.
-    private func resolveMedia(for item: PhotoItem, needsDisplayFallback: Bool) async {
-        let reconnectAfter = item.isVideo ? ConnectionLossWait.shared.restorationToken(for: item.uid) : nil
+    private func resolveMedia(for item: PhotoItem, needsDisplayFallback: Bool, autoplay: Bool) async {
+        let reconnectAfter = ConnectionLossWait.shared.restorationToken(for: item.uid)
         var silentRetries = 0
         while let delay = await resolveMediaOnce(
             for: item, needsDisplayFallback: needsDisplayFallback, silentRetries: silentRetries,
-            reconnectAfter: reconnectAfter)
+            reconnectAfter: reconnectAfter, autoplay: autoplay)
         {
             // The failure goes away by itself, for example a rate limit: wait behind the loading indicator and ask
             // again. A new load of the viewer cancels this task, and so does the next item.
@@ -835,7 +835,7 @@ public final class PhotoViewerModel {
     /// retried silently, otherwise nil.
     private func resolveMediaOnce(
         for item: PhotoItem, needsDisplayFallback: Bool, silentRetries: Int,
-        reconnectAfter: ConnectionLossWait.RestorationToken?
+        reconnectAfter: ConnectionLossWait.RestorationToken?, autoplay: Bool
     ) async -> Duration? {
         guard sessionIsCurrent() else { return nil }
         guard let streamer else {
@@ -858,7 +858,8 @@ public final class PhotoViewerModel {
             }
             isLoadingOriginal = false
             logViewer(item, strategy: "range", kind: .video)
-            video.playStreaming(asset: stream.asset, retaining: stream, uid: item.uid)
+            video.playStreaming(
+                asset: stream.asset, retaining: stream, uid: item.uid, reconnectAfter: reconnectAfter, autoplay: autoplay)
         } catch is VideoStreamError {
             // A non-video server MIME uses the image path.
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return nil }
@@ -879,7 +880,7 @@ public final class PhotoViewerModel {
                 }
                 let reconnect = ConnectionLossWait.PublishedFailure(
                     uid: item.uid, after: reconnectAfter, error: error, source: streamer)
-                video.fail(failure, uid: item.uid, reconnect: reconnect)
+                video.fail(failure, uid: item.uid, reconnect: reconnect, playsOnReconnect: autoplay)
             } else {
                 await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
             }
@@ -1006,9 +1007,9 @@ public final class PhotoViewerModel {
     }
 
     /// Re-runs resolution for the current item (the "Retry" button in the failure overlay).
-    public func retry() {
+    public func retry(autoplay: Bool = true) {
         guard current.isVideo || videoState.error != nil else { return }
-        loadDisplayedItem(current)
+        loadDisplayedItem(current, autoplay: autoplay)
     }
 
     /// Pushes real download progress into the state (used by the `@Sendable` progress callback via a

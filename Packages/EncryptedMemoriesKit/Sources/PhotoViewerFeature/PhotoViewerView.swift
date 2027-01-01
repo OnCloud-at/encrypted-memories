@@ -527,7 +527,7 @@ public struct PhotoViewerView: View {
                         let failure = model.video.reconnect
                         return failure?.uid == model.current.uid ? failure : nil
                     },
-                    retry: model.retry
+                    retry: { model.retry(autoplay: model.video.playsOnReconnect) }
                 )
         } else if model.videoState.isBusy && !model.videoState.hasPlayer {
             // Resolving has no player yet, so it is a centered blocking spinner.

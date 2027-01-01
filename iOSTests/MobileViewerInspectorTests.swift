@@ -141,7 +141,7 @@ final class MobileViewerInspectorTests: XCTestCase {
         XCTAssertEqual(player.rate, 0, "Uncovering alone must not resume playback")
     }
 
-    @MainActor func testInterruptedPlaybackReloadsTheSameVideoWhenTheConnectionReturns() async throws {
+    @MainActor func testInterruptedPlaybackPreparesTheSameVideoWithoutPlayingIt() async throws {
         let runtime = LibraryRuntimeState.shared
         let previousNetwork = runtime.snapshot().network
         runtime.update { $0.network = .init() }
@@ -175,9 +175,7 @@ final class MobileViewerInspectorTests: XCTestCase {
         let original = try XCTUnwrap(player())
         let item = try XCTUnwrap(original.currentItem)
 
-        let token = ConnectionLossWait.shared.restorationToken(for: video.uid)
         runtime.update { $0.network = .init(isReachable: false) }
-        lifetime.recordInterruption(ConnectionLossWait.PublishedFailure(uid: video.uid, after: token))
         let interruption = NSError(
             domain: "AVFoundationErrorDomain", code: -11800,
             userInfo: [NSUnderlyingErrorKey: URLError(.networkConnectionLost)])
@@ -188,34 +186,18 @@ final class MobileViewerInspectorTests: XCTestCase {
         XCTAssertEqual(lifetime.loadedUIDs, [video.uid])
 
         runtime.update { $0.network = .init() }
-        try await waitForVideo("A new player starts the same video after the return") {
+        try await waitForVideo("A new player prepares the same video after the return") {
             guard let replacement = player() else { return false }
-            return replacement !== original && replacement.timeControlStatus == .playing
+            return replacement !== original && replacement.currentItem?.status == .readyToPlay
         }
+        let replacement = try XCTUnwrap(player())
+        XCTAssertEqual(replacement.timeControlStatus, .paused, "Reconnection must not start playback")
+        XCTAssertEqual(replacement.currentTime().seconds, 0, accuracy: 0.01)
         XCTAssertEqual(lifetime.loadedUIDs, [video.uid, video.uid])
-    }
-
-    @MainActor func testNativePauseBeforeALateBlockFailureDoesNotRearmPlayback() async throws {
-        let clip = try await makeVideoClip(frameCount: 60)
-        defer { try? FileManager.default.removeItem(at: clip) }
-        let lifetime = ViewerVideoLifetimeProbe()
-        let stream = StreamingVideoAsset(asset: AVURLAsset(url: clip), retaining: lifetime)
-        defer { stream.close() }
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: stream.asset))
-        let transport = ViewerVideoTransport(player: player, stream: stream)
-        transport.play()
-        try await waitForVideo("The player is running before the native pause") {
-            transport.isRunning && player.timeControlStatus == .playing
+        replacement.play()
+        try await waitForVideo("The prepared video can play on request") {
+            replacement.timeControlStatus == .playing && replacement.currentTime().seconds > 0
         }
-
-        player.pause()
-        XCTAssertEqual(player.timeControlStatus, .paused)
-        let uid = PhotoUID(volumeID: "test", nodeID: "video")
-        let token = ConnectionLossWait.shared.restorationToken(for: uid)
-        lifetime.recordInterruption(ConnectionLossWait.PublishedFailure(uid: uid, after: token))
-        try await waitForVideo("The native pause reaches the viewer") { !transport.isPlaying }
-
-        XCTAssertNil(transport.reconnect, "A later block failure must not undo the native pause")
     }
 
     @MainActor func testPausedVideoKeepsPlayerStreamAndSeekTimeAcrossResizes() async throws {
@@ -651,20 +633,13 @@ private final class CompletionDroppingPlayer: AVPlayer {
     var error: (any Error)?
 }
 
-private final class ViewerVideoLifetimeProbe: VideoStreamLifetime, VideoStreamInterruptionReporting, @unchecked Sendable
-{
+private final class ViewerVideoLifetimeProbe: VideoStreamLifetime, @unchecked Sendable {
     private let lock = NSLock()
     private var loads: [PhotoUID] = []
     private var closes = 0
-    private var interruption: ConnectionLossWait.PublishedFailure?
 
-    var playbackInterruption: ConnectionLossWait.PublishedFailure? { lock.withLock { interruption } }
     var loadedUIDs: [PhotoUID] { lock.withLock { loads } }
     var closeCount: Int { lock.withLock { closes } }
-
-    func recordInterruption(_ failure: ConnectionLossWait.PublishedFailure?) {
-        lock.withLock { interruption = failure }
-    }
 
     func recordLoad(_ uid: PhotoUID) { lock.withLock { loads.append(uid) } }
     func close() { lock.withLock { closes += 1 } }
