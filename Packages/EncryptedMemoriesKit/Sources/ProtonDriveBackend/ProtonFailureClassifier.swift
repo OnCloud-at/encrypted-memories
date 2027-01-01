@@ -76,13 +76,12 @@ enum ProtonFailureClassifier {
     static func requestFailure(_ error: any Error) -> FailureCause? {
         if isUnauthorized(error) { return .authentication }
         if let refresh = error as? AccountDataRefreshError { return refresh.failureCause }
-        if let refresh = firstSDKValue(error, map: { sdkError -> AccountDataRefreshError? in
+        let sdkRefresh = firstSDKValue(error) { sdkError -> AccountDataRefreshError? in
             guard sdkError.type == AccountDataRefreshError.errorDomain, let code = sdkError.primaryCode
             else { return nil }
             return AccountDataRefreshError(rawValue: code)
-        }) {
-            return refresh.failureCause
         }
+        if let sdkRefresh { return sdkRefresh.failureCause }
         if let temporary = temporaryAPIError(error) { return temporary.failureCause }
         if case .timedOut? = error as? ProtonAuthError { return .network }
         if (error as? ProtonDriveSDKError)?.underlyingHTTPNetworkError?.errorType == .userAuthenticationError {
