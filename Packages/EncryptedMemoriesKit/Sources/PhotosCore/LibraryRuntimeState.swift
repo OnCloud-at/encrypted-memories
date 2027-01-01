@@ -389,15 +389,15 @@ public final class LibraryRuntimeState: @unchecked Sendable {
     }
 
     /// Capacity samples are independent of resource snapshots, including repeated values.
-    public func storageCapacitySamples() -> AsyncStream<Int64> {
+    public func storageCapacitySamples() -> (stream: AsyncStream<Int64>, finish: @Sendable () -> Void) {
         let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            subscribersLock.withLock { storageSubscribers[id] = continuation }
-            continuation.onTermination = { [weak self] _ in
-                guard let self else { return }
-                self.subscribersLock.withLock { self.storageSubscribers[id] = nil }
-            }
+        let (stream, continuation) = AsyncStream<Int64>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        subscribersLock.withLock { storageSubscribers[id] = continuation }
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            self.subscribersLock.withLock { self.storageSubscribers[id] = nil }
         }
+        return (stream, { continuation.finish() })
     }
 
     public func publishStorageCapacity(_ bytes: Int64) {

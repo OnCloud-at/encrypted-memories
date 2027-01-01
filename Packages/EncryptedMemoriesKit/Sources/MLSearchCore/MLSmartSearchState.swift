@@ -53,7 +53,8 @@ public struct MLSmartSearchFailure: Sendable, Equatable {
     let availableBytes: Int64?
 
     public init(
-        kind: Kind, isRetryable: Bool, debugDescription: String, requiredBytes: Int64? = nil, availableBytes: Int64? = nil
+        kind: Kind, isRetryable: Bool, debugDescription: String,
+        requiredBytes: Int64? = nil, availableBytes: Int64? = nil
     ) {
         self.kind = kind
         self.isRetryable = isRetryable

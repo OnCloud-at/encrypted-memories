@@ -7,12 +7,17 @@ import Testing
     @Test func repeatedCapacitySamplesLeaveTheResourceSnapshotUnchanged() async {
         let state = LibraryRuntimeState()
         let snapshot = state.snapshot()
-        var samples = state.storageCapacitySamples().makeAsyncIterator()
+        let samples = state.storageCapacitySamples()
+        defer { samples.finish() }
+        var values = samples.stream.makeAsyncIterator()
 
         state.publishStorageCapacity(100)
-        #expect(await samples.next() == 100)
+        #expect(await values.next() == 100)
         state.publishStorageCapacity(100)
-        #expect(await samples.next() == 100)
+        #expect(await values.next() == 100)
+        samples.finish()
+        state.publishStorageCapacity(100)
+        #expect(await values.next() == nil)
         #expect(state.snapshot() == snapshot)
     }
 

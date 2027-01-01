@@ -667,22 +667,21 @@ public actor MLModelInstaller {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         }
         // Resumed bytes already occupy the disk; only the rest of the transfer needs new space.
-        let remainingBytes = plan.items.reduce(Int64(0)) { total, item in
-            let destination = staging.appendingPathComponent(item.artifact.relativePath)
-            let present = max(
-                (try? fileSize(of: destination)) ?? 0,
-                (try? fileSize(of: destination.appendingPathExtension("partial"))) ?? 0
-            )
-            return total + max(0, item.artifact.byteCount - present)
-        }
-        let requiredBytes = remainingBytes + storageReserveBytes
         func insufficientStorage() -> MLModelInstallError? {
-            guard let available = availableCapacity(staging), available < requiredBytes else { return nil }
+            let remainingBytes = plan.items.reduce(Int64(0)) { total, item in
+                let destination = staging.appendingPathComponent(item.artifact.relativePath)
+                let present = max(
+                    (try? fileSize(of: destination)) ?? 0,
+                    (try? fileSize(of: destination.appendingPathExtension("partial"))) ?? 0
+                )
+                return total + max(0, item.artifact.byteCount - present)
+            }
+            let requiredBytes = remainingBytes + storageReserveBytes
+            guard remainingBytes > 0, let available = availableCapacity(staging), available < requiredBytes
+            else { return nil }
             return .insufficientStorage(requiredBytes: requiredBytes, availableBytes: available)
         }
-        if remainingBytes > 0, let failure = insufficientStorage() {
-            throw failure
-        }
+        if let failure = insufficientStorage() { throw failure }
         for item in plan.items {
             try Task.checkCancellation()
             let destination = staging.appendingPathComponent(item.artifact.relativePath)

@@ -721,6 +721,7 @@ import Testing
                 expectedByteCount: Int64,
                 progress: @escaping @Sendable (Int64, Int64?) async -> Void
             ) async throws {
+                try Data(repeating: 1, count: Int(expectedByteCount / 2)).write(to: destination)
                 throw CocoaError(.fileWriteOutOfSpace)
             }
         }
@@ -736,7 +737,8 @@ import Testing
         let installer = MLModelInstaller(
             layout: layout, transport: FullDiskTransport(), availableCapacity: { capacity.next($0) })
 
-        await #expect(throws: MLModelInstallError.insufficientStorage(requiredBytes: required, availableBytes: 10)) {
+        let stillRequired = Int64(payload.count / 2) + MLModelInstaller.storageReserveBytes
+        await #expect(throws: MLModelInstallError.insufficientStorage(requiredBytes: stillRequired, availableBytes: 10)) {
             _ = try await installer.install(testEntry) { _ in }
         }
     }
