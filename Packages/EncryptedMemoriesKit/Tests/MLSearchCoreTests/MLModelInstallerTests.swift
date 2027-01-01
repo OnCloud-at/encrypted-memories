@@ -738,7 +738,9 @@ import Testing
             layout: layout, transport: FullDiskTransport(), availableCapacity: { capacity.next($0) })
 
         let stillRequired = Int64(payload.count / 2) + MLModelInstaller.storageReserveBytes
-        await #expect(throws: MLModelInstallError.insufficientStorage(requiredBytes: stillRequired, availableBytes: 10)) {
+        await #expect(
+            throws: MLModelInstallError.insufficientStorage(requiredBytes: stillRequired, availableBytes: 10)
+        ) {
             _ = try await installer.install(testEntry) { _ in }
         }
     }
