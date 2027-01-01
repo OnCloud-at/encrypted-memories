@@ -160,5 +160,5 @@ public protocol SimilarPhotoSearching {
     /// The session that answers now. Nil while none can; another number after a restart or a new model.
     var visualSession: UInt64? { get }
     var isVisualIndexComplete: Bool { get }
-    func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID]
+    func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async throws -> [PhotoUID]
 }

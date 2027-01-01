@@ -87,8 +87,9 @@ public struct ViewerSimilarPhotosSection: View {
             if query.session == nil { answer = nil }
             guard let session = query.session, query.needsSearch(after: answer) else { return }
             guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
-            let matches = await search.similarPhotoUIDs(to: uid, in: library)
-            guard !Task.isCancelled else { return }
+            guard let matches = try? await search.similarPhotoUIDs(to: uid, in: library), !Task.isCancelled else {
+                return
+            }
             withAnimation(.easeOut(duration: 0.2)) { answer = Answer(uid: uid, session: session, matches: matches) }
         }
     }

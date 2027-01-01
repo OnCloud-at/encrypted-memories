@@ -3938,7 +3938,7 @@ import Vision
         let (interruption, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let lookup = Task {
             defer { signal.finish() }
-            return await InMemoryMLIndexStore.$checkVectorAdmission.withValue({ check in
+            return try await InMemoryMLIndexStore.$checkVectorAdmission.withValue({ check in
                 guard attempts.value == 0 else { return check() }
                 attempts.increment()
                 runtime.update { $0.memoryPressure = .critical }
@@ -3947,13 +3947,13 @@ import Vision
                 signal.yield()
                 return admitted
             }) {
-                await controller.similarPhotoUIDs(to: source, in: library)
+                try await controller.similarPhotoUIDs(to: source, in: library)
             }
         }
         var events = interruption.makeAsyncIterator()
         #expect(await events.next() != nil)
         runtime.update { $0.memoryPressure = .normal }
-        #expect(await lookup.value == [match])
+        #expect(try await lookup.value == [match])
         await harness.lifecycle.shutdown()
     }
 
