@@ -54,11 +54,14 @@ targets:
       - macOSTests/LibraryMapScreenObservationTests.swift
       - App/MacAppProtection.swift
       - macOSTests/MacAppProtectionTests.swift
+      - App/Views/MacMemorySharePresenter.swift
+      - macOSTests/MacMemorySharePresenterTests.swift
     dependencies:
       - {package: EncryptedMemoriesKit, product: DesignSystemCore}
       - {package: EncryptedMemoriesKit, product: MapFeature}
       - {package: EncryptedMemoriesKit, product: MediaByteCache}
       - {package: EncryptedMemoriesKit, product: MediaCache}
+      - {package: EncryptedMemoriesKit, product: MemoriesFeature}
       - {package: EncryptedMemoriesKit, product: MediaLocationCore}
       - {package: EncryptedMemoriesKit, product: PhotosCore}
       - {package: EncryptedMemoriesKit, product: ProtonAuth}

@@ -3925,19 +3925,65 @@ import Vision
         #expect(!results.isEmpty)
     }
 
-    @Test func repeatedSimilarPhotosReuseOnlyTheCurrentLibraryAndIndex() async throws {
+    @MainActor @Test(arguments: [1, 3])
+    func similarPhotosBoundRestartsAfterTheIndexLosesAdmission(interruptions: Int) async throws {
+        let payload = Data("model-similar-photos".utf8)
+        let (entry, url) = downloadableEntry(id: "model-a", payload: payload)
+        let source = uid("a")
+        let match = uid("b")
+        let runtime = LibraryRuntimeState()
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [source, match],
+            runtime: runtime)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        harness.provider.embedder.setEmbeddingIndex(0, for: source)
+        harness.provider.embedder.setEmbeddingIndex(0, for: match)
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        try #require(await waitForCompleteIndex(harness, total: 2))
+
+        let photos = [source, match].map { PhotoItem(uid: $0, captureTime: .now, mediaType: "image/jpeg") }
+        let library = TimelineSnapshot(orderedItems: photos)
+        let controller = MLSmartSearchController(lifecycle: harness.lifecycle)
+        let attempts = CommitCounter()
+        let checkAdmission: @Sendable (() -> Bool) -> Bool = { check in
+            guard attempts.value < interruptions else { return check() }
+            attempts.increment()
+            runtime.update { $0.memoryPressure = .critical }
+            defer { runtime.update { $0.memoryPressure = .normal } }
+            let admitted = check()
+            #expect(!admitted)
+            return admitted
+        }
+        func lookup() async throws -> [PhotoUID] {
+            try await InMemoryMLIndexStore.$checkVectorAdmission.withValue(checkAdmission) {
+                try await controller.similarPhotoUIDs(to: source, in: library)
+            }
+        }
+        if interruptions == 1 {
+            #expect(try await lookup() == [match])
+        } else {
+            await #expect(throws: CancellationError.self) { try await lookup() }
+        }
+        #expect(attempts.value == min(interruptions, 2))
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func repeatedSimilarPhotosReuseOnlyTheCurrentLibraryAndIndex(loseAdmission: Bool) async throws {
         let payload = Data("model-similar-photos".utf8)
         let (entry, url) = downloadableEntry(id: "model-a", payload: payload)
         let source = uid("a")
         let match = uid("b")
         let otherMatch = uid("c")
-        let coordinator = LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()) {
+        let runtime = LibraryRuntimeState()
+        let coordinator = LibraryResourceCoordinator(runtimeState: runtime) {
             ContinuationGate.onAdmissionClock?()
             return 0
         }
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [source, match, otherMatch],
-            resourceCoordinator: coordinator)
+            runtime: runtime, resourceCoordinator: coordinator)
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         harness.provider.embedder.setEmbeddingIndex(0, for: source)
         harness.provider.embedder.setEmbeddingIndex(0, for: match)
@@ -3957,6 +4003,41 @@ import Vision
         #expect(try await harness.lifecycle.similarPhotoUIDs(to: source, in: library) == [match, otherMatch])
         harness.storeProvider.store.remove(uids: [otherMatch], descriptor: entry.descriptor)
         #expect(try await harness.lifecycle.similarPhotoUIDs(to: source, in: library) == [match])
+
+        if loseAdmission {
+            let store = harness.storeProvider.store
+            let clockCalls = CommitCounter()
+            let deniedScans = CommitCounter()
+            let changeWhileWaiting: @Sendable () -> Void = {
+                clockCalls.increment()
+                // The clock is read on enqueue, admission and release. Refuse the admitted cache read,
+                // then invalidate the cached index before the replacement permit is granted.
+                if clockCalls.value == 2 { runtime.update { $0.memoryPressure = .critical } }
+                if clockCalls.value == 3 {
+                    store.remove(uids: [match], descriptor: entry.descriptor)
+                    runtime.update { $0.memoryPressure = .normal }
+                }
+            }
+            let checkAdmission: @Sendable (() -> Bool) -> Bool = { check in
+                guard deniedScans.value == 0 else { return check() }
+                deniedScans.increment()
+                runtime.update { $0.memoryPressure = .critical }
+                defer { runtime.update { $0.memoryPressure = .normal } }
+                let admitted = check()
+                #expect(!admitted)
+                return admitted
+            }
+            await #expect(throws: CancellationError.self) {
+                try await ContinuationGate.$onAdmissionClock.withValue(changeWhileWaiting) {
+                    try await InMemoryMLIndexStore.$checkVectorAdmission.withValue(checkAdmission) {
+                        try await harness.lifecycle.similarPhotoUIDs(to: source, in: library)
+                    }
+                }
+            }
+            #expect(deniedScans.value == 1)
+            await harness.lifecycle.shutdown()
+            return
+        }
 
         let held = ContinuationGate()
         let permit = Task {
