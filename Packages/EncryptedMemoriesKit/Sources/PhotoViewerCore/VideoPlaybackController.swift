@@ -28,9 +28,6 @@ public typealias VideoPlaybackDiagnosticSink = @MainActor @Sendable (VideoPlayba
 @Observable
 public final class VideoPlaybackController {
     public private(set) var state: VideoViewerState = .idle
-    public var reconnectAfter: ConnectionLossWait.RestorationToken? {
-        state.error == .networkUnavailable ? playbackConnection : nil
-    }
     /// The single AVPlayer (streaming or local file). `nil` for images / before a video is attached.
     public private(set) var player: AVPlayer?
     /// True once the attached video played to its end, until the controller resets or another video attaches.
@@ -45,7 +42,6 @@ public final class VideoPlaybackController {
     private var watchdogGeneration: UInt64 = 0
     private var currentUID: PhotoUID?
     private var isStreaming = false
-    private var playbackConnection: ConnectionLossWait.RestorationToken?
     private var hasStartedPlayback = false
     private var attachmentGeneration: UInt64 = 0
     /// The number of players that were ever attached. It only grows, so a test sees an attachment that a later
@@ -92,7 +88,6 @@ public final class VideoPlaybackController {
         setPlaysOrWaitsToPlay(true)
         currentUID = uid
         isStreaming = true
-        playbackConnection = uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
         streamingAsset = retaining
         transition(.preparingStream)
         attach(AVPlayerItem(asset: asset), uid: uid, initial: .buffering(nil))
@@ -212,7 +207,7 @@ public final class VideoPlaybackController {
         case .ready:
             if player.timeControlStatus != .playing { transition(.ready) }
         case .failed(let playbackError):
-            handleFailure(playbackError, uid: uid, identity: identity, observedError: error)
+            handleFailure(playbackError, uid: uid, identity: identity)
         default:
             break
         }
@@ -255,7 +250,7 @@ public final class VideoPlaybackController {
         handleFailure(
             error.map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"),
             uid: uid,
-            identity: identity, observedError: error
+            identity: identity
         )
     }
 
@@ -290,13 +285,10 @@ public final class VideoPlaybackController {
     private func handleFailure(
         _ error: VideoPlaybackError,
         uid: PhotoUID,
-        identity: VideoPlaybackAttachmentIdentity,
-        observedError: (any Error)? = nil
+        identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity) else { return }
-        let reconnectAfter = error.playbackReconnectToken(playbackConnection, observedError: observedError)
         teardownKeepingState()
-        playbackConnection = reconnectAfter
         transition(.failed(error))
     }
 
@@ -349,7 +341,6 @@ public final class VideoPlaybackController {
         currentUID = nil
         hasStartedPlayback = false
         isStreaming = false
-        playbackConnection = nil
     }
 
     /// Tears down the player/observers but keeps `currentUID` so a `.failed` state stays attributed to

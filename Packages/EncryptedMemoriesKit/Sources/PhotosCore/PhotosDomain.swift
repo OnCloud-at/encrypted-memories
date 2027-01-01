@@ -273,7 +273,7 @@ public protocol PhotosRepository: ReadFailureReporting {
 
 public extension PhotosRepository {
     nonisolated func wholeLibraryLoadFailureCause(for error: any Error) -> FailureCause {
-        ConnectionLossWait.readFailureCause(error, source: self) ?? .unknown
+        ConnectionLossWait.readFailureCause(error) ?? wholeLibraryTransportFailureCause(for: error) ?? .unknown
     }
 
     nonisolated func wholeLibraryTransportFailureCause(for error: any Error) -> FailureCause? { nil }

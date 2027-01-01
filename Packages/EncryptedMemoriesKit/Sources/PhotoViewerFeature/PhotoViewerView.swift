@@ -253,8 +253,12 @@ public struct PhotoViewerView: View {
                         library: similarPhotos.library, search: similarPhotos.search, onOpen: similarPhotos.open)
                 }
             }
-            .retryOnConnectionReturn(after: model.infoReconnectAfter) { [uid = model.current.uid] in
-                if model.current.uid == uid { model.retryMetadata(afterConnectionReturn: true) }
+            .retryViewerInfoOnConnectionReturn(
+                uid: model.current.uid,
+                metadata: model.showInfo ? model.titleMetadataState.resolution?.reconnectAfter : nil,
+                memberships: model.showInfo ? model.albumMembershipFailure?.reconnectAfter : nil
+            ) { [uid = model.current.uid] read in
+                if model.current.uid == uid { model.retryInfoRead(read) }
             }
             .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
         }
@@ -520,11 +524,7 @@ public struct PhotoViewerView: View {
     /// second round spinner over it.
     @ViewBuilder private var loadingOverlay: some View {
         if let error = model.videoState.error {
-            PlaybackFailedView(
-                error, needsNetwork: !model.current.uid.isLocalPending, reconnectAfter: model.video.reconnectAfter
-            ) { [uid = model.current.uid] in
-                if model.current.uid == uid { model.retry() }
-            }
+            PlaybackFailedView(error, needsNetwork: !model.current.uid.isLocalPending) { model.retry() }
         } else if model.videoState.isBusy && !model.videoState.hasPlayer {
             // Resolving has no player yet, so it is a centered blocking spinner.
             // Buffering/seeking use the live AVKit surface and its native spinner instead.

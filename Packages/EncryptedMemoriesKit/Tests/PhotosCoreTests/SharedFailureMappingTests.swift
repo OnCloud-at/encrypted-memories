@@ -4,11 +4,6 @@ import XCTest
 
 final class SharedFailureMappingTests: XCTestCase {
     func testVideoAndExportCauses() {
-        let interruptedPlayback = NSError(
-            domain: "AVFoundationErrorDomain", code: -11800,
-            userInfo: [NSUnderlyingErrorKey: URLError(.networkConnectionLost)])
-        XCTAssertEqual(VideoPlaybackError.classify(interruptedPlayback), .networkUnavailable)
-        XCTAssertFalse(VideoPlaybackError.isPlaybackConnectionFailure(URLError(.serverCertificateUntrusted)))
         XCTAssertNil(VideoPlaybackError.timedOut.userMessage)
         XCTAssertEqual(VideoPlaybackError.authExpired.userMessage, L10n.string("auth.sign_in_again"))
         XCTAssertEqual(VideoPlaybackError.networkUnavailable.failureCause, .network)

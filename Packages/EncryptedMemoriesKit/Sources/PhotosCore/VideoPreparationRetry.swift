@@ -26,6 +26,7 @@ public enum VideoPreparationRetry {
         attempt: () async throws -> Result
     ) async throws -> Result {
         var retries = 0
+        var retriedAfterReturn = false
         while true {
             let connection = ConnectionLossWait.shared
             let restoration = onConnectionFailure.map { _ in connection.restorationToken }
@@ -36,14 +37,14 @@ public enum VideoPreparationRetry {
             } catch {
                 try Task.checkCancellation()
                 guard !(error is VideoStreamError) else { throw error }
-                let delay = nextDelay(after: error, retries: retries, delays: delays)
+                let delay = retriedAfterReturn ? nil : nextDelay(after: error, retries: retries, delays: delays)
                 if let restoration, let onConnectionFailure,
                     ConnectionLossWait.readFailureCause(error, source: source) == .network,
-                    delay == nil || connection.isOfflineOrRestored(since: restoration)
+                    connection.isOfflineOrRestored(since: restoration) || (!retriedAfterReturn && delay == nil)
                 {
                     onConnectionFailure()
                     guard await connection.waitForRestoration(after: restoration) else { throw CancellationError() }
-                    retries = 0
+                    retriedAfterReturn = true
                     continue
                 }
                 guard let delay else { throw error }

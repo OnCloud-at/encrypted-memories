@@ -53,6 +53,26 @@ final class VideoFailureRetryTests: XCTestCase {
         XCTAssertTrue(wait.requested.isEmpty)
     }
 
+    @MainActor
+    func testAVideoReadHasOneAttemptPerConnectionReturn() async throws {
+        let runtime = LibraryRuntimeState.shared
+        let previousNetwork = runtime.snapshot().network
+        runtime.update { $0.network = .init(isReachable: false) }
+        defer { runtime.update { $0.network = previousNetwork } }
+        let streamer = ScriptedStreamProvider(steps: [
+            .returnConnection, .fail(URLError(.networkConnectionLost)), .fail(Self.codec),
+        ])
+        let wait = ControlledWait()
+        let model = try makeModel(streamer: streamer, wait: wait)
+        model.start()
+
+        for await count in Observations({ model.finishedLoadCount }) where count == 1 { break }
+        let calls = await streamer.calls
+        XCTAssertEqual(calls, 2)
+        XCTAssertTrue(wait.requested.isEmpty)
+        XCTAssertEqual(model.videoState, .failed(.networkUnavailable))
+    }
+
     /// A network failure, a timeout and missing video information wait behind the loading indicator like a rate
     /// limit, and the viewer shows the same failure when the last attempt fails too.
     @MainActor

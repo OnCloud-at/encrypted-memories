@@ -65,13 +65,29 @@ public struct RetryButton: View {
 }
 
 public extension View {
-    func retryOnConnectionReturn(
-        after token: ConnectionLossWait.RestorationToken?, retry: @escaping @MainActor () -> Void
+    func retryViewerInfoOnConnectionReturn(
+        uid: PhotoUID, generation: UInt64 = 0, metadata: ConnectionLossWait.RestorationToken?,
+        memberships: ConnectionLossWait.RestorationToken?,
+        retry: @escaping @MainActor (ViewerInfoRead) async -> Void
     ) -> some View {
-        task(id: token) {
+        retryOnConnectionReturn(
+            .metadata, uid: uid, generation: generation,
+            after: ViewerInfoRead.metadata.reconnectAfter(metadata: metadata, memberships: memberships), retry: retry
+        )
+        .retryOnConnectionReturn(
+            .memberships, uid: uid, generation: generation,
+            after: ViewerInfoRead.memberships.reconnectAfter(metadata: metadata, memberships: memberships),
+            retry: retry)
+    }
+
+    private func retryOnConnectionReturn(
+        _ read: ViewerInfoRead, uid: PhotoUID, generation: UInt64, after token: ConnectionLossWait.RestorationToken?,
+        retry: @escaping @MainActor (ViewerInfoRead) async -> Void
+    ) -> some View {
+        task(id: ViewerInfoRead.taskID(uid: uid, after: token, generation: generation)) {
             guard let token, await ConnectionLossWait.shared.waitForRestoration(after: token), !Task.isCancelled
             else { return }
-            await retry()
+            await retry(read)
         }
     }
 
@@ -85,6 +101,33 @@ public extension View {
             ContentUnavailableView(L10n.string("offline.content_title"), systemImage: "bolt.slash")
         } else {
             Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Each Info read owns its wait and only replaces its own result when the connection comes back.
+public enum ViewerInfoRead: Sendable {
+    case metadata
+    case memberships
+
+    private struct TaskID: Equatable {
+        let uid: PhotoUID
+        let token: ConnectionLossWait.RestorationToken?
+        let generation: UInt64
+    }
+
+    package static func taskID(
+        uid: PhotoUID, after token: ConnectionLossWait.RestorationToken?, generation: UInt64
+    ) -> some Equatable {
+        TaskID(uid: uid, token: token, generation: generation)
+    }
+
+    package func reconnectAfter(
+        metadata: ConnectionLossWait.RestorationToken?, memberships: ConnectionLossWait.RestorationToken?
+    ) -> ConnectionLossWait.RestorationToken? {
+        switch self {
+        case .metadata: metadata
+        case .memberships: memberships
         }
     }
 }

@@ -90,6 +90,33 @@ import UploadCore
         }
     }
 
+    @Test func onlyTransientWrappedURLFailuresCanWakeAReadOnReconnect() {
+        func wrapped(_ code: URLError.Code) -> ProtonDriveSDKError {
+            let url = Proton_Drive_Sdk_Error.with {
+                $0.type = NSURLErrorDomain
+                $0.domain = .network
+                $0.message = "fixture"
+                $0.primaryCode = Int64(code.rawValue)
+            }
+            return ProtonDriveSDKError(protoError: ProtonFailureTestFixture.wrapped(url))
+        }
+        let networkConnectionLost = wrapped(.networkConnectionLost)
+        #expect(
+            ProtonFailureClassifier.readRequestFailure(
+                networkConnectionLost, cause: ProtonFailureClassifier.requestFailure(networkConnectionLost)) == .network
+        )
+        let serverCertificateUntrusted = wrapped(.serverCertificateUntrusted)
+        #expect(
+            ProtonFailureClassifier.readRequestFailure(
+                serverCertificateUntrusted, cause: ProtonFailureClassifier.requestFailure(serverCertificateUntrusted))
+                != .network)
+        let userAuthenticationRequired = wrapped(.userAuthenticationRequired)
+        #expect(
+            ProtonFailureClassifier.readRequestFailure(
+                userAuthenticationRequired, cause: ProtonFailureClassifier.requestFailure(userAuthenticationRequired))
+                == .authentication)
+    }
+
     @Test(arguments: [false, true])
     func onlyAProvenAPIRejectionBecomesAServiceRejection(wrapped: Bool) {
         func mapped(_ code: Int?) -> UploadCore.UploadError? {

@@ -1,3 +1,4 @@
+import DesignSystemCore
 import Foundation
 import PhotoViewerCore
 import PhotosCore
@@ -25,6 +26,22 @@ struct ViewerInfoPublicationTests {
         runtime.update { $0.network = .init() }
         #expect(await connection.waitForRestoration(after: wake))
         #expect(ViewerAlbumMembershipFailure(cause: .serviceTemporary, connection: token).reconnectAfter == nil)
+    }
+
+    @Test func movingToAnotherPhotoReplacesTheWaitForTheSameConnectionReturn() {
+        let token = ConnectionLossWait(state: LibraryRuntimeState()).restorationToken
+        let first = PhotoUID(volumeID: "v", nodeID: "first")
+        let next = PhotoUID(volumeID: "v", nodeID: "next")
+        #expect(
+            ViewerInfoRead.taskID(uid: first, after: token, generation: 0)
+                != ViewerInfoRead.taskID(uid: next, after: token, generation: 0))
+    }
+
+    @Test func metadataReconnectLeavesRefusedMembershipsAlone() {
+        let token = ConnectionLossWait(state: LibraryRuntimeState()).restorationToken
+        let refusal = ViewerAlbumMembershipFailure(cause: .authentication, connection: token)
+        #expect(ViewerInfoRead.metadata.reconnectAfter(metadata: token, memberships: refusal.reconnectAfter) == token)
+        #expect(ViewerInfoRead.memberships.reconnectAfter(metadata: token, memberships: refusal.reconnectAfter) == nil)
     }
 
     @Test(arguments: [false, true])
