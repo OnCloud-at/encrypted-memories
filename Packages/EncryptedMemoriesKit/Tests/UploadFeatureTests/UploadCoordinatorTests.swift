@@ -3,6 +3,7 @@ import PhotosCore
 import XCTest
 
 @testable import UploadCore
+@testable import UploadFeature
 
 private actor UploadCoordinatorGate {
     private var isOpen = false
@@ -62,6 +63,25 @@ private actor FolderEnqueueProbe {
 }
 
 final class UploadCoordinatorTests: XCTestCase {
+    @MainActor
+    func testUploadPickerShowsTheLatestPublishedAlbumChoices() {
+        let uploads = UploadCoordinator(
+            manager: UploadManager(uploader: MockUploader(deliverProgress: false)),
+            uploadCapabilities: .sdkUploader,
+            canCreateAlbum: true,
+            canAddToAlbum: true,
+            canSetAlbumCover: true
+        )
+        let oldAlbum = UploadAlbumDestination(id: "old", title: "Old")
+        let newAlbum = UploadAlbumDestination(id: "new", title: "New")
+        var publishedAlbums = [oldAlbum]
+        let picker = UploadDestinationSheet(coordinator: uploads, albums: { publishedAlbums })
+        XCTAssertEqual(picker.albumChoices, [oldAlbum])
+
+        publishedAlbums = [newAlbum]
+        XCTAssertEqual(picker.albumChoices, [newAlbum])
+    }
+
     func testSnapshotMailboxDropsOutOfOrderOldValueBeforeConsumerRuns() async {
         let (stream, continuation) = AsyncStream.makeStream(
             of: UInt64.self,

@@ -7,6 +7,7 @@ import UploadCore
 /// caption) when the wired backend can't perform that write - never silently degraded.
 public struct UploadDestinationSheet: View {
     @Bindable private var coordinator: UploadCoordinator
+    private let albums: () -> [UploadAlbumDestination]
     @Environment(\.dismiss) private var dismiss
 
     private enum Mode: Hashable { case library, existing, newAlbum }
@@ -16,8 +17,9 @@ public struct UploadDestinationSheet: View {
     @State private var newAlbumName: String = ""
     @State private var useFirstAsCover = false
 
-    public init(coordinator: UploadCoordinator) {
+    public init(coordinator: UploadCoordinator, albums: @escaping () -> [UploadAlbumDestination]) {
         self._coordinator = Bindable(coordinator)
+        self.albums = albums
     }
 
     public var body: some View {
@@ -87,13 +89,13 @@ public struct UploadDestinationSheet: View {
         case .existing:
             if !coordinator.canAddToAlbum {
                 readOnlyAlbumsMessage
-            } else if coordinator.albums.isEmpty {
+            } else if albumChoices.isEmpty {
                 caption(L10n.string("upload.no_albums"))
             } else {
                 LabeledContent(L10n.string("upload.album_label")) {
                     Picker(L10n.string("upload.album_label"), selection: $selectedAlbumID) {
                         Text(L10n.string("upload.choose_placeholder")).tag(String?.none)
-                        ForEach(coordinator.albums) { album in
+                        ForEach(albumChoices) { album in
                             Text(album.title).tag(String?.some(album.id))
                         }
                     }
@@ -112,6 +114,8 @@ public struct UploadDestinationSheet: View {
         }
     }
 
+    var albumChoices: [UploadAlbumDestination] { albums() }
+
     private var readOnlyAlbumsMessage: some View {
         Label(L10n.string("upload.albums_readonly"), systemImage: "lock")
             .font(.footnote)
@@ -128,7 +132,7 @@ public struct UploadDestinationSheet: View {
     private var canConfirm: Bool {
         switch mode {
         case .library: return true
-        case .existing: return coordinator.canAddToAlbum && selectedAlbumID != nil
+        case .existing: return coordinator.canAddToAlbum && destination != nil
         case .newAlbum: return coordinator.canCreateAlbum && !newAlbumName.trimmingCharacters(in: .whitespaces).isEmpty
         }
     }
@@ -149,7 +153,7 @@ public struct UploadDestinationSheet: View {
             return UploadDestination(target: .library)
         case .existing:
             guard let id = selectedAlbumID,
-                let album = coordinator.albums.first(where: { $0.id == id })
+                let album = albumChoices.first(where: { $0.id == id })
             else {
                 return nil
             }
