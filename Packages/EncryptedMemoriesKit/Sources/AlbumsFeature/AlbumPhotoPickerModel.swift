@@ -8,14 +8,14 @@ public enum AlbumPhotoPickerLibrary: Sendable, Equatable {
     case loading
     /// The items shown so far, how far they are known, and the message of the last load, if it failed. A saved
     /// library can stay shown after a failed load; the failure then explains why the picker cannot wait for more.
-    case loaded([PhotoItem], authority: SourceInventoryAuthority, failure: String? = nil)
+    case loaded([PhotoItem], authority: SourceInventoryAuthority, failure: WholeLibraryLoadFailure? = nil)
 }
 
 /// What the picker shows.
 public enum AlbumPhotoPickerContent: Sendable, Equatable {
     case loading
     /// The library could not load; Retry loads it again.
-    case failed(message: String)
+    case failed(WholeLibraryLoadFailure)
     case emptyLibrary
     case nothingToAdd
     case choose
@@ -43,7 +43,11 @@ public final class AlbumPhotoPickerModel {
     public private(set) var selection: Set<PhotoUID> = []
     public private(set) var content: AlbumPhotoPickerContent = .loading
     /// The failure of the picker's last whole-library load, shown with Retry while the library is not known.
-    public internal(set) var libraryLoadFailure: String?
+    public internal(set) var libraryLoadFailure: WholeLibraryLoadFailure?
+    @ObservationIgnored var libraryLoadGeneration: UInt64 = 0
+    enum LibraryReloadRequest { case manual, reconnect }
+    @ObservationIgnored var libraryReloadRequests: AsyncStream<LibraryReloadRequest>.Continuation?
+    @ObservationIgnored var libraryReconnectGeneration: UInt64 = 0
     let coordinator: AlbumActionCoordinator
     @ObservationIgnored private var candidateUIDs: Set<PhotoUID> = []
     @ObservationIgnored private var updateGeneration: UInt64 = 0
@@ -91,7 +95,7 @@ public final class AlbumPhotoPickerModel {
             content = .loading
             return
         }
-        let failed = failure.map { AlbumPhotoPickerContent.failed(message: $0) }
+        let failed = failure.map(AlbumPhotoPickerContent.failed)
         if items.isEmpty, authority != .authoritative, let failed {
             content = failed
             return

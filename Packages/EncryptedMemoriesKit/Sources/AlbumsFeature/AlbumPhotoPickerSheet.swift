@@ -84,17 +84,18 @@ public struct AlbumPhotoPickerSheet<Grid: View>: View {
             .presentationDetents([.large])
         #endif
         .albumActionFailureAlert(model.coordinator)
-        .task(id: library.map { ObjectIdentifier($0) }) { await loadLibrary() }
+        .task(id: library.map { ObjectIdentifier($0) }) {
+            guard let library else { return }
+            await model.observeLibrary(from: library) { NetworkMonitor.shared.isOnline }
+        }
+        .onChange(of: NetworkMonitor.shared.isOnline) { _, isOnline in
+            if isOnline { model.connectionRestored() }
+        }
         .task(id: library.map { model.inputs(from: $0, albumRevision: albumRevision, albumLoaded: albumItems != nil) })
         {
             guard let library else { return }
             await model.update(from: library, albumItems: albumItems)
         }
-    }
-
-    private func loadLibrary() async {
-        guard let library else { return }
-        await model.loadLibrary(from: library)
     }
 
     /// A compact iPhone shows only the close symbol, the iOS 26 look of a sheet's Cancel, so the title and the count
@@ -120,9 +121,11 @@ public struct AlbumPhotoPickerSheet<Grid: View>: View {
         switch model.content {
         case .loading:
             GridLoadingMark()
-        case .failed(let message):
-            LibraryLoadErrorView(message: message, retryable: true) { Task { await loadLibrary() } }
-                .remoteFailure(.prominent)
+        case .failed(let failure):
+            LibraryLoadErrorView(message: failure.message, retryable: failure.canRetry) {
+                model.libraryReloadRequests?.yield(.manual)
+            }
+            .remoteFailure(.prominent, retryable: failure.canRetry)
         case .emptyLibrary:
             ContentUnavailableView(L10n.string("empty.no_photos_title"), systemImage: "photo.on.rectangle")
         case .nothingToAdd:

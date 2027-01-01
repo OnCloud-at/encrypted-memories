@@ -14,7 +14,7 @@ public protocol AlbumPhotoPickerLibrarySource: AnyObject {
     /// Moves when photos that are still backing up join or leave the library, not with their upload progress.
     var pendingMembershipRevision: UInt64 { get }
     /// Returns nil once the whole library is known, or the failure message.
-    func loadWholeLibraryIfNeeded() async -> String?
+    func loadWholeLibraryIfNeeded() async -> WholeLibraryLoadFailure?
 }
 
 extension TimelineViewModel: AlbumPhotoPickerLibrarySource {}
@@ -26,7 +26,7 @@ extension AlbumPhotoPickerModel {
         let wholeLibraryRevision: UInt64
         let authorityRevision: UInt64
         let pendingRevision: UInt64
-        let failure: String?
+        let failure: WholeLibraryLoadFailure?
         let albumRevision: UInt64
         let albumLoaded: Bool
     }
@@ -41,11 +41,51 @@ extension AlbumPhotoPickerModel {
             albumRevision: albumRevision, albumLoaded: albumLoaded)
     }
 
-    /// Loads the whole library once when the source does not know it yet. A failure stays until the next load, which
-    /// Retry starts.
-    func loadLibrary(from library: any AlbumPhotoPickerLibrarySource) async {
+    func observeLibrary(
+        from library: any AlbumPhotoPickerLibrarySource, isOnline: () -> Bool
+    ) async {
+        libraryReloadRequests?.finish()
+        let (requests, continuation) = AsyncStream<LibraryReloadRequest>.makeStream(
+            bufferingPolicy: .bufferingNewest(1))
+        libraryReloadRequests = continuation
+        defer { continuation.finish() }
+
+        await loadLibrary(from: library, isOnline: isOnline)
+        for await request in requests {
+            guard !Task.isCancelled else { return }
+            if request == .reconnect, !isOnline() || libraryLoadFailure?.cause != .network { continue }
+            await loadLibrary(from: library, isOnline: isOnline)
+        }
+    }
+
+    func loadLibrary(
+        from library: any AlbumPhotoPickerLibrarySource, isOnline: () -> Bool = { false }
+    ) async {
+        guard content != .choose, !Task.isCancelled else { return }
+        libraryLoadGeneration &+= 1
+        let generation = libraryLoadGeneration
+        var usedConnection = libraryReconnectGeneration
         libraryLoadFailure = nil
-        libraryLoadFailure = await library.loadWholeLibraryIfNeeded()
+        while !Task.isCancelled {
+            let failure = await library.loadWholeLibraryIfNeeded()
+            guard !Task.isCancelled, generation == libraryLoadGeneration else { return }
+            if failure?.cause == .network, isOnline(), usedConnection != libraryReconnectGeneration {
+                usedConnection = libraryReconnectGeneration
+                continue
+            }
+            // An abort from the provider can be retried while the picker itself is still open.
+            if let failure, failure.cause == .cancelled {
+                libraryLoadFailure = .init(message: failure.message, cause: .localTransient)
+            } else {
+                libraryLoadFailure = failure
+            }
+            return
+        }
+    }
+
+    func connectionRestored() {
+        libraryReconnectGeneration &+= 1
+        if libraryLoadFailure?.cause == .network { libraryReloadRequests?.yield(.reconnect) }
     }
 
     /// Applies what the source shows and the album's own photos. `albumItems` is nil while the album itself still

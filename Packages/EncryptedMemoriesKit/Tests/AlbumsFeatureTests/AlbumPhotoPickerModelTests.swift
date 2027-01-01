@@ -117,6 +117,84 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
 
     // MARK: Library source
 
+    func testAReachableConnectionDoesNotRepeatAPermissionRefusal() async {
+        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
+        let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
+        library.failure = .init(message: "", cause: .permission)
+        library.beforeReturn = { model.connectionRestored() }
+
+        await model.loadLibrary(from: library, isOnline: { true })
+        await model.update(from: library, albumItems: [])
+
+        XCTAssertEqual(library.reads, 1)
+        XCTAssertEqual(model.content, .failed(.init(message: "", cause: .permission)))
+    }
+
+    func testProviderAbortWhileThePickerIsOpenKeepsAUsefulRetry() async {
+        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
+        let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
+        library.failure = .init(message: "", cause: .cancelled)
+
+        await model.loadLibrary(from: library)
+        await model.update(from: library, albumItems: [])
+
+        let retry = WholeLibraryLoadFailure(message: "", cause: .localTransient)
+        XCTAssertEqual(model.content, .failed(retry))
+        XCTAssertTrue(retry.canRetry)
+    }
+
+    func testASecondReconnectRecoversTheNetworkFailureOfTheFirstReload() async {
+        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
+        let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
+        library.failure = .init(message: "", cause: .network)
+        library.beforeReturn = { [weak library] in
+            guard let library, library.reads <= 2 else { return }
+            model.connectionRestored()
+            if library.reads == 2 { library.failure = nil }
+        }
+
+        await model.loadLibrary(from: library, isOnline: { true })
+        await model.update(from: library, albumItems: [])
+
+        XCTAssertEqual(library.reads, 3)
+        XCTAssertEqual(model.content, .choose)
+        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("photo")])
+    }
+
+    func testClosingThePickerCancelsTheLoadOwnerAndRefusesLateRetry() async {
+        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
+        let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
+        library.failure = .init(message: "", cause: .network)
+        let (entered, entry) = AsyncStream<Void>.makeStream()
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        library.beforeReturn = {
+            entry.finish()
+            for await _ in pending {}
+        }
+        let owner = Task { await model.observeLibrary(from: library, isOnline: { true }) }
+        for await _ in entered {}
+        owner.cancel()
+        await owner.value
+        model.connectionRestored()
+        model.libraryReloadRequests?.yield(.manual)
+
+        XCTAssertEqual(library.reads, 1)
+        XCTAssertNil(model.libraryLoadFailure)
+    }
+
+    func testARejectedSessionUsesTheExistingSignInSentenceWithoutRetry() async {
+        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
+        let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
+        library.failure = .init(message: "", cause: .authentication)
+        await model.loadLibrary(from: library)
+        await model.update(from: library, albumItems: [])
+
+        guard case .failed(let failure) = model.content else { return XCTFail("Expected a visible failure") }
+        XCTAssertEqual(failure.message, LibraryLoadFailureMessage.rejectedSession)
+        XCTAssertFalse(failure.canRetry)
+    }
+
     // MARK: Selection and submit
 
     func testAnEmptySelectionCannotBeSubmittedAndSendsNoRequest() async {
@@ -239,5 +317,29 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
         XCTAssertEqual(outcome, .failed)
         XCTAssertTrue(backend.added.isEmpty)
         XCTAssertNotNil(coordinator.actionFailure)
+    }
+}
+
+@MainActor private final class PickerLibrary: AlbumPhotoPickerLibrarySource {
+    let item: PhotoItem
+    var failure: WholeLibraryLoadFailure?
+    var beforeReturn: (() async -> Void)?
+    private(set) var reads = 0
+    var wholeLibraryGridItems: [PhotoItem] = []
+    var wholeLibraryInventoryAuthority: SourceInventoryAuthority = .hydrating
+    var wholeLibraryContentRevision: UInt64 = 0
+    var wholeLibraryInventoryAuthorityRevision: UInt64 = 0
+    var pendingMembershipRevision: UInt64 = 0
+
+    init(item: PhotoItem) { self.item = item }
+
+    func loadWholeLibraryIfNeeded() async -> WholeLibraryLoadFailure? {
+        reads += 1
+        let failure = failure
+        await beforeReturn?()
+        if let failure { return failure }
+        wholeLibraryGridItems = [item]
+        wholeLibraryInventoryAuthority = .authoritative
+        return nil
     }
 }

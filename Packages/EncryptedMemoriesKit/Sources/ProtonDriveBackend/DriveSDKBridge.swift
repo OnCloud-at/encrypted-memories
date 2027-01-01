@@ -647,6 +647,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
     }
 
+    nonisolated func wholeLibraryTransportFailureCause(for error: any Error) -> FailureCause? {
+        requestFailure(error)
+    }
+
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot {
         try await withOpenSession(cause: .timelineFull) { bridge in
             try await bridge.loadTimelineSnapshotImpl()
