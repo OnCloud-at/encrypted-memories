@@ -149,11 +149,15 @@ public final class VideoPlaybackController {
                     box.value?.onDurationKnown(of: observed, uid: uid, identity: identity)
                 }
             })
+        let recovery = self.recovery
+        let recoveryStream = recoverOnReconnect ? streamingAsset as? StreamingVideoAsset : nil
         observations.append(
-            player.observe(\.timeControlStatus, options: [.new]) { observed, _ in
-                let raw = observed.timeControlStatus.rawValue
+            player.observe(\.timeControlStatus, options: [.new]) { [weak recoveryStream] observed, _ in
+                if let recoveryStream {
+                    recovery.observe(observed.timeControlStatus, interruption: recoveryStream.playbackInterruption)
+                }
                 Task { @MainActor in
-                    box.value?.onTimeControl(raw, uid: uid, identity: identity)
+                    box.value?.onTimeControl(uid: uid, identity: identity)
                 }
             })
 
@@ -179,6 +183,7 @@ public final class VideoPlaybackController {
             center.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
             ) { _ in
+                recovery.stop()
                 Task { @MainActor in
                     box.value?.onEnded(uid: uid, identity: identity)
                 }
@@ -224,17 +229,11 @@ public final class VideoPlaybackController {
     /// `timeControlStatus` is authoritative for native play, pause, replay, and waiting. This handler only
     /// mirrors the native state. It never issues play or pause commands.
     private func onTimeControl(
-        _ observedStatus: Int,
         uid: PhotoUID,
         identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity), let player else { return }
         logPlayer(item: player.currentItem, player: player)
-        if recoverOnReconnect, observedStatus == player.timeControlStatus.rawValue,
-            let status = AVPlayer.TimeControlStatus(rawValue: observedStatus)
-        {
-            recovery.observe(status, interruption: (streamingAsset as? StreamingVideoAsset)?.playbackInterruption)
-        }
         switch player.timeControlStatus {
         case .waitingToPlayAtSpecifiedRate:
             setPlaysOrWaitsToPlay(true)
@@ -280,7 +279,6 @@ public final class VideoPlaybackController {
         cancelWatchdog()
         setPlaysOrWaitsToPlay(false)
         hasPlayedToEnd = true
-        recovery.stop()
         transition(.ready)
     }
 
@@ -355,7 +353,7 @@ public final class VideoPlaybackController {
         setPlaysOrWaitsToPlay(false)
         currentUID = nil
         hasStartedPlayback = false
-        recovery.stop()
+        recovery = PlaybackRecoveryIntent()
         isStreaming = false
     }
 

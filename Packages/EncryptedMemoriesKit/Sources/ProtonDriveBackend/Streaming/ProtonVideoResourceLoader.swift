@@ -202,9 +202,9 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                     try await self.admitted { [self] in
                         try await self.serve(dataRequest, request: loadingRequest)
                     }
-                    self.finishRequest(key: key, id: taskID, error: nil)
+                    self.finishRequest(loadingRequest, id: taskID, error: nil)
                 } catch {
-                    self.finishRequest(key: key, id: taskID, error: error)
+                    self.finishRequest(loadingRequest, id: taskID, error: error)
                 }
             }
             tasks[key] = RequestTask(id: taskID, task: task, completion: completion)
@@ -219,7 +219,10 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         didCancel loadingRequest: AVAssetResourceLoadingRequest
     ) {
         let key = ObjectIdentifier(loadingRequest)
-        let request = lock.withLock { tasks.removeValue(forKey: key) }
+        let request = lock.withLock {
+            if interruptedRead?.request == key { interruptedRead = nil }
+            return tasks.removeValue(forKey: key)
+        }
         request?.completion.cancel()
         request?.task.cancel()
         // The read-ahead stays alive: AVFoundation also cancels for reasons other than a seek (for example
@@ -235,14 +238,21 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         let failure: ConnectionLossWait.PublishedFailure
     }
 
-    private var interruptedRead: ConnectionLossWait.PublishedFailure?
-    var playbackInterruption: ConnectionLossWait.PublishedFailure? { lock.withLock { interruptedRead } }
+    private var interruptedRead: (request: ObjectIdentifier, failure: ConnectionLossWait.PublishedFailure)?
+    var playbackInterruption: ConnectionLossWait.PublishedFailure? { lock.withLock { interruptedRead?.failure } }
 
-    private func finishRequest(key: ObjectIdentifier, id: UUID, error: Error?) {
+    private func finishRequest(_ request: AVAssetResourceLoadingRequest, id: UUID, error: Error?) {
+        let key = ObjectIdentifier(request)
         let interruption = error as? InterruptedBlock
         let completion = lock.withLock { () -> VideoLoadingRequestCompletion? in
             guard tasks[key]?.id == id else { return nil }
-            if interruptedRead == nil { interruptedRead = interruption?.failure }
+            if !Task.isCancelled, !request.isCancelled {
+                if error == nil {
+                    interruptedRead = nil
+                } else if let interruption, interruptedRead == nil {
+                    interruptedRead = (key, interruption.failure)
+                }
+            }
             return tasks.removeValue(forKey: key)?.completion
         }
         completion?.finish(interruption?.cause ?? error)

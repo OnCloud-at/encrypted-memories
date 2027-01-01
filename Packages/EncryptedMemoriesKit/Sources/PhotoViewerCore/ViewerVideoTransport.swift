@@ -1,23 +1,27 @@
 import AVFoundation
+import Foundation
 import Observation
 import PhotosCore
 
 /// Native player status can pause when a failed block is delivered. That pause must not erase the previous intent.
-struct PlaybackRecoveryIntent {
+final class PlaybackRecoveryIntent: @unchecked Sendable {
+    private let lock = NSLock()
     private var armed = false
 
-    mutating func observe(
+    func observe(
         _ status: AVPlayer.TimeControlStatus, interruption: ConnectionLossWait.PublishedFailure?
     ) {
         guard interruption == nil else { return }
-        if status == .playing { armed = true }
-        if status == .paused { stop() }
+        lock.withLock {
+            if status == .playing { armed = true }
+            if status == .paused { armed = false }
+        }
     }
 
-    mutating func stop() { armed = false }
+    func stop() { lock.withLock { armed = false } }
 
     func failure(from interruption: ConnectionLossWait.PublishedFailure?) -> ConnectionLossWait.PublishedFailure? {
-        armed ? interruption : nil
+        lock.withLock { armed ? interruption : nil }
     }
 }
 
@@ -39,17 +43,20 @@ public final class ViewerVideoTransport: Equatable {
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private weak var stream: StreamingVideoAsset?
-    @ObservationIgnored private var recovery = PlaybackRecoveryIntent()
+    private let recovery = PlaybackRecoveryIntent()
 
     public var reconnect: ConnectionLossWait.PublishedFailure? { recovery.failure(from: stream?.playbackInterruption) }
 
     public init(player: AVPlayer, stream: StreamingVideoAsset? = nil) {
         self.player = player
         self.stream = stream
+        let recovery = self.recovery
         observations = [
-            player.observe(\.timeControlStatus) { [weak self] observed, _ in
-                let status = observed.timeControlStatus.rawValue
-                Task { @MainActor in self?.followPlayer(status) }
+            player.observe(\.timeControlStatus) { [weak self, weak stream] observed, _ in
+                if let stream {
+                    recovery.observe(observed.timeControlStatus, interruption: stream.playbackInterruption)
+                }
+                Task { @MainActor in self?.followPlayer() }
             }
         ]
         guard let item = player.currentItem else { return }
@@ -147,12 +154,7 @@ public final class ViewerVideoTransport: Equatable {
     }
 
     /// The system can pause and resume the player too, for example at the end, in Picture in Picture or for a call.
-    private func followPlayer(_ observedStatus: Int) {
-        if observedStatus == player.timeControlStatus.rawValue,
-            let status = AVPlayer.TimeControlStatus(rawValue: observedStatus)
-        {
-            recovery.observe(status, interruption: stream?.playbackInterruption)
-        }
+    private func followPlayer() {
         isProgressing = player.timeControlStatus == .playing
         if !isScrubbing { isPlaying = player.timeControlStatus != .paused }
     }

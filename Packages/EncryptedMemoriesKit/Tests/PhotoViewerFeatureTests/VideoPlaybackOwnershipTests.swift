@@ -12,7 +12,7 @@ struct VideoPlaybackOwnershipTests {
         let uid = PhotoUID(volumeID: "test", nodeID: "video")
         let failure = try #require(
             ConnectionLossWait.PublishedFailure(uid: uid, after: connection.restorationToken(for: uid)))
-        var intent = PlaybackRecoveryIntent()
+        let intent = PlaybackRecoveryIntent()
         var reloads = 0
         let reload = { reloads += 1 }
 

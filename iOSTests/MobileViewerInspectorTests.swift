@@ -195,6 +195,29 @@ final class MobileViewerInspectorTests: XCTestCase {
         XCTAssertEqual(lifetime.loadedUIDs, [video.uid, video.uid])
     }
 
+    @MainActor func testNativePauseBeforeALateBlockFailureDoesNotRearmPlayback() async throws {
+        let clip = try await makeVideoClip(frameCount: 60)
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let lifetime = ViewerVideoLifetimeProbe()
+        let stream = StreamingVideoAsset(asset: AVURLAsset(url: clip), retaining: lifetime)
+        defer { stream.close() }
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: stream.asset))
+        let transport = ViewerVideoTransport(player: player, stream: stream)
+        transport.play()
+        try await waitForVideo("The player is running before the native pause") {
+            transport.isRunning && player.timeControlStatus == .playing
+        }
+
+        player.pause()
+        XCTAssertEqual(player.timeControlStatus, .paused)
+        let uid = PhotoUID(volumeID: "test", nodeID: "video")
+        let token = ConnectionLossWait.shared.restorationToken(for: uid)
+        lifetime.recordInterruption(ConnectionLossWait.PublishedFailure(uid: uid, after: token))
+        try await waitForVideo("The native pause reaches the viewer") { !transport.isPlaying }
+
+        XCTAssertNil(transport.reconnect, "A later block failure must not undo the native pause")
+    }
+
     @MainActor func testPausedVideoKeepsPlayerStreamAndSeekTimeAcrossResizes() async throws {
         try await verifyVideoContinuity(playing: false)
     }
