@@ -15,7 +15,7 @@ struct InfoPanelView<SimilarPhotos: View>: View {
     let albumTitles: [String]
     let canLoadAlbumMemberships: Bool
     let isLoadingAlbumMemberships: Bool
-    let albumMembershipsLoadFailed: Bool
+    let albumMembershipFailure: ViewerAlbumMembershipFailure?
     let onRetry: () -> Void
     let extraInfo: AnyView
     @ViewBuilder let similarPhotos: SimilarPhotos
@@ -125,8 +125,8 @@ struct InfoPanelView<SimilarPhotos: View>: View {
                 .textCase(.uppercase)
             if isLoadingAlbumMemberships {
                 ProgressSpinner(accessibilityLabel: L10n.string("infopanel.albums"))
-            } else if albumMembershipsLoadFailed {
-                ViewerAlbumMembershipsFailedView(onRetry: onRetry)
+            } else if let albumMembershipFailure {
+                ViewerAlbumMembershipsFailedView(canRetry: albumMembershipFailure.canRetry, onRetry: onRetry)
                     .font(.caption)
             } else if albumTitles.isEmpty {
                 Text(L10n.string("infopanel.no_albums"))

@@ -1,4 +1,18 @@
 import Foundation
+import PhotosCore
+
+public struct ViewerAlbumMembershipFailure: Sendable {
+    public let canRetry: Bool
+    public let reconnectAfter: ConnectionLossWait.RestorationToken?
+
+    public init(cause: FailureCause?, connection: ConnectionLossWait.RestorationToken?) {
+        canRetry =
+            FailurePolicy.resolve(
+                cause ?? .unknown, situation: .awaitedByPerson, safety: .safeRead, retriesExhausted: true
+            ).retry == .manual
+        reconnectAfter = cause == .network ? connection : nil
+    }
+}
 
 /// Publishes the two independent reads of the viewer's Info panel: the photo metadata and the album memberships.
 /// Both start together; each result is shown as soon as it arrives, so a slow album read never holds back the

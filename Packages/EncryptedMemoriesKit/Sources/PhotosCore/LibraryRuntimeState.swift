@@ -133,6 +133,8 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
     /// The device is charging or full. iPhone and iPad publish their measured state.
     public var isOnExternalPower: Bool
     public var network: LibraryNetworkState
+    // Keep the transition in the latest snapshot so a delayed reader can still see it.
+    fileprivate(set) var restoredConnections: UInt64 = 0
     public var executionOpportunity: LibraryExecutionOpportunity
     /// The work that a background window runs now. Only `BackgroundWorkScheduler` writes it. In the background, work of
     /// the library runs only while its rank is in this set.
@@ -260,6 +262,12 @@ public final class LibraryRuntimeState: @unchecked Sendable {
             transform(&next)
             next.activeUserTransferCount = max(0, next.activeUserTransferCount)
             next.generation = current.generation
+            next.restoredConnections = current.restoredConnections
+            if current.network.isDetermined, !current.network.isReachable,
+                next.network.isDetermined, next.network.isReachable
+            {
+                next.restoredConnections &+= 1
+            }
             // The timestamp describes an accepted semantic transition; it must not itself make a
             // no-op update look different and flood newest-only subscribers.
             next.monotonicUptimeNanoseconds = current.monotonicUptimeNanoseconds

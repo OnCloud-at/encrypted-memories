@@ -20,17 +20,33 @@ public enum VideoPreparationRetry {
     public static func run<Result>(
         delays: (VideoPlaybackError) -> [Duration] = { $0.silentRetryDelays },
         wait: (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        source: (any Sendable)? = nil,
+        onConnectionFailure: (() -> Void)? = nil,
+        isolation: isolated (any Actor)? = #isolation,
         attempt: () async throws -> Result
     ) async throws -> Result {
         var retries = 0
         while true {
+            let connection = ConnectionLossWait.shared
+            let restoration = onConnectionFailure.map { _ in connection.restorationToken }
             do {
                 return try await attempt()
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                guard !Task.isCancelled, let delay = nextDelay(after: error, retries: retries, delays: delays)
-                else { throw error }
+                try Task.checkCancellation()
+                guard !(error is VideoStreamError) else { throw error }
+                let delay = nextDelay(after: error, retries: retries, delays: delays)
+                if let restoration, let onConnectionFailure,
+                    ConnectionLossWait.readFailureCause(error, source: source) == .network,
+                    delay == nil || connection.isOfflineOrRestored(since: restoration)
+                {
+                    onConnectionFailure()
+                    guard await connection.waitForRestoration(after: restoration) else { throw CancellationError() }
+                    retries = 0
+                    continue
+                }
+                guard let delay else { throw error }
                 await wait(delay)
                 try Task.checkCancellation()
                 retries += 1

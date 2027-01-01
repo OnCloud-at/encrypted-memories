@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import MediaByteCache
 import MediaCache
+import Observation
 import PhotoViewerFeature
 import PhotosCore
 import XCTest
@@ -35,6 +36,22 @@ final class VideoFailureRetryTests: XCTestCase {
     }
 
     // MARK: - Silent retries
+
+    @MainActor
+    func testAVideoReadRecoversWhenTheConnectionReturnsBeforeTheOfflineErrorArrives() async throws {
+        let runtime = LibraryRuntimeState.shared
+        let previousNetwork = runtime.snapshot().network
+        runtime.update { $0.network = .init(isReachable: false) }
+        defer { runtime.update { $0.network = previousNetwork } }
+        let streamer = ScriptedStreamProvider(steps: [.returnConnection, .fail(Self.codec)])
+        let wait = ControlledWait()
+        let model = try makeModel(streamer: streamer, wait: wait)
+        model.start()
+
+        for await count in Observations({ model.finishedLoadCount }) where count == 1 { break }
+        XCTAssertEqual(model.videoState, .failed(.unsupportedCodec))
+        XCTAssertTrue(wait.requested.isEmpty)
+    }
 
     /// A network failure, a timeout and missing video information wait behind the loading indicator like a rate
     /// limit, and the viewer shows the same failure when the last attempt fails too.
@@ -298,6 +315,7 @@ private struct TypedFailure: VideoPlaybackClassifiable {
 
 private enum StreamStep {
     case fail(any Error)
+    case returnConnection
     /// Waits until the test opens the stream, then delivers an asset.
     case lateSuccess(LateStream)
 }
@@ -323,6 +341,9 @@ private actor ScriptedStreamProvider: VideoStreamProvider {
         nodeIDs.append(uid.nodeID)
         switch steps[min(nodeIDs.count, steps.count) - 1] {
         case .fail(let error): throw error
+        case .returnConnection:
+            LibraryRuntimeState.shared.update { $0.network = .init() }
+            throw URLError(.notConnectedToInternet)
         case .lateSuccess(let late): return await late.deliver()
         }
     }

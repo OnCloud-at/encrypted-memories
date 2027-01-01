@@ -26,6 +26,30 @@ final class ViewerTitleMetadataCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testOfflineInfoCanReloadOnAConnectionReturn() async throws {
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(network: LibraryNetworkState(isReachable: false)))
+        let connection = ConnectionLossWait(state: runtime)
+        let item = PhotoItem(
+            uid: PhotoUID(volumeID: "v", nodeID: "n0"), captureTime: .distantPast, mediaType: "image/jpeg")
+        let coordinator = ViewerTitleMetadataCoordinator(
+            metadataProvider: OfflineMetadataProvider(runtime: runtime), placeNameResolver: nil,
+            connection: connection, infoRereadPause: { _ in XCTFail("An offline read must wait for a connection") })
+
+        let failure = await coordinator.resolveForInfo(item)
+        XCTAssertEqual(failure.metadataLoadState, .failed)
+        XCTAssertEqual(failure.failureCause, .network)
+        let token = try XCTUnwrap(failure.reconnectAfter)
+        runtime.update { $0.network = .init() }
+        let restored = await connection.waitForRestoration(after: token)
+        XCTAssertTrue(restored)
+
+        coordinator.invalidate(item.uid)
+        let recovered = await coordinator.resolveForInfo(item)
+        XCTAssertEqual(recovered.metadata?.filename, "photo.jpg")
+    }
+
+    @MainActor
     func testCancelledPrivacyResolutionCanResolveAfterReenabling() async {
         let places = TogglePlaceResolver()
         let item = PhotoItem(
@@ -41,6 +65,15 @@ final class ViewerTitleMetadataCoordinatorTests: XCTestCase {
         coordinator.cancelAll()
         let refreshed = await coordinator.resolve(item)
         XCTAssertEqual(refreshed.placeName, "48.0,16.2")
+    }
+}
+
+private struct OfflineMetadataProvider: PhotoMetadataProvider {
+    let runtime: LibraryRuntimeState
+
+    func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
+        guard runtime.snapshot().network.isReachable else { throw URLError(.notConnectedToInternet) }
+        return PhotoMetadata(filename: "photo.jpg")
     }
 }
 

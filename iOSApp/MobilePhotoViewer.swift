@@ -88,7 +88,7 @@ struct MobilePhotoViewer: View {
     @State private var albumAddRequest: AlbumAddRequest?
     @State private var albumTitles: [String] = []
     @State private var isLoadingAlbumMemberships = false
-    @State private var albumMembershipsLoadFailed = false
+    @State private var albumMembershipFailure: ViewerAlbumMembershipFailure?
     /// The title/info metadata request already resolves the authoritative link MIME type. Feed that
     /// result into the page router too, so a video mislabeled by incomplete timeline metadata switches to
     /// native playback instead of leaving the image page spinning forever.
@@ -343,9 +343,9 @@ struct MobilePhotoViewer: View {
                     albumTitles: albumTitles,
                     canLoadAlbumMemberships: libraryModel.facade?.albums != nil,
                     isLoadingAlbumMemberships: isLoadingAlbumMemberships,
-                    albumMembershipsLoadFailed: albumMembershipsLoadFailed,
+                    albumMembershipFailure: albumMembershipFailure,
                     placeName: mapAndPlacesEnabled ? titleMetadataState.resolution?.placeName : nil,
-                    onRetry: retryCurrentMetadata,
+                    onRetry: { retryCurrentMetadata() },
                     onClose: { showInfo = false },
                     extraInfo: AnyView(
                         PeoplePhotoSection(
@@ -365,6 +365,15 @@ struct MobilePhotoViewer: View {
                             search: search, onOpen: openSimilarPhoto
                         )
                         .disabled(selection.isBusy)
+                    }
+                }
+                .retryOnConnectionReturn(
+                    after: showInfo
+                        ? titleMetadataState.resolution?.reconnectAfter ?? albumMembershipFailure?.reconnectAfter
+                        : nil
+                ) {
+                    if showInfo, currentBaseItem?.uid == item.uid {
+                        retryCurrentMetadata(afterConnectionReturn: true)
                     }
                 }
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
@@ -876,12 +885,14 @@ struct MobilePhotoViewer: View {
         titleMetadataCoordinator.prepare(items: items, around: index)
         metadataLoadState = .idle
         albumTitles = []
-        albumMembershipsLoadFailed = false
+        albumMembershipFailure = nil
         guard let item = mutations?.libraryItem else { return }
         let uid = item.uid
         titleMetadataState = titleMetadataCoordinator.state(for: uid)
         metadataLoadState = .loading
         let albums = libraryModel.facade?.albums
+        let source = libraryModel.backend
+        let connection = uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
         isLoadingAlbumMemberships = albums != nil
         let coordinator = titleMetadataCoordinator
         // Asked by the coordinator when the read ends: only an Info that is open then repeats a failed read.
@@ -901,13 +912,17 @@ struct MobilePhotoViewer: View {
                     resolvedMediaKinds[uid] = resolvedKind
                 }
             },
-            publishMemberships: { applyAlbumMembershipResult($0) }
+            publishMemberships: {
+                applyAlbumMembershipResult($0, provider: albums, source: source, connection: connection)
+            }
         )
     }
 
-    private func retryCurrentMetadata() {
+    private func retryCurrentMetadata(afterConnectionReturn: Bool = false) {
         guard let uid = currentBaseItem?.uid else { return }
-        titleMetadataCoordinator.invalidate(uid)
+        if !afterConnectionReturn || metadataLoadState == .failed {
+            titleMetadataCoordinator.invalidate(uid)
+        }
         metadataRequestGeneration &+= 1
     }
 
@@ -923,18 +938,22 @@ struct MobilePhotoViewer: View {
     }
 
     @MainActor
-    private func applyAlbumMembershipResult(_ result: Result<[String], Error>?) {
+    private func applyAlbumMembershipResult(
+        _ result: Result<[String], Error>?, provider: (any PhotoAlbumMembershipProviding)?,
+        source: (any Sendable)?, connection: ConnectionLossWait.RestorationToken?
+    ) {
         isLoadingAlbumMemberships = false
         switch result {
         case .success(let titles):
             albumTitles = titles
-            albumMembershipsLoadFailed = false
-        case .failure:
+            albumMembershipFailure = nil
+        case .failure(let error):
             albumTitles = []
-            albumMembershipsLoadFailed = true
+            albumMembershipFailure = ViewerAlbumMembershipFailure(
+                cause: provider?.membershipReadFailureCause(error, source: source), connection: connection)
         case nil:
             albumTitles = []
-            albumMembershipsLoadFailed = false
+            albumMembershipFailure = nil
         }
     }
 
@@ -2081,6 +2100,7 @@ private struct MobileVideoPage: View {
     @State private var streamingAsset: StreamingVideoAsset?
     /// The classified cause of the failure that the page shows; nil while nothing failed.
     @State private var failure: VideoPlaybackError?
+    @State private var playbackConnection: ConnectionLossWait.RestorationToken?
     /// Changes when the person taps Try again, so the preparation task starts again.
     @State private var retryCount = 0
     /// True while the failure card is taller than the page and scrolls.
@@ -2108,7 +2128,10 @@ private struct MobileVideoPage: View {
     var body: some View {
         ZStack {
             if let failure {
-                PlaybackFailedView(failure, needsNetwork: !item.uid.isLocalPending) { retryCount += 1 }
+                PlaybackFailedView(
+                    failure, needsNetwork: !item.uid.isLocalPending,
+                    reconnectAfter: isCurrent && failure == .networkUnavailable ? playbackConnection : nil
+                ) { retryCount += 1 }
             } else {
                 if let transport {
                     MobileNativeVideoPlayer(
@@ -2173,13 +2196,14 @@ private struct MobileVideoPage: View {
             VideoPlaybackTuning.reportDuration(of: item, to: streamingAsset)
         }
         .onChange(of: transport?.failure) { _, failure in
-            if let failure { failPlayback(failure) }
+            if let failure { failPlayback(failure, observedError: transport?.player.currentItem?.error) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { note in
             guard let item = transport?.player.currentItem, note.object as? AVPlayerItem === item else { return }
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             failPlayback(
-                (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)
-                    .map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"))
+                error.map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"),
+                observedError: error)
         }
         .onChange(of: transport?.isPlaying) { _, _ in updatePlaybackHold() }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -2291,11 +2315,29 @@ private struct MobileVideoPage: View {
         playbackGeneration &+= 1
         let generation = playbackGeneration
         failure = nil
-        let preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
+        playbackConnection = nil
+        var preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
         defer { preparation.end() }
+        let showConnectionFailure: (() -> Void)? =
+            item.uid.isLocalPending
+            ? nil
+            : {
+                preparation.end()
+                failure = .networkUnavailable
+            }
         do {
-            let streaming = try await VideoPreparationRetry.run {
-                item.uid.isLocalPending
+            let streaming = try await VideoPreparationRetry.run(
+                source: backend, onConnectionFailure: showConnectionFailure
+            ) {
+                guard !Task.isCancelled, isCurrent, generation == playbackGeneration,
+                    requestedSourceIdentity == sourceIdentity,
+                    requestedSourceRevision == libraryModel.scopePresentationRevision
+                else { throw CancellationError() }
+                if failure != nil {
+                    failure = nil
+                    preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
+                }
+                return item.uid.isLocalPending
                     ? try await libraryModel.viewerMedia.makeStreamingAsset(for: item.uid)
                     : try await backend.makeStreamingAsset(for: item.uid)
             }
@@ -2318,6 +2360,7 @@ private struct MobileVideoPage: View {
             playbackSourceIdentity = requestedSourceIdentity
             playbackSourceRevision = requestedSourceRevision
             let newTransport = ViewerVideoTransport(player: newPlayer)
+            playbackConnection = item.uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
             newTransport.play()
             transport = newTransport
             onTransportChange(newTransport, true)
@@ -2339,6 +2382,7 @@ private struct MobileVideoPage: View {
         playbackGeneration &+= 1
         playbackSourceIdentity = nil
         playbackSourceRevision = nil
+        playbackConnection = nil
         if let transport {
             onTransportChange(transport, false)
             transport.pause()
@@ -2354,9 +2398,11 @@ private struct MobileVideoPage: View {
         }
     }
 
-    private func failPlayback(_ error: VideoPlaybackError) {
+    private func failPlayback(_ error: VideoPlaybackError, observedError: (any Error)?) {
+        let reconnectAfter = error.playbackReconnectToken(playbackConnection, observedError: observedError)
         failure = error
         teardown()
+        playbackConnection = reconnectAfter
     }
 }
 

@@ -1,10 +1,32 @@
 import Foundation
 import PhotoViewerCore
+import PhotosCore
 import Testing
 
 @Suite("Viewer Info publication")
 @MainActor
 struct ViewerInfoPublicationTests {
+    @Test func aPublishedAlbumReadFailureCanFollowAConnectionReturn() async throws {
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(network: LibraryNetworkState(isReachable: false)))
+        let connection = ConnectionLossWait(state: runtime)
+        let token = connection.restorationToken
+        var membershipFailure: ViewerAlbumMembershipFailure?
+        await ViewerInfoPublication.run(
+            metadata: { "metadata" },
+            memberships: { ViewerAlbumMembershipFailure(cause: .network, connection: token) },
+            isCurrent: { true },
+            publishMetadata: { _ in },
+            publishMemberships: { membershipFailure = $0 })
+
+        let failure = try #require(membershipFailure)
+        #expect(failure.canRetry)
+        let wake = try #require(failure.reconnectAfter)
+        runtime.update { $0.network = .init() }
+        #expect(await connection.waitForRestoration(after: wake))
+        #expect(ViewerAlbumMembershipFailure(cause: .serviceTemporary, connection: token).reconnectAfter == nil)
+    }
+
     @Test(arguments: [false, true])
     func nothingMoreIsPublishedAfterThePhotoChangedOrTheRunWasCancelled(cancelled: Bool) async throws {
         let albums = Gate()

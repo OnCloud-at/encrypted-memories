@@ -1,5 +1,17 @@
 import PhotosCore
 
+public extension PhotoAlbumMembershipProviding {
+    /// The catalog wraps transport errors. Prefer the original evidence when the library can classify it.
+    func membershipReadFailureCause(_ error: any Error, source: (any Sendable)?) -> FailureCause? {
+        if let underlying = (error as? AlbumError)?.underlyingCause,
+            let cause = ConnectionLossWait.readFailureCause(underlying, source: source)
+        {
+            return cause
+        }
+        return ConnectionLossWait.readFailureCause(error, source: source)
+    }
+}
+
 extension AlbumError: FailureClassifiable {
     public var failureCause: FailureCause {
         if case .requestFailed(let cause) = self, FailureCancellation.isCancellation(cause.underlyingError) {

@@ -68,7 +68,11 @@ public final class PhotoViewerModel {
     public var metadata: PhotoMetadata? { metadataLoadState.metadata }
     public private(set) var albumTitles: [String] = []
     public private(set) var isLoadingAlbumMemberships = false
-    public private(set) var albumMembershipsLoadFailed = false
+    public private(set) var albumMembershipFailure: ViewerAlbumMembershipFailure?
+    var infoReconnectAfter: ConnectionLossWait.RestorationToken? {
+        guard showInfo else { return nil }
+        return titleMetadataState.resolution?.reconnectAfter ?? albumMembershipFailure?.reconnectAfter
+    }
     public var canLoadAlbumMemberships: Bool { albumMembershipProvider != nil }
 
     /// Known GPS photos keep their two-line geometry while nearby metadata resolves. Photos without a proven
@@ -229,10 +233,12 @@ public final class PhotoViewerModel {
         }
     }
 
-    public func retryMetadata() {
+    public func retryMetadata(afterConnectionReturn: Bool = false) {
         guard showInfo else { return }
-        titleMetadataCoordinator.invalidate(current.uid)
-        resolvePlaceName(for: current)
+        if !afterConnectionReturn || metadataLoadState == .failed {
+            titleMetadataCoordinator.invalidate(current.uid)
+            resolvePlaceName(for: current)
+        }
         loadMetadata()
     }
 
@@ -246,14 +252,26 @@ public final class PhotoViewerModel {
         guard showInfo, mutations.libraryItem.uid == uid else { return }
         albumMembershipTask?.cancel()
         albumTitles = []
-        albumMembershipsLoadFailed = false
+        albumMembershipFailure = nil
         isLoadingAlbumMemberships = albumMembershipProvider != nil
         guard let albumMembershipProvider else { return }
+        let connection = uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
+        let source = metadataProvider
         albumMembershipTask = Task { [weak self, albumMembershipProvider] in
-            let titles = try? await albumMembershipProvider.albumMembershipTitles(for: uid)
+            let titles: [String]
+            let failure: ViewerAlbumMembershipFailure?
+            do {
+                titles = try await albumMembershipProvider.albumMembershipTitles(for: uid)
+                failure = nil
+            } catch {
+                titles = []
+                failure = ViewerAlbumMembershipFailure(
+                    cause: albumMembershipProvider.membershipReadFailureCause(error, source: source),
+                    connection: connection)
+            }
             guard !Task.isCancelled, let self, self.mutations.libraryItem.uid == uid else { return }
-            self.albumTitles = titles ?? []
-            self.albumMembershipsLoadFailed = titles == nil
+            self.albumTitles = titles
+            self.albumMembershipFailure = failure
             self.isLoadingAlbumMemberships = false
         }
     }
@@ -785,70 +803,51 @@ public final class PhotoViewerModel {
     /// MIME type, so the streaming probe performs a lightweight metadata check and rejects images before key
     /// setup. Videos then use byte-range streaming while images continue through the original-data path.
     private func resolveMedia(for item: PhotoItem, needsDisplayFallback: Bool) async {
-        var silentRetries = 0
-        while let delay = await resolveMediaOnce(
-            for: item, needsDisplayFallback: needsDisplayFallback, silentRetries: silentRetries)
-        {
-            // The failure goes away by itself, for example a rate limit: wait behind the loading indicator and ask
-            // again. A new load of the viewer cancels this task, and so does the next item.
-            video.setResolving()
-            await silentRetryWait(delay)
-            guard !Task.isCancelled, isDisplaying(item), sessionIsCurrent() else { return }
-            silentRetries += 1
-        }
-    }
-
-    /// One attempt to resolve the media. Returns the wait before another attempt when the video failure should be
-    /// retried silently, otherwise nil.
-    private func resolveMediaOnce(
-        for item: PhotoItem, needsDisplayFallback: Bool, silentRetries: Int
-    ) async -> Duration? {
-        guard sessionIsCurrent() else { return nil }
+        guard sessionIsCurrent() else { return }
         guard let streamer else {
             if item.isVideo {
                 video.fail(.streamURLUnavailable, uid: item.uid)
             } else {
                 await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
             }
-            return nil
+            return
         }
-        video.setResolving()
-        logViewer(item, strategy: "resolving", kind: nil)
-        let preparationActivity = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
-        defer { preparationActivity.end() }
+        let showConnectionFailure: (() -> Void)? =
+            item.isVideo && !item.uid.isLocalPending
+            ? { self.video.fail(.networkUnavailable, uid: item.uid) } : nil
         do {
-            let stream = try await streamer.makeStreamingAsset(for: item.uid)
-            guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else {
+            let stream = try await VideoPreparationRetry.run(
+                delays: item.isVideo ? silentRetryDelays : { _ in [] }, wait: silentRetryWait,
+                source: streamer, onConnectionFailure: showConnectionFailure
+            ) {
+                guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else {
+                    throw CancellationError()
+                }
+                video.setResolving()
+                logViewer(item, strategy: "resolving", kind: nil)
+                let preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
+                defer { preparation.end() }
+                return try await streamer.makeStreamingAsset(for: item.uid)
+            }
+            guard !Task.isCancelled, isDisplaying(item), sessionIsCurrent() else {
                 stream.close()
-                return nil
+                return
             }
             isLoadingOriginal = false
             logViewer(item, strategy: "range", kind: .video)
             video.playStreaming(asset: stream.asset, retaining: stream, uid: item.uid)
-        } catch is VideoStreamError {
-            // A non-video server MIME uses the image path.
-            guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return nil }
-            video.reset()
-            logViewer(item, strategy: "image", kind: .image)
-            await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
+        } catch is CancellationError {
+            return
         } catch {
-            // A real video (or unknown) whose stream setup failed stays failed rather than writing a
-            // decrypted full-video temp file.
-            guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return nil }
+            guard !Task.isCancelled, isDisplaying(item), sessionIsCurrent() else { return }
             video.reset()
-            if item.isVideo {
-                let failure = VideoPlaybackError.classify(error)
-                if let delay = VideoPreparationRetry.nextDelay(
-                    after: error, retries: silentRetries, delays: silentRetryDelays)
-                {
-                    return delay
-                }
-                video.fail(failure, uid: item.uid)
-            } else {
+            if error is VideoStreamError || !item.isVideo {
+                if error is VideoStreamError { logViewer(item, strategy: "image", kind: .image) }
                 await loadBoundedStillIfNeeded(for: item, needsDisplayFallback: needsDisplayFallback)
+            } else {
+                video.fail(VideoPlaybackError.classify(error), uid: item.uid)
             }
         }
-        return nil
     }
 
     /// Loads the bounded still of a Live Photo or of an item that needs the display fallback; any other item keeps

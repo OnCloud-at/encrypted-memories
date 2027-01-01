@@ -6,8 +6,10 @@ import SwiftUI
 /// row around it.
 public struct ViewerAlbumMembershipsFailedView: View {
     private let onRetry: () -> Void
+    private let canRetry: Bool
 
-    public init(onRetry: @escaping () -> Void) {
+    public init(canRetry: Bool = true, onRetry: @escaping () -> Void) {
+        self.canRetry = canRetry
         self.onRetry = onRetry
     }
 
@@ -15,9 +17,9 @@ public struct ViewerAlbumMembershipsFailedView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(Self.message, systemImage: Self.systemImage)
                 .foregroundStyle(.secondary)
-            RetryButton(.compact, action: onRetry)
+            if canRetry { RetryButton(.compact, action: onRetry) }
         }
-        .remoteFailure(.compact)
+        .remoteFailure(.compact, retryable: canRetry)
     }
 
     nonisolated static var message: String { L10n.string("infopanel.albums_load_failed") }

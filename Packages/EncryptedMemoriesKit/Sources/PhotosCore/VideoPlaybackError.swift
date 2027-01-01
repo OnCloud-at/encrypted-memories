@@ -119,15 +119,32 @@ public enum VideoPlaybackError: Error, Equatable, Sendable {
     /// changes its network. An error outside the URL domain is decided by its class.
     public static func repeatCannotHelp(_ error: any Error) -> Bool {
         if FailureCancellation.isCancellation(error) { return true }
-        var current: NSError? = error as NSError
+        let outer = error as NSError
+        if containsURLError(outer, matching: { noNetworkURLErrorCodes.contains($0.code) }) { return true }
+        return outer.domain == NSURLErrorDomain && !recoverableURLErrorCodes.contains(outer.code)
+    }
+
+    public static func isPlaybackConnectionFailure(_ error: any Error) -> Bool {
+        containsURLError(error as NSError, matching: { ConnectionLossWait.isConnectionFailure($0) })
+    }
+
+    public func playbackReconnectToken(
+        _ token: ConnectionLossWait.RestorationToken?, observedError: (any Error)?
+    ) -> ConnectionLossWait.RestorationToken? {
+        guard self == .networkUnavailable, let observedError, Self.isPlaybackConnectionFailure(observedError)
+        else { return nil }
+        return token
+    }
+
+    private static func containsURLError(_ error: NSError, matching matches: (NSError) -> Bool) -> Bool {
+        var current: NSError? = error
         var depth = 0
         while let ns = current, depth < 5 {
-            if ns.domain == NSURLErrorDomain, noNetworkURLErrorCodes.contains(ns.code) { return true }
+            if ns.domain == NSURLErrorDomain, matches(ns) { return true }
             current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
             depth += 1
         }
-        let outer = error as NSError
-        return outer.domain == NSURLErrorDomain && !recoverableURLErrorCodes.contains(outer.code)
+        return false
     }
 
     private static let noNetworkURLErrorCodes: Set<Int> = [
@@ -167,6 +184,9 @@ public extension VideoPlaybackError {
             // stays a player failure, which keeps Retry.
             let unsupported: Set<Int> = [-11828, -11829, -11833, -11850]
             if unsupported.contains(ns.code) { return .unsupportedCodec }
+            if isPlaybackConnectionFailure(error) {
+                return .networkUnavailable
+            }
             return .playerItemFailed(detail: "AV\(ns.code)")
         }
 

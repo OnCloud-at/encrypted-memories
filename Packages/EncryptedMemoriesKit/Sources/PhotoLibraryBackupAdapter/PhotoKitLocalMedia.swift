@@ -144,7 +144,7 @@ public struct PhotoKitLocalMedia: Sendable {
 public typealias LocalFileMedia = FullMediaProvider & VideoStreamProvider & OriginalFileProvider & PhotoMetadataProvider
 
 public struct LocalPendingMediaRouter: FullMediaProvider, VideoStreamProvider, OriginalByteStreamProvider,
-    OriginalFileProvider, PhotoMetadataPageProvider
+    OriginalFileProvider, PhotoMetadataPageProvider, ReadFailureReporting
 {
     private let remote: (any FullMediaProvider)?
     private let remoteVideo: (any VideoStreamProvider)?
@@ -169,6 +169,11 @@ public struct LocalPendingMediaRouter: FullMediaProvider, VideoStreamProvider, O
         guard uid.localPendingNamespace == .file else { return nil }
         guard let files else { throw PhotoKitLocalMedia.LocalMediaError.unavailable }
         return files
+    }
+
+    public nonisolated func transportReadFailureCause(for error: any Error) -> FailureCause? {
+        (remote as? any ReadFailureReporting)?.transportReadFailureCause(for: error)
+            ?? (remoteVideo as? any ReadFailureReporting)?.transportReadFailureCause(for: error)
     }
 
     package func metadataPage(for uids: [PhotoUID]) async throws -> PhotoMetadataPage {

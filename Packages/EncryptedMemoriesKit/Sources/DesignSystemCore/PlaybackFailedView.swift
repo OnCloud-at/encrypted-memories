@@ -9,7 +9,8 @@ import SwiftUI
 public struct PlaybackFailedView: View {
     private let needsNetwork: Bool
     private let error: VideoPlaybackError
-    private let retry: () -> Void
+    private let reconnectAfter: ConnectionLossWait.RestorationToken?
+    private let retry: @MainActor () -> Void
     /// The card's height at its ideal size, measured by a hidden probe that does not depend on the page height.
     @State private var cardHeight: CGFloat = 0
     /// The height of the page. Both viewers place the card inside their safe area, so all of it is usable.
@@ -17,9 +18,13 @@ public struct PlaybackFailedView: View {
     /// Whether the card is taller than its page and sits in a scroll view.
     @State private var scrolls = false
 
-    public init(_ error: VideoPlaybackError, needsNetwork: Bool = true, retry: @escaping () -> Void) {
+    public init(
+        _ error: VideoPlaybackError, needsNetwork: Bool = true,
+        reconnectAfter: ConnectionLossWait.RestorationToken? = nil, retry: @escaping @MainActor () -> Void
+    ) {
         self.needsNetwork = needsNetwork
         self.error = error
+        self.reconnectAfter = reconnectAfter
         self.retry = retry
     }
 
@@ -59,6 +64,7 @@ public struct PlaybackFailedView: View {
             // A page with its own vertical drag, such as the swipe down that closes the iPhone viewer, reads this, so
             // a pan on a card that scrolls only scrolls it.
             .preference(key: ScrollsKey.self, value: scrolls)
+            .retryOnConnectionReturn(after: reconnectAfter, retry: retry)
             // Both viewer pages are dark in every appearance, so the card uses the dark scheme too.
             .environment(\.colorScheme, .dark)
     }
