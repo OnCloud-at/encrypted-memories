@@ -117,6 +117,27 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
 
     // MARK: Library source
 
+    func testReconnectionRestoresTheGridOnlyAfterANetworkFailure() async {
+        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
+        let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
+
+        library.failure = .init(message: "", cause: .permission)
+        await model.loadLibrary(from: library)
+        await model.connectionRestored(from: library)
+        await model.update(from: library, albumItems: [])
+        XCTAssertEqual(model.content, .failed(.init(message: "", cause: .permission)))
+
+        library.failure = .init(message: "", cause: .network)
+        await model.loadLibrary(from: library)
+        await model.update(from: library, albumItems: [])
+        XCTAssertEqual(model.content, .failed(.init(message: "", cause: .network)))
+        library.failure = nil
+        await model.connectionRestored(from: library)
+        await model.update(from: library, albumItems: [])
+        XCTAssertEqual(model.content, .choose)
+        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("photo")])
+    }
+
     // MARK: Selection and submit
 
     func testAnEmptySelectionCannotBeSubmittedAndSendsNoRequest() async {
@@ -239,5 +260,24 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
         XCTAssertEqual(outcome, .failed)
         XCTAssertTrue(backend.added.isEmpty)
         XCTAssertNotNil(coordinator.actionFailure)
+    }
+}
+
+@MainActor private final class PickerLibrary: AlbumPhotoPickerLibrarySource {
+    let item: PhotoItem
+    var failure: WholeLibraryLoadFailure?
+    var wholeLibraryGridItems: [PhotoItem] = []
+    var wholeLibraryInventoryAuthority: SourceInventoryAuthority = .hydrating
+    var wholeLibraryContentRevision: UInt64 = 0
+    var wholeLibraryInventoryAuthorityRevision: UInt64 = 0
+    var pendingMembershipRevision: UInt64 = 0
+
+    init(item: PhotoItem) { self.item = item }
+
+    func loadWholeLibraryIfNeeded() async -> WholeLibraryLoadFailure? {
+        if let failure { return failure }
+        wholeLibraryGridItems = [item]
+        wholeLibraryInventoryAuthority = .authoritative
+        return nil
     }
 }

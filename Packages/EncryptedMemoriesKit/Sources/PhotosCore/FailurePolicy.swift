@@ -1,7 +1,7 @@
 import Foundation
 
 /// A cause carries only what is known. Unknown failures do not prove a fixed restriction.
-public enum FailureCause: Sendable, Equatable, CaseIterable {
+public enum FailureCause: Sendable, Hashable, CaseIterable {
     /// A network connection failed.
     case network
     /// A service reported a temporary failure.

@@ -14,7 +14,7 @@ public protocol AlbumPhotoPickerLibrarySource: AnyObject {
     /// Moves when photos that are still backing up join or leave the library, not with their upload progress.
     var pendingMembershipRevision: UInt64 { get }
     /// Returns nil once the whole library is known, or the failure message.
-    func loadWholeLibraryIfNeeded() async -> String?
+    func loadWholeLibraryIfNeeded() async -> WholeLibraryLoadFailure?
 }
 
 extension TimelineViewModel: AlbumPhotoPickerLibrarySource {}
@@ -26,7 +26,7 @@ extension AlbumPhotoPickerModel {
         let wholeLibraryRevision: UInt64
         let authorityRevision: UInt64
         let pendingRevision: UInt64
-        let failure: String?
+        let failure: WholeLibraryLoadFailure?
         let albumRevision: UInt64
         let albumLoaded: Bool
     }
@@ -44,8 +44,18 @@ extension AlbumPhotoPickerModel {
     /// Loads the whole library once when the source does not know it yet. A failure stays until the next load, which
     /// Retry starts.
     func loadLibrary(from library: any AlbumPhotoPickerLibrarySource) async {
+        guard content != .choose else { return }
+        libraryLoadGeneration &+= 1
+        let generation = libraryLoadGeneration
         libraryLoadFailure = nil
-        libraryLoadFailure = await library.loadWholeLibraryIfNeeded()
+        let failure = await library.loadWholeLibraryIfNeeded()
+        guard !Task.isCancelled, generation == libraryLoadGeneration, failure?.cause != .cancelled else { return }
+        libraryLoadFailure = failure
+    }
+
+    func connectionRestored(from library: any AlbumPhotoPickerLibrarySource) async {
+        guard libraryLoadFailure?.cause == .network else { return }
+        await loadLibrary(from: library)
     }
 
     /// Applies what the source shows and the album's own photos. `albumItems` is nil while the album itself still

@@ -330,10 +330,10 @@ public final class TimelineViewModel {
     /// must await the same startup refresh so validation, persistence, and monitor-token capture run once.
     @ObservationIgnored private var initialLoadTask: Task<Void, Never>?
     /// The whole-library listing that a surface over another route started; concurrent callers share it.
-    @ObservationIgnored private var wholeLibraryLoadTask: Task<String?, Never>?
+    @ObservationIgnored private var wholeLibraryLoadTask: Task<WholeLibraryLoadFailure?, Never>?
     /// Why All Photos' last own listing failed: the app's own sentence, or empty when it has none. A saved library on
     /// screen keeps the first-load state free of the failure, so the picker reads the reason here.
-    @ObservationIgnored private var lastWholeLibraryListingFailure: String?
+    @ObservationIgnored private var lastWholeLibraryListingFailure: WholeLibraryLoadFailure?
     /// All Photos' own loads (its first load, its retry or a switch to All Photos) while their listing runs, and the
     /// callers that wait for it to end.
     @ObservationIgnored private var runningWholeLibraryListings = 0
@@ -789,19 +789,19 @@ public final class TimelineViewModel {
     }
 
     /// Loads the whole library for a surface such as the album picker. Returns nil once the whole library is known, or
-    /// the failure message. It waits for All Photos' own load (its first load, its retry or a switch to All Photos)
+    /// the typed failure. It waits for All Photos' own load (its first load, its retry or a switch to All Photos)
     /// while its listing runs, and concurrent callers share one listing. While All Photos is shown, its own retry loads
     /// the library, so its grid, first-load state and change baseline follow. Under another route, one listing settles
     /// the whole library and leaves that route's grid as it is; a newer whole-library publication overtakes it.
     @discardableResult
-    public func loadWholeLibraryIfNeeded() async -> String? {
+    public func loadWholeLibraryIfNeeded() async -> WholeLibraryLoadFailure? {
         if let initialLoadTask { await initialLoadTask.value }
         while runningWholeLibraryListings > 0 {
             await withCheckedContinuation { wholeLibraryListingWaiters.append($0) }
         }
         guard wholeLibraryInventoryAuthority != .authoritative else { return nil }
         if let wholeLibraryLoadTask { return await wholeLibraryLoadTask.value }
-        let task = Task { @MainActor [weak self] () -> String? in
+        let task = Task { @MainActor [weak self] () -> WholeLibraryLoadFailure? in
             guard let self else { return nil }
             if self.filter == .all {
                 // One more retry when a trash, a restore or a newer source inventory overtook the listing; nothing
@@ -843,7 +843,7 @@ public final class TimelineViewModel {
     }
 
     /// One whole-library listing that settles without touching the shown route, like a route switch during a load.
-    private func readWholeLibrary() async -> String? {
+    private func readWholeLibrary() async -> WholeLibraryLoadFailure? {
         let publishedBeforeLoad = wholeLibraryPublication
         do {
             await repository.personAwaitsLibrary()
@@ -854,12 +854,18 @@ public final class TimelineViewModel {
             let admission = await admit(projection, as: authority(of: listing))
             guard publishedBeforeLoad == wholeLibraryPublication, admission != .superseded else { return nil }
             // The screen's title already says that the library did not load; the app has no sentence of its own here.
-            guard admission == .accepted else { return "" }
+            guard admission == .accepted else { return .init(message: "", cause: .localState) }
             settleWholeLibrary(projection, listedSince: listing.listingStartedAt, authority: authority(of: listing))
             return nil
         } catch {
-            return LibraryLoadFailureMessage.message(for: error)
+            return wholeLibraryFailure(for: error)
         }
+    }
+
+    private func wholeLibraryFailure(for error: any Error) -> WholeLibraryLoadFailure {
+        .init(
+            message: LibraryLoadFailureMessage.message(for: error),
+            cause: repository.wholeLibraryLoadFailureCause(for: error))
     }
 
     /// Manual user-triggered reload of the currently visible library/filter. A person waits for it.
@@ -1242,7 +1248,7 @@ public final class TimelineViewModel {
             guard admission == .accepted else {
                 noteListingOutcome(.refused)
                 if filter == .all {
-                    lastWholeLibraryListingFailure = ""
+                    lastWholeLibraryListingFailure = .init(message: "", cause: .localState)
                     reportInitialContentFailure()
                 }
                 return
@@ -1276,7 +1282,7 @@ public final class TimelineViewModel {
             guard !Task.isCancelled, filter == .all else { return }
             noteListingOutcome(.failed)
             initialLoadFailureReason = TimelineRefreshFailurePolicy.reason(for: error)
-            lastWholeLibraryListingFailure = LibraryLoadFailureMessage.message(for: error)
+            lastWholeLibraryListingFailure = wholeLibraryFailure(for: error)
             applyInitialLoad(.failed(message: LibraryLoadFailureMessage.message(for: error), retryable: true))
             // Keep showing the cached timeline on a refresh error; surface failure only if we have
             // nothing to show. The reducer's verdict - not this site - decides the Retry affordance.

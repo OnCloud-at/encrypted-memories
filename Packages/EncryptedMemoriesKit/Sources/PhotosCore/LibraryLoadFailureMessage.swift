@@ -18,3 +18,19 @@ public enum LibraryLoadFailureMessage {
     /// The sentence for a session that Proton rejected: the person signs in again.
     public static var rejectedSession: String { L10n.string("auth.sign_in_again") }
 }
+
+/// The presentation evidence for a failed whole-library read.
+public struct WholeLibraryLoadFailure: Hashable, Sendable {
+    public let message: String
+    public let cause: FailureCause
+
+    public init(message: String, cause: FailureCause) {
+        self.message = message
+        self.cause = cause
+    }
+
+    public var canRetry: Bool {
+        FailurePolicy.resolve(cause, situation: .awaitedByPerson, safety: .safeRead, retriesExhausted: true).retry
+            == .manual
+    }
+}

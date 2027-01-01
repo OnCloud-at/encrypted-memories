@@ -249,6 +249,7 @@ public protocol PhotosRepository: Sendable {
     /// Loads one authoritative inventory and its paired server revision as a single result. Repositories that
     /// cannot expose a revision may use the default nil token; cache validation will then fail closed.
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot
+    nonisolated func wholeLibraryLoadFailureCause(for error: any Error) -> FailureCause
     /// Reports known photos while loading, without granting the authority of a completed snapshot.
     func loadTimelineSnapshot(
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
@@ -267,6 +268,13 @@ public protocol PhotosRepository: Sendable {
 }
 
 public extension PhotosRepository {
+    nonisolated func wholeLibraryLoadFailureCause(for error: any Error) -> FailureCause {
+        if FailureCancellation.isCancellation(error) { return .cancelled }
+        if ConnectionLossWait.isConnectionFailure(error) { return .network }
+        if error is any LibraryChangeTerminalError { return .permission }
+        return (error as? any FailureClassifiable)?.failureCause ?? .unknown
+    }
+
     /// The order pass and file-name fill use one turn to complete the loaded timeline.
     @MainActor
     func timelineBackgroundWork(runtime: LibraryRuntimeState = .shared) -> BackgroundWorkUnit {
