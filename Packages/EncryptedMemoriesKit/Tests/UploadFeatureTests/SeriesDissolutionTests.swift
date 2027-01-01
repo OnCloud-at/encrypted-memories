@@ -339,7 +339,8 @@ final class SeriesDissolutionTests: XCTestCase {
         XCTAssertEqual(Set(copies), server.activeCopyUIDs)
         XCTAssertEqual(try journalStore.pendingJournals(), [])
         server.completeAbsence = true
-        for gone in [false, true] {
+        for (gone, hidesTime) in [(false, false), (false, true), (true, false)] {
+            server.omitTrashTimes = hidesTime
             if gone { server.deleteForGood("m3") }
             try journalStore.save(
                 .init(
@@ -909,14 +910,16 @@ final class SeriesDissolutionTests: XCTestCase {
         XCTAssertEqual(decision, .upload(replacingDraft: false))
     }
 
-    func testTheMembersOwnRowIsIgnoredEvenWhenTheMembershipIsStale() {
-        // The journal lost this member from its list, so `compoundLinkIDs` does not name it. Adopting its own
-        // row would link the favorite to the photo that the trash step removes.
-        let decision = RelatedPhotoCopyPolicy.decide(
-            nameHash: "nh", contentHash: "ch",
-            remoteItems: [.init(nameHash: "nh", contentHash: "ch", linkState: .active, linkID: "m2")],
-            sourceLinkID: "m2", compoundLinkIDs: ["m1"], currentClientUID: "me")
-        XCTAssertEqual(decision, .upload(replacingDraft: false))
+    func testTheMembersOwnRowIsIgnoredEvenWhenTheMembershipIsStale() async throws {
+        server.makeStandalone(["m2"])
+        let copier = RelatedPhotoCopier(
+            uploader: server, duplicateChecker: server, provider: server, tempDirectory: tempDir,
+            currentClientUID: "this-installation")
+        let copy = try await copier.makeStandaloneCopy(
+            sourceUID: member("m2"), source: try await server.source(for: member("m2")), uploadName: "m2.HEIC",
+            extraMetadata: [], sourceLinkID: "m2", compoundLinkIDs: [], onProgress: { _ in })
+        XCTAssertNotEqual(copy, member("m2"))
+        XCTAssertEqual(server.uploads.count, 1)
     }
 
     func testActiveStandalonePhotoWithTheSameNameAndContentIsAdopted() {
@@ -1074,6 +1077,7 @@ private final class FakeSeriesServer: SeriesDissolutionRemote, SeriesAlbumCarryO
     private var _omittedStates = Set<String>()
     var onVolumeRead: (() async throws -> Void)?
     var completeAbsence = false
+    var omitTrashTimes = false
     var afterAlbum: (() -> Void)?
     var onFavoriteRead: (() -> Void)?
     var omitTags = false
@@ -1366,7 +1370,8 @@ private final class FakeSeriesServer: SeriesDissolutionRemote, SeriesAlbumCarryO
                     isActive: stateless || node.state == .active,
                     mainPhotoLinkID: withheld ? nil : node.mainNodeID,
                     hasExplicitState: !stateless,
-                    trashTime: node.state == .trashed ? 42 : nil, hasExplicitPhotoState: !withheld && !stateless)
+                    trashTime: node.state == .trashed && !omitTrashTimes ? 42 : nil,
+                    hasExplicitPhotoState: !withheld && !stateless)
             }
             return visibility
         }

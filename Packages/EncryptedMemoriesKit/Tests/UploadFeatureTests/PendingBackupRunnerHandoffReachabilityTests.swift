@@ -71,7 +71,6 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
             _ = queue.removeSources(kind: source.kind, identifiers: [source.identifier])
             XCTAssertTrue(
                 pending.completeEffect(.queueSync, for: key, generation: excludedState.generation, at: clock.now))
-            XCTAssertFalse(excludedState.needsRemoteTrash)
         }
         _ = try await engine.enqueueBatch([
             ChainResolver.candidate(source: source, revision: 2),
@@ -108,7 +107,6 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
         let waiting = try XCTUnwrap(pending.sourceStateRead(for: key).state)
         XCTAssertEqual(waiting, excluded)
         XCTAssertNil(waiting.remote)
-        XCTAssertFalse(waiting.needsRemoteTrash)
         XCTAssertNil(waiting.remoteOperation)
         for revision in [Int64(2), 3] {
             XCTAssertEqual(
@@ -120,7 +118,7 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
         let remaining = pending.dueSourceStatesRead(by: clock.now)
         XCTAssertTrue(remaining.complete)
         XCTAssertTrue(
-            remaining.states.filter { $0.key == key && $0.needsRemoteTrash }.isEmpty,
+            remaining.states.filter { $0.key == key && $0.remote != nil }.isEmpty,
             "no later handoff can turn a local decision into a cloud operation")
     }
 
@@ -185,7 +183,6 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
         XCTAssertNil(pending.latestHandoffs(for: [key])[key])
         let excluded = try XCTUnwrap(pending.sourceStateRead(for: key).state)
         XCTAssertEqual(excluded.desired, .excluded)
-        XCTAssertFalse(excluded.needsRemoteTrash, "no check moves the Proton photo of the deleted photo to the trash")
     }
 }
 

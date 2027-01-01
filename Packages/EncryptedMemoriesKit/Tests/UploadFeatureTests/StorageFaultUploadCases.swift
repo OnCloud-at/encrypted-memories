@@ -456,16 +456,14 @@ struct BackupExecutionLockCase: StorageFaultCase {
     }
 }
 
-/// Cut both paths at every durable operation. A new exclusion only removes queue work. A lost
-/// reply from an older client can be read and settled, including after a cut at the settlement.
+/// Cut the exclusion at every durable operation. It only removes queue work.
 struct PendingExclusionCase: StorageFaultCase {
     struct World {
         let store: PendingBackupManifestStore
         let clock: BackupTestClock
     }
 
-    let priorMove: Bool
-    var id: String { priorMove ? "pending.settleOlderMove" : "pending.exclude" }
+    let id = "pending.exclude"
     let atomicity = StorageFaultAtomicity.convergesAfterRestart
     private static let start = Date(timeIntervalSince1970: 1_720_000_000)
     private static let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: "removed-photo")
@@ -481,9 +479,6 @@ struct PendingExclusionCase: StorageFaultCase {
                     key: Self.key, revision: Self.revision, remote: Self.photo, kind: .uploaded,
                     createdAt: world.clock.now)),
             .recorded)
-        if priorMove {
-            try world.store.seedLegacy(Self.key, .sent(Self.photo), at: world.clock.now, queue: false)
-        }
     }
 
     func open(_ directory: URL, remote: StorageFaultRemote) throws -> World {
@@ -507,14 +502,10 @@ struct PendingExclusionCase: StorageFaultCase {
         let due = store.dueSourceStatesRead(by: world.clock.now)
         guard due.complete else { return false }
         for state in due.states {
-            if priorMove {
-                guard store.settlePriorTrash(state, observation: .removed, at: world.clock.now) else { return false }
-            } else {
-                guard !state.needsRemoteTrash, state.remote == nil, !state.listedInTrash,
-                    store.completeEffectResult(
-                        .queueSync, for: state.key, generation: state.generation, at: world.clock.now) == .saved
-                else { return false }
-            }
+            guard state.remote == nil, !state.listedInTrash,
+                store.completeEffectResult(
+                    .queueSync, for: state.key, generation: state.generation, at: world.clock.now) == .saved
+            else { return false }
         }
         return true
     }

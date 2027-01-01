@@ -460,7 +460,11 @@ public actor SeriesDissolutionOrchestrator {
             guard states.confirmsOmission(of: omitted) else { throw SeriesDissolutionError.copyNotConfirmed }
         }
         // A selected photo was deleted since. Another attempt cannot bring it back.
-        guard selected.allSatisfy({ roles[$0].map { $0.isActive || $0.trashTime == nil } ?? false }) else {
+        guard
+            selected.allSatisfy({
+                roles[$0].map { $0.isActive || !$0.hasExplicitState || $0.isExplicitDraft } ?? false
+            })
+        else {
             throw SeriesDissolutionError.invalidSelection
         }
         let sources: [Source] = journal.favorites.map { favorite in

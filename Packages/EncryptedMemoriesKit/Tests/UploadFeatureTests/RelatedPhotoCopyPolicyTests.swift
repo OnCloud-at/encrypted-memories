@@ -137,3 +137,17 @@ final class RelatedPhotoCopyPolicyTests: XCTestCase {
         XCTAssertEqual(decision, .upload(replacingDraft: false))
     }
 }
+
+extension RelatedPhotoCopyPolicy {
+    /// The search and the decision together, as the copier runs them for a match that it accepts.
+    static func decide(
+        nameHash: String, contentHash: String, remoteItems: [RemotePhotoDuplicate], sourceLinkID: String,
+        compoundLinkIDs: Set<String>, currentClientUID: String?
+    ) -> Decision {
+        let excluded = compoundLinkIDs.union([sourceLinkID])
+        let match = matches(in: remoteItems, nameHash: nameHash, contentHash: contentHash, excluding: excluded).first
+        return decide(
+            adopting: match, in: remoteItems, nameHash: nameHash, excluding: excluded,
+            currentClientUID: currentClientUID)
+    }
+}

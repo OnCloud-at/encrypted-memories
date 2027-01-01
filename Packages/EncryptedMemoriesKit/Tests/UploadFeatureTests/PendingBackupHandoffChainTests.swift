@@ -6,34 +6,6 @@ import XCTest
 @testable import UploadCore
 
 final class PendingBackupHandoffChainTests: XCTestCase {
-    func testReopeningOldDutiesKeepsEveryCommitAndNeverSelectsAnotherTarget() throws {
-        for observation in [PendingTrashObservation.active, .removed, .absent] {
-            let fixture = try PersistentHandoffChain()
-            let source = try XCTUnwrap(fixture.state)
-            // An earlier client stored an initial selection and several later commits.
-            try fixture.record(fixture.middle, revision: 2)
-            try fixture.record(fixture.latest, revision: 3)
-            try fixture.reopen()
-            let rows = try fixture.metadataRows()
-            XCTAssertEqual(rows.count, 3)
-            XCTAssertTrue(fixture.store.settlePriorTrash(source, observation: observation, at: fixture.date))
-            try fixture.reopen()
-            let saved = try XCTUnwrap(fixture.state)
-            XCTAssertTrue(try fixture.metadataRows().isEmpty)
-            XCTAssertFalse(saved.needsRemoteTrash)
-            XCTAssertEqual(saved.remote, observation == .removed ? fixture.original : nil)
-            XCTAssertNil(saved.remoteOperation)
-            XCTAssertEqual(saved.remoteTrashed, observation == .removed)
-            // A replay of the receipt after a crash must not recreate remote work.
-            try fixture.record(fixture.latest, revision: 3)
-            XCTAssertEqual(fixture.state, saved)
-            XCTAssertTrue(fixture.store.dueSourceStates(by: .distantFuture).isEmpty)
-            XCTAssertEqual(
-                Set(fixture.store.unacknowledgedHandoffs().map(\.remote)),
-                [fixture.original, fixture.middle, fixture.latest])
-        }
-    }
-
     func testNewExclusionNeverWritesDutiesEvenForASameRevisionReplacement() throws {
         let fixture = try PersistentHandoffChain(deleted: false)
         try fixture.record(fixture.middle, revision: 2)
@@ -44,103 +16,8 @@ final class PendingBackupHandoffChainTests: XCTestCase {
         XCTAssertTrue(try fixture.metadataRows().isEmpty)
         XCTAssertEqual(fixture.state, state)
         XCTAssertNil(state.remote)
-        XCTAssertFalse(state.needsRemoteTrash)
         XCTAssertFalse(state.listedInTrash)
         XCTAssertEqual(fixture.store.handoffs(forRemoteLinkIDs: [fixture.latest.nodeID]).map(\.key), [fixture.key])
-    }
-
-    func testFutureMetadataWithoutASourceCannotBeRetiredByANewDelete() throws {
-        let fixture = try PersistentHandoffChain(deleted: false)
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(
-                    db, "INSERT INTO pending_info VALUES('\(fixture.metadataPrefix)v1:generation',9);", nil, nil, nil),
-                SQLITE_OK)
-        }
-        let before = try fixture.metadataRows().map { $0.0 + "=" + $0.1 }
-        XCTAssertNil(
-            fixture.store.exclude(
-                [PendingExclusionRequest(key: fixture.key, presentation: nil)],
-                at: fixture.date))
-        XCTAssertNil(fixture.state)
-        XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, before)
-    }
-
-    func testUnknownDutyMetadataRefusesRetirementButDoesNotLoseACommittedUpload() throws {
-        for invalid in ["'future-format'", "1.5", "1000", "-1"] {
-            let fixture = try PersistentHandoffChain()
-            try fixture.record(fixture.middle, revision: 2)
-            try fixture.raw { db in
-                XCTAssertEqual(
-                    sqlite3_exec(
-                        db, "UPDATE pending_info SET value=\(invalid) WHERE key GLOB 'pending-trash:*:owed';", nil,
-                        nil, nil), SQLITE_OK)
-            }
-            let before = try fixture.metadataRows()
-            let state = try XCTUnwrap(fixture.state)
-            try fixture.record(fixture.latest, revision: 3)
-            XCTAssertNil(fixture.store.include([fixture.key], at: fixture.date))
-            XCTAssertNil(
-                fixture.store.exclude(
-                    [PendingExclusionRequest(key: fixture.key, presentation: nil)],
-                    at: fixture.date))
-            XCTAssertFalse(fixture.store.settlePriorTrash(state, observation: .removed, at: fixture.date))
-            XCTAssertEqual(fixture.state, state)
-            XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, before.map { $0.0 + "=" + $0.1 })
-            XCTAssertEqual(fixture.store.handoffs(forRemoteLinkIDs: [fixture.latest.nodeID]).count, 1)
-        }
-    }
-
-    func testMalformedAndFutureDutyKeysRefuseRetirementWithoutChangingMetadata() throws {
-        for suffix in ["v2:generation", "v1:broken", "v1:dg==:Yg==:future", "v1:dg==::owed", "v1:@@:Yg==:owed"] {
-            let fixture = try PersistentHandoffChain()
-            try fixture.raw { db in
-                let sql = "INSERT INTO pending_info(key,value) VALUES('\(fixture.metadataPrefix)\(suffix)',1);"
-                XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
-            }
-            let before = try fixture.metadataRows().map { $0.0 + "=" + $0.1 }
-            let state = fixture.state
-            try fixture.record(fixture.middle, revision: 2)
-            XCTAssertNil(fixture.store.include([fixture.key], at: fixture.date), suffix)
-            XCTAssertNil(
-                fixture.store.exclude(
-                    [PendingExclusionRequest(key: fixture.key, presentation: nil)], at: fixture.date),
-                suffix)
-            XCTAssertEqual(fixture.state, state)
-            XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, before)
-        }
-    }
-
-    func testMetadataOfAnotherSourceCannotRefuseThisSourcesHandoffOrRestore() throws {
-        let fixture = try PersistentHandoffChain(identifier: "case-source-aa@")
-        let otherPrefix =
-            "pending-trash:" + Data(fixture.key.kind.rawValue.utf8).base64EncodedString() + ":"
-            + Data("case-source-aaZ".utf8).base64EncodedString() + ":"
-        XCTAssertNotEqual(fixture.metadataPrefix, otherPrefix)
-        XCTAssertEqual(
-            fixture.metadataPrefix.lowercased(), otherPrefix.lowercased(),
-            "the fixture isolates case-sensitive source identity")
-        try fixture.raw { db in
-            let sql = "INSERT INTO pending_info(key,value) VALUES('\(otherPrefix)v2:generation',999);"
-            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
-        }
-        try fixture.record(fixture.middle, revision: 2)
-        XCTAssertNotNil(fixture.store.include([fixture.key], at: fixture.date))
-        XCTAssertEqual(try fixture.metadataRows().count, 1, "another source's unknown record stays intact")
-    }
-
-    func testAnInterruptedDutyReadRollsBackSettlementAndPreservesTheUpload() throws {
-        let fixture = try PersistentHandoffChain()
-        let before = try XCTUnwrap(fixture.state)
-        try fixture.record(fixture.middle, revision: 2)
-        try fixture.interruptDutyRead(number: 1) {
-            XCTAssertFalse(fixture.store.settlePriorTrash(before, observation: .active, at: fixture.date))
-        }
-        try fixture.reopen()
-        XCTAssertEqual(fixture.state, before)
-        XCTAssertEqual(fixture.store.handoffs(forRemoteLinkIDs: [fixture.middle.nodeID]).count, 1)
-        XCTAssertTrue(fixture.store.settlePriorTrash(before, observation: .active, at: fixture.date))
-        XCTAssertTrue(try fixture.metadataRows().isEmpty)
     }
 
     func testNegativeSourceGenerationAndEmptyHandoffLinkAreRefused() throws {
@@ -156,43 +33,6 @@ final class PendingBackupHandoffChainTests: XCTestCase {
         }
         XCTAssertEqual(fixture.store.recordHandoff(fixture.handoff(fixture.middle, revision: 2)), .failed)
         XCTAssertTrue(fixture.store.handoffs(forRemoteLinkIDs: [fixture.middle.nodeID]).isEmpty)
-    }
-
-    func testANonCanonicalBase64KeyCannotAuthorizeRetirement() throws {
-        XCTAssertEqual(
-            Data(base64Encoded: "Zh=="), Data("f".utf8),
-            "the fixture reaches canonical validation after Base64 decoding")
-        let fixture = try PersistentHandoffChain()
-        try fixture.raw { db in
-            XCTAssertEqual(
-                sqlite3_exec(
-                    db, "INSERT INTO pending_info VALUES('\(fixture.metadataPrefix)v1:Zh==:Yg==:owed',1);", nil, nil,
-                    nil), SQLITE_OK)
-        }
-        try fixture.record(fixture.middle, revision: 2)
-        XCTAssertNil(fixture.store.include([fixture.key], at: fixture.date))
-    }
-
-    func testRefusedRetirementRollsBackRestoreAndLaterDelete() throws {
-        for restore in [true, false] {
-            let fixture = try PersistentHandoffChain()
-            try fixture.record(fixture.middle, revision: 2)
-            let before = try XCTUnwrap(fixture.state)
-            let rows = try fixture.metadataRows().map { $0.0 + "=" + $0.1 }
-            try fixture.denyOnce(SQLITE_DELETE) {
-                if restore {
-                    XCTAssertNil(fixture.store.include([fixture.key], at: fixture.date))
-                } else {
-                    XCTAssertNil(
-                        fixture.store.exclude(
-                            [PendingExclusionRequest(key: fixture.key, presentation: nil)],
-                            at: fixture.date))
-                }
-            }
-            try fixture.reopen()
-            XCTAssertEqual(fixture.state, before)
-            XCTAssertEqual(try fixture.metadataRows().map { $0.0 + "=" + $0.1 }, rows)
-        }
     }
 }
 
@@ -278,59 +118,6 @@ private final class PersistentHandoffChain {
     var metadataPrefix: String {
         "pending-trash:" + Data(key.kind.rawValue.utf8).base64EncodedString() + ":"
             + Data(key.identifier.utf8).base64EncodedString() + ":"
-    }
-
-    func interruptDutyRead(number: Int, body: () throws -> Void) throws {
-        let connection = try storeConnection(store)
-        let db = try XCTUnwrap(connection.database)
-        let fault = PendingDutyReadFailure(db: db, number: number)
-        let context = Unmanaged.passUnretained(fault).toOpaque()
-        sqlite3_trace_v2(
-            db, UInt32(SQLITE_TRACE_STMT),
-            { _, context, statement, _ in
-                guard let context, let statement, let sql = sqlite3_sql(OpaquePointer(statement)) else { return 0 }
-                let fault = Unmanaged<PendingDutyReadFailure>.fromOpaque(context).takeUnretainedValue()
-                sqlite3_progress_handler(fault.db, 0, nil, nil)
-                if String(cString: sql).hasPrefix("SELECT key, value FROM pending_info") {
-                    fault.reads += 1
-                    if fault.reads == fault.number {
-                        sqlite3_progress_handler(
-                            fault.db, 1,
-                            { context in
-                                guard let context else { return 0 }
-                                let fault = Unmanaged<PendingDutyReadFailure>.fromOpaque(context).takeUnretainedValue()
-                                fault.fired = true
-                                return 1
-                            }, context)
-                    }
-                }
-                return 0
-            }, context)
-        defer {
-            sqlite3_trace_v2(db, 0, nil, nil)
-            sqlite3_progress_handler(db, 0, nil, nil)
-        }
-        try body()
-        XCTAssertTrue(fault.fired, "the intended duty read must be interrupted")
-        XCTAssertTrue(connection.failuresAreTransient)
-    }
-
-    func denyOnce(_ operation: Int32, body: () throws -> Void) throws {
-        var fired = false
-        try withSQLiteAuthorization(
-            in: store,
-            authorizing: { action, table, _ in
-                if !fired, action == operation, table == "pending_info" {
-                    fired = true
-                    return SQLITE_DENY
-                }
-                return SQLITE_OK
-            },
-            {
-                try body()
-                XCTAssertTrue(fired, "the fixture must refuse the intended metadata statement")
-            }
-        )
     }
 }
 

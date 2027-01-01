@@ -107,7 +107,6 @@ import UploadCore
         #expect(choice.remote == nil)
         #expect(choice.remoteOperation == nil)
         #expect(!choice.needsQueueSync)
-        #expect(!choice.needsRemoteTrash)
         #expect(!choice.needsRemoteRestore)
         #expect(!choice.remoteTrashed)
         #expect(!choice.listedInTrash)

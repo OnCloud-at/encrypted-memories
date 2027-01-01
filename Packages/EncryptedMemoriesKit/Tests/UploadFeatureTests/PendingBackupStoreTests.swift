@@ -148,12 +148,6 @@ final class PendingBackupStoreTests: XCTestCase {
         try withRawPendingDatabase {
             XCTAssertEqual(sqlite3_exec($0, "UPDATE handoff SET kind='invalid';", nil, nil, nil), SQLITE_OK)
         }
-        XCTAssertTrue(
-            store.settlePriorTrash(
-                try XCTUnwrap(store.sourceState(for: key)), observation: .removed, at: date))
-        let completed = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(completed.remoteTrashed, "A's confirmed trash must remain durable")
-        XCTAssertFalse(completed.needsRemoteTrash)
         XCTAssertEqual(store.latestHandoffsRead(for: [key])[key], .unreadable)
 
         XCTAssertTrue(store.pruneAcknowledgedHandoffs(olderThan: date.addingTimeInterval(-7 * 24 * 60 * 60)))
@@ -276,7 +270,6 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertEqual(excluded.generation, restoring.generation + 1)
         XCTAssertEqual(excluded.remote, remote)
         XCTAssertEqual(excluded.presentation, restoring.presentation)
-        XCTAssertFalse(excluded.needsRemoteTrash, "a late restore cannot schedule a move")
         XCTAssertTrue(store.isOperational())
     }
 
@@ -289,7 +282,6 @@ final class PendingBackupStoreTests: XCTestCase {
             ).first)
         XCTAssertEqual(excluded.generation, 2)
         XCTAssertTrue(excluded.remoteTrashed)
-        XCTAssertFalse(excluded.needsRemoteTrash, "SQL NULL means no interrupted restore")
         XCTAssertTrue(store.isOperational())
     }
 
@@ -307,7 +299,6 @@ final class PendingBackupStoreTests: XCTestCase {
             store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date))
         XCTAssertEqual(states.first?.generation, 1)
         XCTAssertNil(states.first?.remote)
-        XCTAssertFalse(states.first?.needsRemoteTrash ?? true)
         XCTAssertTrue(store.isOperational())
     }
 
@@ -415,7 +406,6 @@ final class PendingBackupStoreTests: XCTestCase {
         let request = PendingExclusionRequest(key: key, presentation: nil)
         let local = try XCTUnwrap(store.exclude([request], at: date)?.first)
         XCTAssertNil(local.remote)
-        XCTAssertFalse(local.needsRemoteTrash)
         let included = try XCTUnwrap(store.include([key], at: date)?.first)
         XCTAssertFalse(included.needsRemoteRestore)
         XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: included.generation, at: date))
@@ -514,7 +504,6 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertEqual(excluded?.desired, .excluded)
         XCTAssertEqual(excluded?.generation, 1)
         XCTAssertEqual(excluded?.needsQueueSync, true)
-        XCTAssertEqual(excluded?.needsRemoteTrash, false)
         XCTAssertEqual(excluded?.listedInTrash, false)
         XCTAssertEqual(store.exclusions(kind: .photoLibraryAsset, among: ["asset-1", "other"]), ["asset-1": .excluded])
 
@@ -542,11 +531,24 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertTrue(
             store.completeEffect(
                 .remoteRestore, for: key, generation: included.generation, remoteLinkID: remote.nodeID, at: date))
-        XCTAssertEqual(store.sourceState(for: key), local)
-        XCTAssertNil(local.remoteOperation)
-        XCTAssertFalse(local.needsRemoteTrash)
-        XCTAssertFalse(local.listedInTrash)
+        let settled = try XCTUnwrap(store.sourceState(for: key))
+        XCTAssertEqual(settled.desired, .excluded)
+        XCTAssertEqual(settled.generation, local.generation)
+        XCTAssertEqual(settled.remote, remote)
+        XCTAssertNil(settled.remoteOperation)
+        XCTAssertFalse(settled.listedInTrash)
         XCTAssertEqual(store.beginRestore(for: [included]), [])
+    }
+
+    func testUndoDuringAnEarlierMoveStillOwesTheRestoreAfterACrash() throws {
+        try store.seedLegacy(key, .sent(remote), at: date)
+        XCTAssertEqual(store.include([key], at: date)?.first?.needsRemoteRestore, true)
+        store.close()
+        store = try XCTUnwrap(PendingBackupManifestStore(url: storeURL))
+        let reopened = try XCTUnwrap(store.sourceState(for: key))
+        XCTAssertTrue(reopened.needsRemoteRestore, "the move may have reached the server")
+        XCTAssertEqual(reopened.remote, remote)
+        XCTAssertEqual(store.beginRestore(for: [reopened]), [key])
     }
 
     func testAnOpenReturnSurvivesAnotherExclusion() throws {
@@ -560,40 +562,6 @@ final class PendingBackupStoreTests: XCTestCase {
             let returned = try XCTUnwrap(store.include([key], at: date)?.first)
             XCTAssertEqual(returned.remote, remote)
             XCTAssertTrue(returned.needsRemoteRestore, "the photo can still be in Recently Deleted")
-        }
-    }
-
-    func testAnOpenRestoreOfAnEarlierVersionSurvivesTheUpgrade() throws {
-        for settles in [false, true] {
-            let old = try store.seedLegacy(key, .restoring(remote), at: date)
-            let request = PendingExclusionRequest(key: key, presentation: nil)
-            try withRawPendingDatabase {
-                sqlite3_exec($0, "UPDATE remote_operation SET effect='future';", nil, nil, nil)
-            }
-            XCTAssertNil(store.exclude([request], at: date), "an unreadable binding keeps its row")
-            XCTAssertFalse(store.settlePriorTrash(old, observation: nil, at: date))
-            XCTAssertEqual(store.sourceState(for: key), old)
-            try withRawPendingDatabase {
-                sqlite3_exec($0, "UPDATE remote_operation SET effect='remoteRestore';", nil, nil, nil)
-            }
-            if settles {
-                XCTAssertTrue(store.settlePriorTrash(old, observation: nil, at: date))
-                XCTAssertEqual(store.sourceState(for: key)?.needsRemoteTrash, false)
-            }
-            let returned = try XCTUnwrap(store.include([key], at: date)?.first)
-            XCTAssertEqual(returned.remote, remote)
-            XCTAssertTrue(returned.needsRemoteRestore, "the earlier restore can still be open")
-        }
-    }
-
-    func testUnsentAndUnboundOlderTargetsGrantNoRestoreAuthorityBeforeReconciliation() throws {
-        for work in [PendingBackupManifestStore.LegacyExclusion.unsent(remote), .unbound(remote)] {
-            try store.seedLegacy(key, work, at: date)
-            let included = try XCTUnwrap(store.include([key], at: date)?.first)
-            XCTAssertNil(included.remote)
-            XCTAssertNil(included.remoteOperation)
-            XCTAssertFalse(included.needsRemoteRestore)
-            XCTAssertEqual(store.beginRestore(for: [included]), [])
         }
     }
 
@@ -1122,7 +1090,6 @@ final class PendingBackupStoreTests: XCTestCase {
                 [PendingExclusionRequest(key: key, presentation: nil, revision: revision)],
                 at: date.addingTimeInterval(1))?.first)
         XCTAssertNil(local.remote)
-        XCTAssertFalse(local.needsRemoteTrash)
         XCTAssertTrue(store.pruneAcknowledgedHandoffs(olderThan: date.addingTimeInterval(3_600)))
 
         XCTAssertEqual(try pendingTables()["handoff"], before["handoff"], "the unreadable handoff stays intact")
@@ -1808,7 +1775,7 @@ extension PendingBackupStoreTests {
 
 extension PendingBackupStoreTests {
     func testRestoreCompletionCannotRetireAnOwedRemoteCompensation() throws {
-        for owed in ["needs_remote_restore", "needs_remote_trash"] {
+        for owed in ["needs_remote_restore"] {
             let url = directory.appendingPathComponent(UUID().uuidString + ".sqlite")
             let local = try XCTUnwrap(PendingBackupManifestStore(url: url))
             defer { local.close() }
@@ -1823,7 +1790,7 @@ extension PendingBackupStoreTests {
             XCTAssertTrue(local.finishRestoreRecheck(checked, outcome: .completed, at: date))
             let kept = try XCTUnwrap(local.sourceState(for: key), "Completion cannot delete an owed remote action")
             XCTAssertEqual(kept.remote, remote)
-            XCTAssertTrue(owed == "needs_remote_restore" ? kept.needsRemoteRestore : kept.needsRemoteTrash)
+            XCTAssertTrue(kept.needsRemoteRestore)
         }
     }
 }

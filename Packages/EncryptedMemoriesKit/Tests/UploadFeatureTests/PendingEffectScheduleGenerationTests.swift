@@ -345,7 +345,6 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         XCTAssertEqual(effects.restoreBatches.flatMap { $0 }, [remote])
         XCTAssertEqual(effects.removed, [["write"]])
         XCTAssertFalse(newer.needsQueueSync)
-        XCTAssertFalse(newer.needsRemoteTrash)
         XCTAssertEqual(newer.attempts, 0)
         XCTAssertNil(store.nextEffectDate())
     }

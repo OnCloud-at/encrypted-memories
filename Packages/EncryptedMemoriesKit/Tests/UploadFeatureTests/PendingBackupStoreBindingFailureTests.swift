@@ -102,10 +102,10 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
     /// the unchanged excluded state, and the photo stayed excluded from backup.
     func testIncludeWhoseUpdateAloneDoesNotBindFails() throws {
         try excludeSource()
-        // The limit is lowered when the trash metadata deletion ends and restored when the update steps.
+        // The limit is lowered when the operation binding is deleted and restored when the update steps.
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "SET desired='included'",
-            after: "DELETE FROM pending_info WHERE key GLOB", limit: Self.limit)
+            after: "DELETE FROM remote_operation WHERE", limit: Self.limit)
         defer { fault.remove() }
 
         let included = store.include([key], at: date)
@@ -188,22 +188,25 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         XCTAssertEqual(store.latestHandoffsRead(for: [key])[key], .readable(handoffs[0]))
     }
 
-    func testASettlementWhoseOwnershipKeyDoesNotBindKeepsTheMove() throws {
-        let before = try store.seedLegacy(
-            key, .sent(PhotoUID(volumeID: "volume", nodeID: "photo")), at: date)
+    func testACompletionWhoseOwnershipKeyDoesNotBindKeepsTheRestore() throws {
+        try store.seedLegacy(key, .removed(PhotoUID(volumeID: "volume", nodeID: "photo")), at: date)
+        XCTAssertEqual(store.beginRestore(for: try XCTUnwrap(store.include([key], at: date))), [key])
+        let before = try XCTUnwrap(store.sourceState(for: key))
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "FROM remote_operation WHERE source_kind=? AND source_id=?",
             after: Self.keyedStateRead, limit: Self.limit)
         defer { fault.remove() }
 
-        XCTAssertFalse(store.settlePriorTrash(before, observation: .removed, at: date))
+        XCTAssertFalse(
+            store.completeEffect(
+                .remoteRestore, for: key, generation: before.generation, remoteLinkID: "photo", at: date))
         XCTAssertTrue(fault.lowered, "The source read must finish before the ownership bind fails")
         XCTAssertFalse(fault.stepped, "An ownership read whose bind failed must not run")
         fault.remove()
         try assertBindFailureRecorded()
         let reopened = try XCTUnwrap(PendingBackupManifestStore(url: databaseURL))
         defer { reopened.close() }
-        XCTAssertEqual(reopened.sourceState(for: key), before, "the move and its binding must stay")
+        XCTAssertEqual(reopened.sourceState(for: key), before, "the restore and its binding must stay")
     }
 
     func testFailedEvidenceBindWritesNothing() throws {

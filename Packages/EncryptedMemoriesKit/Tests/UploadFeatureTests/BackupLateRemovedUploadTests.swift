@@ -114,7 +114,6 @@ final class BackupLateRemovedUploadTests: XCTestCase {
             let owed = try XCTUnwrap(reopened.sourceStateRead(for: key).state, file: file, line: line)
             XCTAssertEqual(owed.desired, .excluded, file: file, line: line)
             XCTAssertNil(owed.remote, file: file, line: line)
-            XCTAssertFalse(owed.needsRemoteTrash, file: file, line: line)
         } else {
             XCTAssertEqual(reopened.sourceStateRead(for: key), .readable(nil), file: file, line: line)
         }

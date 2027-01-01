@@ -221,12 +221,10 @@ public struct PendingSourceState: Sendable, Equatable {
     public let generation: Int64
     /// The backup queue does not yet reflect `desired` (rows removed or re-enqueued).
     public let needsQueueSync: Bool
-    /// An earlier version left a move to reconcile. The only remaining work is to check its outcome.
-    public let needsRemoteTrash: Bool
     /// The person returned an earlier exclusion that may need its cloud photo restored.
     public let needsRemoteRestore: Bool
     public let remote: PhotoUID?
-    /// The earlier target was confirmed in the trash. This does not identify who moved it.
+    /// The cloud photo was in the trash when this was written. An earlier version can have moved it there.
     public let remoteTrashed: Bool
     /// A trash or restore request was sent and its outcome is not confirmed yet. New decisions treat it as
     /// possibly done, so a crash or a late completion cannot lose a compensation.
@@ -243,7 +241,6 @@ public struct PendingSourceState: Sendable, Equatable {
         desired: PendingDesiredState,
         generation: Int64,
         needsQueueSync: Bool,
-        needsRemoteTrash: Bool,
         needsRemoteRestore: Bool,
         remote: PhotoUID?,
         remoteTrashed: Bool,
@@ -259,7 +256,6 @@ public struct PendingSourceState: Sendable, Equatable {
         self.desired = desired
         self.generation = generation
         self.needsQueueSync = needsQueueSync
-        self.needsRemoteTrash = needsRemoteTrash
         self.needsRemoteRestore = needsRemoteRestore
         self.remote = remote
         self.remoteTrashed = remoteTrashed

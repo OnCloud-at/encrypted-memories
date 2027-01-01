@@ -119,10 +119,10 @@ import UploadCore
             let found = try #require(fixture.store.sourceState(for: keys[0]))
             #expect(found.desired == .excluded)
             #expect(found.remote == nil)
-            #expect(!found.needsRemoteTrash && !found.remoteTrashed)
+            #expect(!found.remoteTrashed)
             let uploaded = try #require(fixture.store.sourceState(for: keys[1]))
             #expect(uploaded.remote == nil)
-            #expect(!uploaded.needsRemoteTrash && !uploaded.remoteTrashed)
+            #expect(!uploaded.remoteTrashed)
             #expect(!uploaded.listedInTrash && !found.listedInTrash)
             await session.close()
             let replacement = try #require(

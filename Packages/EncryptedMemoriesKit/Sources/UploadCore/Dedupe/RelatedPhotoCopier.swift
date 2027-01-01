@@ -66,33 +66,33 @@ public struct RelatedPhotoCopier: Sendable {
         let contentHash = try await duplicateChecker.contentHash(
             forSHA1Hex: UploadContentSHA1.hexString(digest: sha1Digest))
         let items = try await duplicateChecker.findDuplicates(nameHashes: [nameHash])
-        var excluded = compoundLinkIDs
+        let excluded = compoundLinkIDs.union([sourceLinkID])
         let matches = RelatedPhotoCopyPolicy.matches(
-            in: items, nameHash: nameHash, contentHash: contentHash,
-            excluding: compoundLinkIDs.union([sourceLinkID]))
+            in: items, nameHash: nameHash, contentHash: contentHash, excluding: excluded)
         // A burst can match other frames and other bursts before an independent photo. Read their roles once.
         let roles =
             canAdopt == nil && !matches.isEmpty
             ? try await duplicateChecker.linkVisibility(batching: matches, requiresCompleteResponse: true) : [:]
         let mains = matches.filter { roles[$0]?.rootCopyAnswer == .activeMain }
         let tags = mains.isEmpty ? [:] : try await duplicateChecker.reviewTags(ofMainLinks: mains)
-        for link in matches {
+        var adopted: String?
+        for link in matches where adopted == nil {
             try Task.checkCancellation()
             if let canAdopt {
                 guard try await duplicateChecker.isStandaloneMain(link) else {
                     throw UploadError.internalFailure(.copyRoleUnavailable)
                 }
-                if try await canAdopt(PhotoUID(volumeID: sourceUID.volumeID, nodeID: link)) { break }
+                if try await canAdopt(PhotoUID(volumeID: sourceUID.volumeID, nodeID: link)) { adopted = link }
             } else {
                 let standing = RelatedPhotoCopyPolicy.standing(of: link, role: roles[link], tags: tags?[link])
-                if standing == .independent { break }
-                guard standing == .dependent else { throw UploadError.internalFailure(.copyRoleUnavailable) }
+                if standing == .independent { adopted = link }
+                guard standing == .independent || standing == .dependent else {
+                    throw UploadError.internalFailure(.copyRoleUnavailable)
+                }
             }
-            excluded.insert(link)
         }
         let decision = RelatedPhotoCopyPolicy.decide(
-            nameHash: nameHash, contentHash: contentHash, remoteItems: items, sourceLinkID: sourceLinkID,
-            compoundLinkIDs: excluded, currentClientUID: currentClientUID)
+            adopting: adopted, in: items, nameHash: nameHash, excluding: excluded, currentClientUID: currentClientUID)
         switch decision {
         case .adopt(let remoteLinkID):
             return PhotoUID(volumeID: sourceUID.volumeID, nodeID: remoteLinkID)

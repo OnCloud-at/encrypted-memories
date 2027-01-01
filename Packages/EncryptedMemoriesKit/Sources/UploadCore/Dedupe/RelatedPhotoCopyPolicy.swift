@@ -61,28 +61,17 @@ public enum RelatedPhotoCopyPolicy {
     /// Decides how one related photo becomes a standalone copy.
     ///
     /// - Parameters:
+    ///   - adopted: The match that the caller accepted as a copy.
+    ///   - items: Duplicate rows for the name hash from the backend.
     ///   - nameHash: The remote name hash of the photo to copy.
-    ///   - contentHash: The remote content hash HMAC of the photo to copy.
-    ///   - remoteItems: Duplicate rows for the name hash from the backend.
-    ///   - sourceLinkID: The link ID of the source photo (the member or related file being copied).
-    ///   - compoundLinkIDs: The link IDs of the source compound (all related files of the source).
+    ///   - excluded: The links of the source and its compound, as for `matches`.
     ///   - currentClientUID: The uploading client's self-chosen identifier.
-    /// - Returns: The decision for the copy operation.
-    public static func decide(
-        nameHash: String,
-        contentHash: String,
-        remoteItems: [RemotePhotoDuplicate],
-        sourceLinkID: String,
-        compoundLinkIDs: Set<String>,
+    static func decide(
+        adopting adopted: String?, in items: [RemotePhotoDuplicate], nameHash: String, excluding excluded: Set<String>,
         currentClientUID: String?
     ) -> Decision {
-        let excluded = compoundLinkIDs.union([sourceLinkID])
-        if let linkID = matches(
-            in: remoteItems, nameHash: nameHash, contentHash: contentHash, excluding: excluded
-        ).first {
-            return .adopt(remoteLinkID: linkID)
-        }
-        let drafts = remoteItems.filter {
+        if let adopted { return .adopt(remoteLinkID: adopted) }
+        let drafts = items.filter {
             $0.nameHash == nameHash && $0.linkState == .draft && !($0.linkID.map(excluded.contains) ?? false)
         }
         guard !drafts.isEmpty else { return .upload(replacingDraft: false) }

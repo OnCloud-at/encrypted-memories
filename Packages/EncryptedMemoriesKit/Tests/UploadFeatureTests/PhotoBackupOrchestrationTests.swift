@@ -1415,7 +1415,6 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         _ = await makeRunner(events: recorder).runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(uploader.requests.map(\.name), ["IMG_import.HEIC"])
         let excluded = try XCTUnwrap(store.sourceStateRead(for: PendingSourceKey(foundSnapshot.source)).state)
-        XCTAssertFalse(excluded.needsRemoteTrash)
         XCTAssertTrue(store.handoffs(forRemoteLinkIDs: ["elsewhere"]).isEmpty)
         await grid.close()
         recorder.finish()

@@ -543,7 +543,7 @@ public actor PendingBackupCoordinator {
                 continue
             case .readable(let state?):
                 // Taking a local photo out of the backup is no decision about its cloud photo, and the other way round.
-                guard state.desired == .included || state.remote != nil else { continue }
+                guard state.remote != nil else { continue }
                 states.append(state)
             }
         }
@@ -2028,22 +2028,8 @@ public actor PendingBackupCoordinator {
                     $0.needsQueueSync && ($0.desired == .excluded || !$0.needsRemoteRestore)
                 }, afterRestoring: Set(restoring.map(\.key)))
             guard !closed else { return }
-            let prior = due().filter { $0.needsRemoteTrash && $0.desired == .excluded && !effectWriteIsPending($0.key) }
-            let size = ExactDuplicateFinder.maximumTrashRequestSize
-            for start in stride(from: 0, to: prior.count, by: size) {
-                guard !closed else { return }
-                let batch = prior[start..<min(start + size, prior.count)]
-                let checked = await checkPriorTrash(batch)
-                guard !closed else { return }
-                for state in batch {
-                    let observation = state.remote.flatMap { checked[$0] }
-                    if !store.settlePriorTrash(state, observation: observation, at: now()) {
-                        beginFailedKeys.insert(state.key)
-                    }
-                }
-                reloadSourceStates(batch.map(\.key))
-            }
-            guard !closed else { return }
+            // A row can break while its effect runs. Read the permission of the actions again.
+            _ = due()
             // A restore can make deferred actions eligible again. Inside the loop, so a request that arrives
             // while an action awaits the network still runs another pass.
             await runDueActions()
@@ -2158,31 +2144,6 @@ public actor PendingBackupCoordinator {
         }
         listsDirty = true
         scheduleMembershipPublish()
-    }
-
-    private func checkPriorTrash(
-        _ states: ArraySlice<PendingSourceState>
-    ) async -> [PhotoUID: PendingTrashObservation] {
-        let photos = Set(states.compactMap { $0.remoteOperation == .remoteTrash ? $0.remote : nil })
-        guard !photos.isEmpty, let relations, let volume = await effects.photosVolumeID(), !volume.isEmpty,
-            !closed, (try? await relations.ownPhotosVolumeID()) == volume, !closed
-        else { return [:] }
-        let own = photos.filter { $0.inVolume(volume).volumeID == volume }
-        var checked: [PhotoUID: PendingTrashObservation] = [:]
-        for photo in photos.subtracting(own) { checked[photo] = .absent }
-        let ids = Set(own.map(\.nodeID))
-        guard !ids.isEmpty, let read = try? await relations.linkVisibility(of: Array(ids)) else { return checked }
-        let missing = ids.subtracting(read.keys)
-        let snapshot = missing.isEmpty ? nil : try? await relations.linkStateSnapshot(of: Array(missing))
-        for photo in own {
-            switch read[photo.nodeID]?.rootCopyAnswer {
-            case .activeMain: checked[photo] = .active
-            case .trashed: checked[photo] = .removed
-            case nil where snapshot?.confirmsOmission(of: [photo.nodeID]) == true: checked[photo] = .absent
-            default: break
-            }
-        }
-        return checked
     }
 
     private func performRestore(_ states: [PendingSourceState]) async {
@@ -2337,7 +2298,7 @@ public actor PendingBackupCoordinator {
         return sourceStates.values.filter { state in
             !unreadableSourceStates.contains(state.key) && !hiddenKeys.contains(state.key)
                 && !restoreRecheckIsPaused(state)
-                && (state.needsQueueSync || state.needsRemoteTrash || state.needsRemoteRestore)
+                && (state.needsQueueSync || state.needsRemoteRestore)
                 && (includingDue || state.nextAttemptAt > current)
         }.map(\.nextAttemptAt).min()
     }

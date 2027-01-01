@@ -344,57 +344,108 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         }
     }
 
-    func testOldDutyReadsAreBoundedAndAnUnreadableBindingCannotHoldBackItsNeighbors() async throws {
+    /// Earlier versions can leave every combination of these columns. None is interpreted: the server decides.
+    func testBackUpAgainAsksTheServerAboutEveryRowOfAnEarlierVersion() async throws {
         await coordinator.close()
-        let checker = FakeChecker()
         effects.volumeID = "vol"
-        let count = ExactDuplicateFinder.maximumTrashRequestSize + 1
-        for offset in 0..<count {
-            let uid = PhotoUID(volumeID: "vol", nodeID: "read-\(offset)")
-            try store.seedLegacy(key(uid.nodeID), .sent(uid), at: date, queue: false)
-            checker.linkVisibilityByID[uid.nodeID] = .init(
-                isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        let relations = FakeChecker()
+        let active = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        var rows: [(id: String, steps: [String])] = []
+        for cloud in [false, true] {
+            for trashed in [0, 1] {
+                for operation in ["NULL", "'remoteTrash'", "'remoteRestore'"] {
+                    for binding in [nil, 1, 3] as [Int?] {
+                        for isActive in cloud ? [false, true] : [false] {
+                            let id = "row-\(rows.count)"
+                            XCTAssertNotNil(store.exclude([.init(key: key(id), presentation: nil)], at: date))
+                            let link = cloud ? "'\(id)'" : "NULL"
+                            XCTAssertTrue(
+                                change(
+                                    """
+                                    UPDATE source_state SET generation=3, needs_queue_sync=0, needs_remote_trash=1,
+                                      remote_volume_id=\(cloud ? "'vol'" : "NULL"), remote_link_id=\(link),
+                                      remote_trashed=\(trashed), remote_op=\(operation) WHERE source_id='\(id)';
+                                    """))
+                            if let binding, operation != "NULL" {
+                                XCTAssertTrue(
+                                    change(
+                                        """
+                                        INSERT INTO remote_operation VALUES(
+                                          'photoLibraryAsset', '\(id)', \(operation), 'vol', '\(id)', \(binding));
+                                        """))
+                            }
+                            relations.linkVisibilityByID[id] =
+                                isActive ? active : .init(isActive: false, mainPhotoLinkID: nil, trashTime: 1)
+                            let asksFirst = cloud && !isActive
+                            let owes = cloud && (trashed == 1 || operation == "'remoteTrash'")
+                            rows.append((id, asksFirst || owes ? ["restore", "return"] : ["return"]))
+                        }
+                    }
+                }
+            }
         }
-        XCTAssertTrue(change("UPDATE remote_operation SET effect='future' WHERE source_id='read-0';"))
-        coordinator = makeCoordinator(relations: checker)
-        await coordinator.start()
-        XCTAssertEqual(checker.linkVisibilityCallCount, 2)
-        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 1)
-        XCTAssertEqual(store.dueSourceStates(by: date).map(\.key), [key("read-0")])
-        XCTAssertTrue(effects.restored.isEmpty)
-        XCTAssertTrue(change("UPDATE remote_operation SET effect='remoteTrash' WHERE source_id='read-0';"))
-        await coordinator.close()
+        effects.onRestored = { for uid in $0 { relations.linkVisibilityByID[uid.nodeID] = active } }
         try reopenStore()
-        coordinator = makeCoordinator(relations: checker)
+        coordinator = makeCoordinator(relations: relations)
         await coordinator.start()
-        XCTAssertTrue(store.dueSourceStates(by: .distantFuture).isEmpty)
+        XCTAssertEqual(relations.linkVisibilityCallCount, 0)
+        XCTAssertTrue(effects.order.isEmpty)
+        XCTAssertNil(store.nextEffectDate())
+        for row in rows {
+            let before = effects.order.count
+            let restored = await coordinator.restore([key(row.id).localUID])
+            XCTAssertTrue(restored, row.id)
+            XCTAssertEqual(Array(effects.order.dropFirst(before)), row.steps, row.id)
+            XCTAssertNil(store.sourceState(for: key(row.id)), row.id)
+        }
         XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 0)
     }
 
-    func testUnsentOldWorkEndsOfflineAndLaterCommitsCannotReviveIt() async throws {
-        let local = key("offline-unsent")
-        let old = try store.seedLegacy(local, .unsent(earlier), at: date, queue: false)
+    func testAnExclusionOverAnUndoThatWaitedOfflineLeavesNoWorkAndStillRestoresFirst() async throws {
+        let source = key("offline-undo")
         effects.volumeID = nil
-        let calls = AppliedTrashReadCount()
-        effects.onVolumeLookup = { _ = calls.next() }
+        try store.seedLegacy(source, .sent(earlier), at: date, queue: false)
         await coordinator.start()
-        let kept = try XCTUnwrap(store.sourceState(for: local))
-        XCTAssertNil(kept.remote)
-        XCTAssertEqual(kept.desired, .excluded)
-        XCTAssertFalse(kept.needsRemoteTrash)
-        XCTAssertFalse(kept.listedInTrash)
-        XCTAssertEqual(kept.generation, old.generation)
-        let later = PhotoUID(volumeID: "vol", nodeID: "later")
-        let handoff = PendingHandoff(key: local, revision: edit, remote: later, kind: .uploaded, createdAt: date)
-        XCTAssertEqual(store.recordHandoff(handoff), .recorded)
-        XCTAssertTrue(store.acknowledgeHandoffs([(local, edit)]))
-        await coordinator.close()
-        try reopenStore()
-        coordinator = makeCoordinator()
+        _ = await coordinator.restore([source.localUID])
+        XCTAssertTrue(effects.restored.isEmpty)
+        await coordinator.exclude([source.localUID])
+        XCTAssertNil(store.nextEffectDate(), "an excluded source owes nothing")
+        effects.volumeID = "vol"
+        let before = effects.order.count
+        _ = await coordinator.restore([source.localUID])
+        XCTAssertEqual(Array(effects.order.dropFirst(before)), ["restore", "return"])
+    }
+
+    /// The person restores the cloud photo of an exclusion that an earlier version wrote, before anything is due.
+    func testACloudRestoreOfAnEarlierUnsentMoveReturnsTheSourceWithoutAnError() async throws {
+        let source = key("unsent-restore")
+        try store.seedLegacy(source, .unsent(earlier), at: date, queue: false)
+        XCTAssertTrue(
+            setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: source.identifier, at: storeURL))
         await coordinator.start()
-        XCTAssertEqual(store.sourceState(for: local), kept)
-        XCTAssertEqual(store.handoffs(forRemoteLinkIDs: [later.nodeID]).map(\.key), [local])
-        XCTAssertEqual(calls.count, 0)
+        let result = await coordinator.restoreSources(ofRemote: [earlier])
+        XCTAssertTrue(result.isReadable)
+        XCTAssertEqual(Array(result.outcomes.keys), [source])
+        XCTAssertEqual(effects.returned, [[source]])
+        XCTAssertTrue(effects.restored.isEmpty)
+    }
+
+    /// An Undo of a local exclusion waits for the backup while the person restores the cloud photo.
+    func testACloudRestoreDuringAWaitingLocalReturnReportsNoError() async throws {
+        let source = key("waiting-return")
+        let remote = PhotoUID(volumeID: "vol", nodeID: "own-upload")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: source, revision: revision, remote: remote, kind: .uploaded, createdAt: date)),
+            .recorded)
+        await coordinator.start()
+        await coordinator.exclude([source.localUID])
+        effects.returnSucceeds = false
+        _ = await coordinator.restore([source.localUID])
+        XCTAssertEqual(store.sourceState(for: source)?.desired, .included)
+        effects.returnSucceeds = true
+        let result = await coordinator.restoreSources(ofRemote: [remote])
+        XCTAssertTrue(result.isReadable, "the host must not report a failed restore")
     }
 
     private func rawCount(_ sql: String) throws -> Int32 {
@@ -486,7 +537,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             XCTAssertEqual(state.generation, prior.generation + 1)
             XCTAssertTrue(state.needsQueueSync)
             XCTAssertFalse(state.remoteTrashed)
-            XCTAssertFalse(state.needsRemoteTrash)
             XCTAssertFalse(state.needsRemoteRestore)
         }
 
@@ -1021,7 +1071,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(ended.excludedTiles.map(\.key.identifier), ["deleted"])
         let state = try XCTUnwrap(store.sourceStateRead(for: key("deleted")).state)
         XCTAssertNil(state.remote)
-        XCTAssertFalse(state.needsRemoteTrash)
         XCTAssertEqual(queue.count(), 0)
     }
 
@@ -1109,7 +1158,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         metadata.fetchGate = nil
         let exclusion = try XCTUnwrap(store.sourceState(for: found))
         XCTAssertNil(exclusion.remote, "a waiting tile must not target a duplicate")
-        XCTAssertFalse(exclusion.needsRemoteTrash)
         XCTAssertFalse(exclusion.remoteTrashed)
         let after = await coordinator.currentSnapshot()
         XCTAssertEqual(Set(tileIDs(after)), ["accepted", "other"])
@@ -1437,7 +1485,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(deleted)
         let state = try XCTUnwrap(store.sourceState(for: settled))
         XCTAssertNil(state.remote, "a copy that only another device uploaded must not be trashed")
-        XCTAssertFalse(state.needsRemoteTrash)
 
         XCTAssertEqual(
             store.recordHandoff(
@@ -1448,23 +1495,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             "a duplicate result that arrives after exclusion must not gain trash authority")
         let lateState = try XCTUnwrap(store.sourceState(for: settled))
         XCTAssertNil(lateState.remote)
-        XCTAssertFalse(lateState.needsRemoteTrash)
-
-        let ownEarlier = PhotoUID(volumeID: "vol", nodeID: "own-earlier")
-        let otherCopy = PhotoUID(volumeID: "vol", nodeID: "other-copy")
-        let edited = key("edited-copy")
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(
-                    key: edited, revision: edit, remote: otherCopy, kind: .deduplicated, createdAt: date)),
-            .recorded)
-        let excluded = try store.seedLegacy(edited, .sent(ownEarlier), at: date)
-        XCTAssertTrue(store.settlePriorTrash(excluded, observation: .removed, at: date))
-        let afterEarlierTrash = try XCTUnwrap(store.sourceState(for: edited))
-        XCTAssertEqual(afterEarlierTrash.remote, ownEarlier)
-        XCTAssertTrue(afterEarlierTrash.remoteTrashed)
-        XCTAssertFalse(
-            afterEarlierTrash.needsRemoteTrash, "a later deduplicated handoff must not become the next trash duty")
     }
 
     func testAFailedSavedFromAppReadDoesNotHidePhotoTiles() async throws {
@@ -2315,7 +2345,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.handoffRead(for: key("favorited"), revision: newer), .readable(nil))
         let states = store.sourceStatesRead().states.filter { [key("proven"), key("favorited")].contains($0.key) }
         XCTAssertEqual(states.count, 2)
-        XCTAssertFalse(states.contains(where: \.needsRemoteTrash), "the check never moves a photo to the trash")
         XCTAssertNil(try queue.entry(for: source("proven"), revision: revision))
     }
 
@@ -3059,7 +3088,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(recorder.recordFoundHandoff(source: source("race"), revision: revision, remote: late), .failed)
         let outcome = recorder.recordHandoff(source: source("race"), revision: revision, remote: late, kind: .uploaded)
         XCTAssertEqual(outcome, .recorded)
-        XCTAssertFalse(try XCTUnwrap(store.sourceState(for: key("race"))).needsRemoteTrash)
 
         await coordinator.close()
         coordinator = makeCoordinator()
@@ -3073,7 +3101,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         for id in ["race", "sent"] {
             let state = try XCTUnwrap(store.sourceState(for: key(id)))
             XCTAssertNil(state.remote)
-            XCTAssertFalse(state.needsRemoteTrash)
             XCTAssertFalse(state.remoteTrashed)
         }
         // The person deletes the cloud photo and restores it there. That is no decision about the local photo.
@@ -3087,87 +3114,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(undo)
         XCTAssertTrue(effects.restored.isEmpty)
         XCTAssertEqual(effects.returned, [[key("race"), key("sent")]])
-    }
-
-    func testRestartEndsUnsentAndActiveOldMovesAndDefersOnlyTheUnverifiedResponse() async throws {
-        await coordinator.close()
-        let relations = FakeChecker()
-        effects.volumeID = "vol"
-        let active = PhotoUID(volumeID: "vol", nodeID: "restored-elsewhere")
-        let lost = PhotoUID(volumeID: "vol", nodeID: "unknown")
-        let removed = PhotoUID(volumeID: "vol", nodeID: "removed")
-        for remote in [active, lost, removed] {
-            try store.seedLegacy(key(remote.nodeID), .sent(remote), at: date, queue: false)
-            let handoff = PendingHandoff(
-                key: key(remote.nodeID), revision: revision, remote: remote, kind: .uploaded, createdAt: date)
-            _ = store.recordHandoff(handoff)
-        }
-        try store.seedLegacy(key("unsent"), .unsent(active), at: date, queue: false)
-        relations.linkVisibilityByID = [
-            active.nodeID: .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true),
-            removed.nodeID: .init(
-                isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1234),
-            lost.nodeID: .init(isActive: true, mainPhotoLinkID: nil, hasExplicitPhotoState: false),
-        ]
-        coordinator = makeCoordinator(relations: relations)
-        await coordinator.start()
-
-        XCTAssertTrue(effects.restored.isEmpty)
-        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 1)
-        XCTAssertNil(try XCTUnwrap(store.sourceState(for: key("unsent"))).remote)
-        let kept = try XCTUnwrap(store.sourceState(for: key(active.nodeID)))
-        XCTAssertFalse(kept.needsRemoteTrash)
-        XCTAssertFalse(kept.remoteTrashed)
-        XCTAssertNil(kept.remoteOperation)
-        let deferred = try XCTUnwrap(store.sourceState(for: key(lost.nodeID)))
-        XCTAssertEqual(deferred.remoteOperation, .remoteTrash)
-        XCTAssertTrue(deferred.needsRemoteTrash)
-        XCTAssertGreaterThan(deferred.nextAttemptAt, date)
-        let former = try XCTUnwrap(store.sourceState(for: key(removed.nodeID)))
-        XCTAssertTrue(former.remoteTrashed)
-        XCTAssertFalse(former.needsRemoteTrash)
-        XCTAssertNil(former.remoteOperation)
-        await coordinator.restore([former.key.localUID])
-        XCTAssertEqual(effects.restored, [[removed]])
-    }
-
-    func testPriorMoveRequiresOwnVolumeAndExplicitEvidenceAcrossRestarts() async throws {
-        await coordinator.close()
-        let relations = FakeChecker()
-        for id in ["gone", "draft", "active", "foreign"] {
-            let uid = PhotoUID(volumeID: id == "foreign" ? "other" : "vol", nodeID: id)
-            try store.seedLegacy(key(id), .sent(uid), at: date, queue: false)
-        }
-        relations.linkVisibilityByID["draft"] = .init(
-            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true)
-        relations.linkVisibilityByID["active"] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
-        relations.linkVisibilityByID["gone"] = .some(nil)
-        effects.volumeID = "other"
-        coordinator = makeCoordinator(relations: relations)
-        await coordinator.start()
-        XCTAssertEqual(relations.linkVisibilityCallCount, 0)
-        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 4)
-        await coordinator.close()
-        effects.volumeID = "vol"
-        var next = try XCTUnwrap(store.nextEffectDate())
-        coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(next))
-        await coordinator.start()
-        for id in ["foreign", "active"] {
-            let state = try XCTUnwrap(store.sourceState(for: key(id)))
-            XCTAssertNil(state.remote)
-            XCTAssertFalse(state.needsRemoteTrash)
-            XCTAssertFalse(state.remoteTrashed)
-        }
-        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 2)
-        await coordinator.close()
-        next = try XCTUnwrap(store.nextEffectDate())
-        relations.deletionMetadata = .init(states: [:], complete: true)
-        coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(next))
-        await coordinator.start()
-        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 1)
-        XCTAssertTrue(try XCTUnwrap(store.sourceState(for: key("draft"))).needsRemoteTrash)
-        XCTAssertNil(try XCTUnwrap(store.sourceState(for: key("gone"))).remote)
-        XCTAssertTrue(effects.restored.isEmpty)
     }
 
     func testFailedRemovalStaysDueAndRetries() async throws {
@@ -3356,7 +3302,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(snapshot.trashTiles.isEmpty)
         XCTAssertEqual(snapshot.excludedTiles.map(\.key), [key("p")])
         XCTAssertEqual(journal.entry(for: source("p")), before)
-        XCTAssertFalse(try XCTUnwrap(store.sourceState(for: key("p"))).needsRemoteTrash)
         XCTAssertTrue(effects.restored.isEmpty)
     }
 
@@ -3421,11 +3366,9 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             let state = try XCTUnwrap(store.sourceState(for: key(id)))
             XCTAssertEqual(state.desired, .excluded)
             XCTAssertNil(state.remote, "selection order cannot authorize trash for a found copy")
-            XCTAssertFalse(state.needsRemoteTrash)
         }
         let committed = try XCTUnwrap(store.sourceState(for: key("new")))
         XCTAssertNil(committed.remote)
-        XCTAssertFalse(committed.needsRemoteTrash)
         XCTAssertEqual(store.handoffs(forRemoteLinkIDs: [uploaded.nodeID]).map(\.key), [key("new")])
         XCTAssertTrue(effects.restored.isEmpty)
     }
@@ -3514,7 +3457,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             "an unreadable row retries after a minute, doubling up to the limit")
         XCTAssertFalse(delays.values.contains(.seconds(1)), "an unreadable row must not retry every second")
         XCTAssertEqual(effects.removed, [["good"]])
-        XCTAssertNil(try XCTUnwrap(store.sourceState(for: key("good"))).remote)
 
         await coordinator.close()
         try setDesired("excluded", of: "bad")
@@ -3523,7 +3465,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         await coordinator.start()
 
         XCTAssertEqual(effects.removed, [["good"], ["bad"]])
-        XCTAssertNil(try XCTUnwrap(store.sourceState(for: key("bad"))).remote)
     }
 
     /// The state of an excluded source cannot be read. Its favorite action must wait, not run as if nothing were owed.
@@ -5106,7 +5047,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(effects.restored.isEmpty)
         let state = try XCTUnwrap(store.sourceState(for: key("p")))
         XCTAssertEqual(state.desired, .excluded)
-        XCTAssertFalse(state.needsRemoteTrash)
         XCTAssertNil(state.remote)
         XCTAssertEqual(journal.entry(for: source("p")), before)
         XCTAssertEqual(store.handoffRead(for: key("p"), revision: edit), .readable(handoff))
@@ -5647,8 +5587,14 @@ private final class FakePendingEffects: PendingBackupEffects, @unchecked Sendabl
             return _onReturn
         }
         hook?()
-        return Set(keys)
+        return returnSucceeds ? Set(keys) : []
     }
+
+    var returnSucceeds: Bool {
+        get { lock.withLock { _returnSucceeds } }
+        set { lock.withLock { _returnSucceeds = newValue } }
+    }
+    private var _returnSucceeds = true
 
     var typedReturnOverride: [PendingSourceKey: PendingBackupReturnOutcome]? {
         get { lock.withLock { _typedReturnOverride } }
@@ -5710,8 +5656,15 @@ private final class FakePendingEffects: PendingBackupEffects, @unchecked Sendabl
     }
     private var _restoreGate: LookupGate?
 
+    var onRestored: (@Sendable ([PhotoUID]) -> Void)? {
+        get { lock.withLock { _onRestored } }
+        set { lock.withLock { _onRestored = newValue } }
+    }
+    private var _onRestored: (@Sendable ([PhotoUID]) -> Void)?
+
     func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
         await restoreGate?.pass()
+        onRestored?(uids)
         return lock.withLock {
             _restored.append(uids)
             _order.append("restore")
@@ -6156,7 +6109,6 @@ extension PendingBackupCoordinatorTests {
             let excluded = try XCTUnwrap(store.sourceState(for: targetKey))
             XCTAssertEqual(excluded.desired, .excluded)
             XCTAssertNil(excluded.remote)
-            XCTAssertFalse(excluded.needsRemoteTrash)
             XCTAssertTrue(uploader.requests.isEmpty)
             let interrupted = try XCTUnwrap(queue.entry(for: target, revision: revision))
             XCTAssertEqual(interrupted.attempts, 0)
