@@ -1158,6 +1158,30 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual([first.1, second.1].map(state), [.trashed, .trashed])
         XCTAssertEqual(trashCalls.count, 1)
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
+
+        for hot in [false, true] {
+            server = EditScenarioServer()
+            let setup = try copyingScenario(uploads: hot ? 0 : 1)
+            let device = LibraryRuntimeState(
+                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            var files = copyingFinder(setup.remote)
+            files.runtimeState = device
+            let group = try await marked(try await onlyGroup())
+            let transfer = ExactDuplicateMergeRun(members: [setup.kept, setup.source])
+            setup.remote.afterDownload = { _ in
+                if hot { device.update { $0.thermalLevel = .serious } }
+                transfer.setPaused(true)
+            }
+            let held = await files.merge(group, in: transfer)
+            XCTAssertTrue(held.isEmpty)
+            XCTAssertEqual(setup.remote.requests.count, hot ? 0 : 1, "Only a cool device finishes the staged file")
+            XCTAssertTrue(setup.remote.trashes.isEmpty)
+            if hot { continue }
+            setup.remote.afterDownload = nil
+            transfer.setPaused(false)
+            _ = await files.merge(group, in: transfer)
+            XCTAssertEqual(setup.remote.trashes, [[setup.source]])
+        }
     }
 
     func testStopDuringJournalRecordingKeepsTheCopySourceAndReconcilesTheIntent() async throws {

@@ -1412,8 +1412,9 @@ public struct ExactDuplicateFinder: Sendable {
         await run.waitForDevice { await runtimeState.waitForDuplicateCheck(until: Self.permitsMerge) }
     }
 
-    private func admits(_ run: ExactDuplicateMergeRun) -> Bool {
-        !Task.isCancelled && !run.admissionClosed && Self.permitsMerge(runtimeState.snapshot())
+    private func admits(_ run: ExactDuplicateMergeRun, finishingFile: Bool = false) -> Bool {
+        let closed = finishingFile ? run.copiesStopped : run.admissionClosed
+        return !Task.isCancelled && !closed && Self.permitsMerge(runtimeState.snapshot())
     }
 
     /// Keep a large group whole. A repeated main or a different volume or epoch starts another window.
@@ -2114,7 +2115,8 @@ public struct ExactDuplicateFinder: Sendable {
                 folder: BackupLocalDataPurge.relatedFileStagingDirectory(temporaryDirectory: relatedFileStagingParent),
                 checkNetwork: checkCopyNetwork, progress: run.transfer
             ) {
-                let fresh = try await copyContext(copy, under: plan, in: run)
+                // A pause alone lets the staged file finish so resume needs no second download.
+                let fresh = try await copyContext(copy, under: plan, in: run, finishingFile: true)
                 return Self.missingRelated(copy.source, under: fresh).contains { $0.linkID == file.linkID }
             }
         }
@@ -2136,11 +2138,11 @@ public struct ExactDuplicateFinder: Sendable {
     /// Both mains, sharing, source membership and key epoch must still support this additive copy.
     /// Read the kept compound last, immediately before the caller's upload decision or final verification.
     private func copyContext(
-        _ copy: RelatedCopy, under plan: PlannedMerge, in run: ExactDuplicateMergeRun
+        _ copy: RelatedCopy, under plan: PlannedMerge, in run: ExactDuplicateMergeRun, finishingFile: Bool = false
     ) async throws -> UploadRemoteCompound {
         await waitForDevice(in: run)
         try Task.checkCancellation()
-        guard admits(run) else { throw CheckDeferred() }
+        guard admits(run, finishingFile: finishingFile) else { throw CheckDeferred() }
         guard try await checker.hashKeyEpoch() == plan.epoch else {
             throw ExactDuplicateRelatedFileTransferError.copyFailed(.integrity)
         }
