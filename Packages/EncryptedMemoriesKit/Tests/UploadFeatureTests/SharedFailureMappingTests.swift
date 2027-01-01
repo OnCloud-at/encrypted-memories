@@ -112,7 +112,6 @@ final class SharedFailureMappingTests: XCTestCase {
         XCTAssertEqual(SeriesDissolutionError.alreadyRunning.failureCause, .unknown)
         XCTAssertEqual(SeriesDissolutionError.blockedByForeignDraft("x").failureCause, .unknown)
         XCTAssertEqual(SeriesDissolutionError.copyNotConfirmed.failureCause, .unknown)
-        XCTAssertEqual(SeriesDissolutionError.trashNotConfirmed.failureCause, .unknown)
         XCTAssertEqual(SeriesDissolutionError.invalidSelection.failureCause, .userDecision)
         XCTAssertEqual(SeriesDissolutionError.libraryUnavailable.failureCause, .localState)
     }

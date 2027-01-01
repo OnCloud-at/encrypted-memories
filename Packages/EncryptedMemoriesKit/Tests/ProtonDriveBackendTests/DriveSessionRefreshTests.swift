@@ -86,7 +86,7 @@ struct DriveSessionRefreshTests {
         #expect(server.bodies(for: "/drive/tests/upload") == [body, body])
     }
 
-    @Test(arguments: ["merge", "edit", "series", "direct", "pending", "failedRefresh", "second401"])
+    @Test(arguments: ["merge", "revert", "direct", "pending", "failedRefresh", "second401"])
     func trashRequiresNewProofAfterRefresh(origin: String) async throws {
         let failed = origin == "failedRefresh"
         let server = RefreshServer.start(refreshFails: failed)
@@ -119,8 +119,7 @@ struct DriveSessionRefreshTests {
             switch origin {
             case "direct": try await bridge.trash(photos)
             case "pending": try await bridge.trashPending(photos)
-            case "edit": try await bridge.trashReplaced(photos)
-            case "series": try await bridge.trashSeries(photos) {}
+            case "revert": try await bridge.trashReplaced(photos)
             default: try await bridge.trashDuplicates(photos)
             }
             #expect(personal, "the caller must check the keeper again")

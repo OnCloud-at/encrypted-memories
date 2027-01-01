@@ -207,7 +207,7 @@ extension DriveSessionStubSuite {
             await #expect(throws: (any Error).self) { try await fixture.bridge.trash([main]) }
             await #expect(throws: (any Error).self) { try await fixture.bridge.restore([main]) }
             await #expect(throws: (any Error).self) {
-                try await fixture.bridge.trashSeries([main]) { Issue.record("the series must still be cancellable") }
+                try await fixture.bridge.trashReplaced([main])
             }
             #expect(StubURLProtocol.requests().allSatisfy { !$0.path.contains("trash_multiple") })
             await fixture.bridge.shutdown()
@@ -419,7 +419,7 @@ extension DriveSessionStubSuite {
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(
                 frameTrashTime: 1001, ownedDirectory: directory.url)
             await #expect(throws: TrashedSeriesRestoreJournal.unavailable) {
-                try await fixture.bridge.trashSeries([main]) { Issue.record("The frame still needs its restore") }
+                try await fixture.bridge.trashReplaced([main])
             }
             #expect(try records(directory.url).count == 1)
             let foreign = PhotoUID(volumeID: "other", nodeID: main.nodeID)
@@ -505,7 +505,7 @@ extension DriveSessionStubSuite {
             #expect(try records(directory.url).isEmpty)
             #expect(try fixture.restoredLinkIDs() == [["main"]])
         }
-        @Test func aSeriesChoiceIsFinalOnlyWhenTheRequestCanHaveLeft() async throws {
+        @Test func aCancelledMergeWaitingForAPermitDoesNotSendAndTransportFailuresNeverRepeat() async throws {
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
             defer { fixture.close() }
             let (bridge, governor) = (fixture.bridge, fixture.governor)
@@ -516,30 +516,19 @@ extension DriveSessionStubSuite {
                     held.append(try await governor.acquire(scope: .api))
                 }
                 let pending = Task {
-                    try await bridge.trashSeries([main]) { Issue.record("the request still waits for a permit") }
+                    try await bridge.trashDuplicates([main])
                 }
                 await governor.waitUntilQueued(1, in: .api)
                 pending.cancel()
                 await #expect(throws: CancellationError.self) { try await pending.value }
                 for permit in held { await governor.finish(permit, statusCode: 200) }
             #endif
-            await #expect(throws: SeriesDissolutionError.invalidSelection) {
-                try await bridge.trashSeries([main]) { throw SeriesDissolutionError.invalidSelection }
-            }
             #expect(await governor.snapshot().api.inFlight == 0)
             #expect(!StubURLProtocol.requests().contains { $0.path.contains("trash_multiple") })
             for code in [URLError.Code.notConnectedToInternet, .networkConnectionLost, .timedOut] {
                 StubURLProtocol.fail("POST /drive/v2/volumes/own-volume/trash_multiple", code: code.rawValue)
-                let failure = await #expect(throws: (any Error).self) { try await bridge.trashSeries([main]) {} }
-                if code == .notConnectedToInternet {
-                    guard case ConnectionLossWait.WriteFailure.neverStarted(let cause) = try #require(failure) else {
-                        Issue.record("metrics prove the write did not start")
-                        return
-                    }
-                    #expect((cause as? URLError)?.code == code)
-                } else {
-                    #expect((failure as? URLError)?.code == code)
-                }
+                let failure = await #expect(throws: URLError.self) { try await bridge.trashDuplicates([main]) }
+                #expect(failure?.code == code)
             }
             #expect(StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }.count == 3)
         }

@@ -1233,8 +1233,7 @@ struct MobilePhotoViewer: View {
         burstBaseUID == currentBaseItem?.uid
     }
 
-    /// The series of the current page, once it is loaded. The viewer itself shows only the series' main photo,
-    /// as the Photos app does; the other photos open in the "Select Favorites" mode.
+    /// The viewer shows the main photo. Select Favorites opens the whole burst.
     private var currentSeriesItems: [PhotoItem]? {
         burstBelongsToCurrentPage && burstSelection.hasFilmstrip ? burstSelection.items : nil
     }
@@ -1245,39 +1244,27 @@ struct MobilePhotoViewer: View {
         let seriesUIDs = seriesItems.map(\.uid)
         let inLibrary = viewerMutationAction == .moveToTrash
         Task { @MainActor in
-            // Recently Deleted and shared albums only browse a series; "Keep Only Favorites" needs the own library.
-            let canKeepOnlyFavorites =
-                inLibrary ? await libraryModel.canKeepOnlySeriesFavorites(seriesUIDs: seriesUIDs) : false
+            let canSaveFavorites =
+                inLibrary
+                ? await libraryModel.canSaveSeriesFavorites(seriesMainUID: base.uid, seriesUIDs: seriesUIDs)
+                : false
+            guard currentBaseItem?.uid == base.uid, seriesModel == nil else { return }
             let model = MobileSeriesFavoritesModel(
                 request: request,
-                canKeepOnlyFavorites: canKeepOnlyFavorites,
-                committedFavorites: {
-                    guard let dissolution = libraryModel.facade?.seriesDissolution else {
-                        throw SeriesDissolutionError.libraryUnavailable
-                    }
-                    return try await dissolution.committedFavorites(for: base.uid)
-                },
-                keepOnlyFavorites: { favoriteUIDs, onProgress in
-                    try await libraryModel.keepOnlySeriesFavorites(
+                canSaveFavorites: canSaveFavorites,
+                saveFavorites: { favoriteUIDs, onProgress in
+                    try await libraryModel.saveSeriesFavorites(
                         seriesMainUID: base.uid,
                         seriesUIDs: seriesUIDs,
                         favoriteUIDs: favoriteUIDs,
                         onProgress: onProgress
                     )
                 },
-                abandonKeepOnlyFavorites: {
-                    libraryModel.abandonKeepOnlySeriesFavorites(seriesMainUID: base.uid)
+                abandonSave: {
+                    libraryModel.abandonSeriesFavorites(seriesMainUID: base.uid)
                 },
-                onFinished: { seriesDissolved in
-                    seriesModel = nil
-                    guard seriesDissolved else { return }
-                    // The series left the library: the source route reconciles and the viewer closes.
-                    noteCompletedMutation(uid: base.uid)
-                    dismiss()
-                }
+                onFinished: { seriesModel = nil }
             )
-            await model.restoreCommittedFavorites()
-            guard currentBaseItem?.uid == base.uid, seriesModel == nil else { return }
             seriesModel = model
         }
     }

@@ -28,7 +28,7 @@ final class SeriesFailurePresentationTests: XCTestCase {
         XCTAssertTrue(SeriesFailurePresentation(error: SeriesDissolutionError.copyNotConfirmed).canRetry)
         for failure in [
             SeriesDissolutionError.invalidSelection, .notOwnLibrary, .alreadyRunning,
-            .blockedByForeignDraft("example.jpg"), .trashNotConfirmed,
+            .blockedByForeignDraft("example.jpg"),
         ] {
             XCTAssertFalse(SeriesFailurePresentation(error: failure).canRetry, "\(failure)")
         }

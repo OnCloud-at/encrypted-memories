@@ -227,11 +227,13 @@ extension DriveSessionStubSuite {
             }
             await #expect(throws: URLError.self) { try await fixture.bridge.trash([main]) }
             await #expect(throws: ConnectionLossWait.WriteFailure.self) {
-                try await fixture.bridge.trashSeries([main]) {}
+                try await makeSession().trash(volumeID: main.volumeID, linkIDs: [main.nodeID], requiresFreshProof: true)
+                { _ in }
             }
             // A refusal before URLSession created a task has no start metrics.
             await #expect(throws: URLError.self) {
-                try await fixture.bridge.trashSeries([main]) { throw URLError(.notConnectedToInternet) }
+                try await makeSession().trash(volumeID: main.volumeID, linkIDs: [main.nodeID], requiresFreshProof: true)
+                { _ in throw URLError(.notConnectedToInternet) }
             }
             StubURLProtocol.fail(route, code: NSURLErrorNetworkConnectionLost)
             #expect(await fixture.effects.trash([main]) == .retrying([main]))
@@ -752,7 +754,7 @@ extension DriveSessionStubSuite {
                 links["roleless"]
                     == .init(
                         isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: false),
-                "an explicit state without role data is the pattern that #988 counts as kept")
+                "an explicit state alone cannot establish the photo’s role")
         }
 
         /// Only an explicit State 0 marks an unfinished upload; an omitted State never does (#1631).
@@ -1024,11 +1026,7 @@ extension DriveSessionStubSuite {
 }
 
 extension DriveSessionStubSuite {
-    /// "Keep only favorites" ends with a notice that names the series members that stay in the library
-    /// without a reported role (#988). That count stands on `memberRoles`, so a cut-short server answer
-    /// that holds a member's State but not its role record must not feed it: the server can hide the photo
-    /// behind its trashed main photo, and the notice would promise grid visibility the photo does not have.
-    /// The bridge read therefore demands a complete answer, like the dedupe reads that protect backups.
+    /// A partial answer cannot prove the kind of a saved copy or the source of its albums.
     @Suite struct DriveSessionSeriesMemberRoleTests {
         @Test func memberRolesThrowsWhenTheAnswerIsCutShort() async throws {
             StubURLProtocol.reset()
@@ -1060,7 +1058,7 @@ extension DriveSessionStubSuite {
                 ) {
                     _ = try await bridge.memberRoles(of: [PhotoUID(volumeID: "own-volume", nodeID: "m2")])
                 }
-                // Nothing may follow the refused read: no favorite tag write, no trash move.
+                // A failed role read cannot authorize a favorite or album write.
                 // (Recorded.path keeps the query; the share listing carries ShareType.)
                 #expect(
                     StubURLProtocol.requests().allSatisfy {

@@ -20,7 +20,7 @@ struct MobileSeriesSelectionRequest: Identifiable {
 /// `SeriesFavoritesSelection`; the backend operation is injected, so the mode never knows the transport.
 @MainActor @Observable
 final class MobileSeriesFavoritesModel: Identifiable {
-    typealias KeepOnlyFavorites =
+    typealias SaveFavorites =
         @MainActor (_ favoriteUIDs: [PhotoUID], _ onProgress: @escaping @Sendable (SeriesDissolutionProgress) -> Void)
         async throws -> Void
 
@@ -28,39 +28,31 @@ final class MobileSeriesFavoritesModel: Identifiable {
         case idle
         case running(SeriesDissolutionProgress?)
         case failed(SeriesFailurePresentation)
-        /// The operation ended, but members without a known role stayed in the library. The mode stays open
-        /// until the person read the notice that those photos stay.
-        case finishedWithKeptMembers(count: Int)
     }
 
     private(set) var selection: SeriesFavoritesSelection
     private(set) var operation: Operation = .idle
-    var showsKeepChoice = false
-    private let committedFavorites: @MainActor () async throws -> [PhotoUID]?
-    private let keepOnlyFavorites: KeepOnlyFavorites
-    private let abandonKeepOnlyFavorites: @MainActor () -> Void
+    var showsSaveChoice = false
+    private let saveFavorites: SaveFavorites
+    private let abandonSave: @MainActor () -> Void
     /// True after a failed attempt that no later attempt finished: its journal can still be pending.
     private var hasUnfinishedAttempt = false
-    /// Members without a known role that stayed in the library, learned from the last progress report.
-    private var keptMembersWithoutRole = 0
-    private let onFinished: @MainActor (_ seriesDissolved: Bool) -> Void
+    private let onFinished: @MainActor () -> Void
 
     init(
         request: MobileSeriesSelectionRequest,
-        canKeepOnlyFavorites: Bool,
-        committedFavorites: @escaping @MainActor () async throws -> [PhotoUID]? = { nil },
-        keepOnlyFavorites: @escaping KeepOnlyFavorites,
-        abandonKeepOnlyFavorites: @escaping @MainActor () -> Void,
-        onFinished: @escaping @MainActor (_ seriesDissolved: Bool) -> Void
+        canSaveFavorites: Bool,
+        saveFavorites: @escaping SaveFavorites,
+        abandonSave: @escaping @MainActor () -> Void,
+        onFinished: @escaping @MainActor () -> Void
     ) {
         selection = SeriesFavoritesSelection(
             items: request.items,
             focusedUID: request.focusedUID,
-            canKeepOnlyFavorites: canKeepOnlyFavorites
+            canSaveFavorites: canSaveFavorites
         )
-        self.committedFavorites = committedFavorites
-        self.keepOnlyFavorites = keepOnlyFavorites
-        self.abandonKeepOnlyFavorites = abandonKeepOnlyFavorites
+        self.saveFavorites = saveFavorites
+        self.abandonSave = abandonSave
         self.onFinished = onFinished
     }
 
@@ -83,12 +75,6 @@ final class MobileSeriesFavoritesModel: Identifiable {
         failureMessage ?? ""
     }
 
-    /// True while the person must read the notice that members without a role stayed in the library.
-    var isPresentingKeptMembersNotice: Bool {
-        if case .finishedWithKeptMembers = operation { return true }
-        return false
-    }
-
     func focus(index: Int) {
         selection.focus(index: index)
     }
@@ -100,62 +86,35 @@ final class MobileSeriesFavoritesModel: Identifiable {
 
     func cancel() {
         guard !isRunning else { return }
-        closeKeepingTheSeries()
+        closeSelection()
     }
 
     func confirm() {
         guard !isRunning else { return }
         switch selection.confirmation {
-        case .unavailable: return
-        case .close: closeKeepingTheSeries()
-        case .choose: showsKeepChoice = true
+        case .close: closeSelection()
+        case .choose: showsSaveChoice = true
         }
     }
 
-    /// Read before presentation and again after a failure, while editing is still disabled.
-    func restoreCommittedFavorites() async {
-        guard selection.canKeepOnlyFavorites else { return }
-        do {
-            if let recorded = try await committedFavorites() {
-                selection.lockFavorites(recorded)
-            } else {
-                selection.unlockFavorites()
-            }
-        } catch {
-            selection.lockFavorites([])
-            operation = .failed(SeriesFailurePresentation(error: SeriesDissolutionError.libraryUnavailable))
-        }
-    }
-
-    /// Abandonment only removes a journal that is still copying favorites.
-    private func closeKeepingTheSeries() {
-        if hasUnfinishedAttempt, !selection.favoritesLocked {
+    private func closeSelection() {
+        if hasUnfinishedAttempt {
             hasUnfinishedAttempt = false
-            abandonKeepOnlyFavorites()
+            abandonSave()
         }
-        onFinished(false)
+        onFinished()
     }
 
-    /// Runs or resumes "Keep Only N Favorites". The journaled operation makes a repeated call safe.
-    func keepOnlyMarkedFavorites() async {
+    /// A retry uses the current marks and any previously confirmed copies.
+    func saveMarkedFavorites() async {
         guard !isRunning, case .choose = selection.confirmation else { return }
-        keptMembersWithoutRole = 0
         operation = .running(nil)
         do {
             let favorites = selection.orderedFavoriteUIDs
-            if let recorded = try await committedFavorites() {
-                guard Set(recorded) == Set(favorites) else { throw SeriesDissolutionError.invalidSelection }
-            } else if selection.favoritesLocked {
-                throw SeriesDissolutionError.invalidSelection
-            }
-            try await keepOnlyFavorites(favorites) { [weak self] progress in
+            try await saveFavorites(favorites) { [weak self] progress in
                 Task { @MainActor in
                     guard let self else { return }
                     // Each callback hops to the main actor on its own, so callbacks can arrive out of order.
-                    // The kept-members count is recorded before the filter, so a later event cannot erase it.
-                    if case .running = self.operation, case .membersStayedWithoutARole(let count) = progress.step {
-                        self.keptMembersWithoutRole = count
-                    }
                     // The bar only moves forward.
                     guard case .running(let shown) = self.operation,
                         progress.fraction >= shown?.fraction ?? 0
@@ -164,25 +123,12 @@ final class MobileSeriesFavoritesModel: Identifiable {
                 }
             }
             hasUnfinishedAttempt = false
-            if keptMembersWithoutRole > 0 {
-                operation = .finishedWithKeptMembers(count: keptMembersWithoutRole)
-            } else {
-                operation = .idle
-                onFinished(true)
-            }
+            operation = .idle
+            onFinished()
         } catch {
             hasUnfinishedAttempt = true
-            await restoreCommittedFavorites()
-            guard isRunning else { return }
             operation = .failed(SeriesFailurePresentation(error: error))
         }
-    }
-
-    /// The person read the notice that photos stayed in the library, so the mode can close.
-    func finishAfterKeptMembers() {
-        guard isPresentingKeptMembersNotice else { return }
-        operation = .idle
-        onFinished(true)
     }
 
     func dismissFailure() {
@@ -191,8 +137,7 @@ final class MobileSeriesFavoritesModel: Identifiable {
     }
 }
 
-/// The full-screen "Select Favorites" mode of a series, as in the Photos app: a paging carousel with neighbor
-/// previews and a selection circle per photo, a filmstrip with a position marker, Cancel and Confirm in the bar.
+/// A paging carousel with neighbor previews, selection circles, a filmstrip and native bar actions.
 /// A series outside the own library opens the same screen without marks and without Confirm.
 struct MobileSeriesFavoritesScreen: View {
     @State private var model: MobileSeriesFavoritesModel
@@ -221,24 +166,11 @@ struct MobileSeriesFavoritesScreen: View {
                 carousel
                 filmstrip
             }
-            .alert(
-                String(localized: "series.kept_members_title"),
-                isPresented: Binding(
-                    get: { model.isPresentingKeptMembersNotice },
-                    set: { if !$0 { model.finishAfterKeptMembers() } }
-                )
-            ) {
-                Button(L10n.string("action.ok")) { model.finishAfterKeptMembers() }
-            } message: {
-                if case .finishedWithKeptMembers(let count) = model.operation {
-                    Text(String(localized: "series.kept_members_message \(count)"))
-                }
-            }
             .padding(.bottom, 8)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle(
                 String(
-                    localized: model.selection.canKeepOnlyFavorites
+                    localized: model.selection.canSaveFavorites
                         ? "series.select_favorites_title" : "series.browse_title")
             )
             .toolbarTitleDisplayMode(.inline)
@@ -247,7 +179,7 @@ struct MobileSeriesFavoritesScreen: View {
             .overlay { progressOverlay }
         }
         .tint(nil)
-        .interactiveDismissDisabled(model.isRunning || model.isPresentingKeptMembersNotice)
+        .interactiveDismissDisabled(model.isRunning)
         .alert(
             String(localized: "series.failed_title"),
             isPresented: Binding(
@@ -256,7 +188,7 @@ struct MobileSeriesFavoritesScreen: View {
             )
         ) {
             if model.canRetryFailure && NetworkMonitor.shared.canAttemptRequest {
-                Button(RetryButton.title) { Task { await model.keepOnlyMarkedFavorites() } }
+                Button(RetryButton.title) { Task { await model.saveMarkedFavorites() } }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } else {
                 Button(L10n.string("action.ok"), role: .cancel) {}
@@ -273,28 +205,25 @@ struct MobileSeriesFavoritesScreen: View {
             Button(role: .close) {
                 model.cancel()
             }
-            .disabled(model.isRunning || model.isPresentingKeptMembersNotice)
+            .disabled(model.isRunning)
             .accessibilityIdentifier("series.cancel")
         }
-        if model.selection.canKeepOnlyFavorites {
+        if model.selection.canSaveFavorites {
             ToolbarItem(placement: .confirmationAction) {
                 Button(role: .confirm) {
                     model.confirm()
                 }
-                .disabled(
-                    model.isRunning || model.isPresentingKeptMembersNotice
-                        || model.selection.confirmation == .unavailable
-                )
+                .disabled(model.isRunning)
                 .accessibilityIdentifier("series.confirm")
                 // The choice is anchored to Confirm, so a regular-width window shows it as a popover there.
                 .confirmationDialog(
-                    String(localized: "series.keep_choice_message \(model.selection.favoriteUIDs.count)"),
-                    isPresented: $model.showsKeepChoice,
+                    String(localized: "series.save_favorites_message"),
+                    isPresented: $model.showsSaveChoice,
                     titleVisibility: .visible
                 ) {
-                    if case .choose(let favoriteCount) = model.selection.confirmation {
-                        Button(String(localized: "series.keep_only_favorites \(favoriteCount)")) {
-                            Task { await model.keepOnlyMarkedFavorites() }
+                    if case .choose = model.selection.confirmation {
+                        Button(String(localized: "series.save_favorites")) {
+                            Task { await model.saveMarkedFavorites() }
                         }
                     }
                     Button(L10n.string("action.cancel"), role: .cancel) {}
@@ -315,7 +244,7 @@ struct MobileSeriesFavoritesScreen: View {
                         // Only the focused photo and its neighbors decode a preview; the rest stay thumbnails.
                         loadsPreview: abs(index - model.selection.focusedIndex) <= 1,
                         isFavorite: model.selection.isFavorite(item.uid),
-                        canToggle: model.selection.canKeepOnlyFavorites && !model.selection.favoritesLocked,
+                        canToggle: model.selection.canSaveFavorites,
                         feed: feed,
                         imageStore: imageStore,
                         onToggle: { model.toggleFavorite(item.uid) }
@@ -376,17 +305,9 @@ struct MobileSeriesFavoritesScreen: View {
     }
 
     private func progressText(_ progress: SeriesDissolutionProgress?) -> String {
-        switch progress?.step {
-        case .movingSeriesToTrash:
-            String(localized: "series.progress_trashing")
-        case .copyingFavorite(let index, let count):
-            String(localized: "series.progress_copying \(index + 1) \(count)")
-        case .membersStayedWithoutARole:
-            // The step happens during the trash phase; the separate alert carries the actual notice.
-            String(localized: "series.progress_trashing")
-        case nil:
-            String(localized: "series.progress_copying \(1) \(model.selection.favoriteUIDs.count)")
-        }
+        let index = (progress?.index ?? 0) + 1
+        let count = progress?.count ?? model.selection.favoriteUIDs.count
+        return String(localized: "series.progress_copying \(index) \(count)")
     }
 }
 

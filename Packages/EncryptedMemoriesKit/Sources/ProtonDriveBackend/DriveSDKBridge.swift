@@ -4168,11 +4168,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
         }
     }
 
-    /// The roles of the series members. "Keep only favorites" names the members that stay in the library
-    /// without a reported role in its completion notice, so this read must not stand on a cut-short answer:
-    /// the server can hide a photo behind its trashed main photo, and the notice would promise grid
-    /// visibility the photo does not have. A cut-short answer therefore throws before anything is trashed,
-    /// like the dedupe reads that protect backups. Nil for a member means the server no longer knows it.
+    /// Use a complete role read to identify the album and favorite source of each selected photo.
     func memberRoles(of uids: [PhotoUID]) async throws -> [PhotoUID: RemoteLinkVisibility] {
         guard !uids.isEmpty else { return [:] }
         return try await withOpenSession(cause: .series) { bridge in
@@ -4199,23 +4195,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
         try await requestGovernor.causes.run(.carryOver) { try await setFavorites(uids, true) }
     }
 
-    /// The series dissolution moves the main photos of a dissolved series to the trash; their related photos follow them.
-    /// This is no deletion by the person.
-    func trashSeries(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void) async throws {
-        try await requestGovernor.causes.run(.series) {
-            try await moveToTrash(uids) { _ in
-                try Task.checkCancellation()
-                try beforeSend()
-            }
-        }
-        try await withOpenSession(cause: .local) { bridge in
-            // The cached bursts listing still names the trashed series; the next lookup must read it again.
-            bridge.burstCatalogEntries = nil
-            bridge.burstCatalogLookup = [:]
-        }
-    }
-
-    /// The dissolution of this account's series. It shares the duplicate service with uploads, so both see
+    /// The service for saving burst favorites shares the duplicate service with uploads, so both see
     /// one remote content index. Nil when the upload manifest is unavailable, as uploads are then disabled.
     nonisolated func makeSeriesDissolution(
         duplicateChecker: (any UploadDuplicateChecking)?,
@@ -4237,8 +4217,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
         )
     }
 
-    /// The revert to original of this account's edited photos. It shares the duplicate service with uploads, like the
-    /// series dissolution. Nil when the upload manifest is unavailable, as uploads are then disabled.
+    /// Revert to Original shares the upload duplicate service with burst favorites.
     nonisolated func makeEditedOriginalRevert(
         duplicateChecker: (any UploadDuplicateChecking)?,
         albums: any SeriesAlbumCarryOver

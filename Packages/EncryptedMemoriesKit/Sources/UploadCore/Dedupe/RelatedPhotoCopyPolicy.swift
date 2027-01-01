@@ -1,12 +1,7 @@
 import Foundation
 
-/// Selects a reusable standalone copy or a safe upload action for a related photo. The series dissolution and the
-/// revert of an edited photo use the same rule. The series dissolution passes the member's link ID and the series link
-/// IDs unchanged.
-///
-/// The standard upload dedupe cannot be used here. The source's bytes already exist remotely as the source
-/// itself, so the standard rule would answer "active duplicate" and link the copy to the very photo that is
-/// about to move to the trash. The copy would be lost.
+/// The source of a burst favorite or a restored original is already on the server. It cannot count as a
+/// separate copy of itself.
 ///
 /// Rule. Proton's duplicate rows for the upload name are read, and every row that belongs to the source
 /// compound is ignored, because the compound is the source and not a copy. The source's own row is ignored
@@ -25,6 +20,13 @@ public enum RelatedPhotoCopyPolicy {
         case adopt(remoteLinkID: String)
         case upload(replacingDraft: Bool)
         case blockedByForeignDraft
+    }
+
+    static func match(_ item: RemotePhotoDuplicate, nameHash: String, contentHash: String) -> String? {
+        guard item.nameHash == nameHash, item.linkState == .active, item.contentHash == contentHash,
+            let link = item.linkID, !link.isEmpty
+        else { return nil }
+        return link
     }
 
     /// Decides how one related photo becomes a standalone copy.
@@ -49,9 +51,7 @@ public enum RelatedPhotoCopyPolicy {
             item.nameHash == nameHash && item.linkID != sourceLinkID
                 && !(item.linkID.map { compoundLinkIDs.contains($0) } ?? false)
         }
-        if let linkID = candidates.first(where: {
-            $0.linkState == .active && $0.contentHash == contentHash && !($0.linkID ?? "").isEmpty
-        })?.linkID {
+        if let linkID = candidates.lazy.compactMap({ match($0, nameHash: nameHash, contentHash: contentHash) }).first {
             return .adopt(remoteLinkID: linkID)
         }
         let drafts = candidates.filter { $0.linkState == .draft }
