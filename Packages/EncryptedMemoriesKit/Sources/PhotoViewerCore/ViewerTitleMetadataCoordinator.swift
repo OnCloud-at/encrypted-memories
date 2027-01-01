@@ -188,7 +188,7 @@ public final class ViewerTitleMetadataCoordinator {
 
         let placeNameResolver = self.placeNameResolver
         let source = self.metadataProvider
-        let restoration = item.uid.isLocalPending ? nil : connection.restorationToken
+        let restoration = connection.restorationToken(for: item.uid)
         let task = Task<ViewerTitleMetadataResolution, Never> {
             let metadata: PhotoMetadata
             do {

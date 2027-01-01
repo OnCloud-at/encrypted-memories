@@ -12,7 +12,9 @@ struct ViewerInfoPublicationTests {
         let runtime = LibraryRuntimeState(
             initial: LibraryRuntimeSnapshot(network: LibraryNetworkState(isReachable: false)))
         let connection = ConnectionLossWait(state: runtime)
-        let token = connection.restorationToken
+        let token = connection.restorationToken(for: Self.uid)
+        let pending = PhotoUID(localPending: .photoLibrary, identifier: "local")
+        #expect(connection.restorationToken(for: pending) == nil)
         var membershipFailure: ViewerAlbumMembershipFailure?
         await ViewerInfoPublication.run(
             metadata: { "metadata" },
@@ -31,7 +33,7 @@ struct ViewerInfoPublicationTests {
     }
 
     @Test func aCancelledRequestLeavesTheVisibleAlbumReadRetryable() {
-        let token = ConnectionLossWait(state: LibraryRuntimeState()).restorationToken
+        let token = ConnectionLossWait(state: LibraryRuntimeState()).restorationToken(for: Self.uid)
         let cause = ConnectionLossWait.readFailureCause(CancellationError())
         let failure = ViewerAlbumMembershipFailure(uid: Self.uid, cause: cause, connection: token)
         #expect(failure.canRetry)
@@ -40,9 +42,9 @@ struct ViewerInfoPublicationTests {
     @Test func aReturnForTheOldFailureDoesNotRestartAManualRetry() throws {
         let connection = ConnectionLossWait(state: LibraryRuntimeState())
         let oldFailure = try #require(
-            ConnectionLossWait.PublishedFailure(uid: Self.uid, after: connection.restorationToken))
+            ConnectionLossWait.PublishedFailure(uid: Self.uid, after: connection.restorationToken(for: Self.uid)))
         let replacement = try #require(
-            ConnectionLossWait.PublishedFailure(uid: Self.uid, after: connection.restorationToken))
+            ConnectionLossWait.PublishedFailure(uid: Self.uid, after: connection.restorationToken(for: Self.uid)))
         var reloads = 0
 
         oldFailure.retry(ifStillShown: nil) { reloads += 1 }
@@ -56,7 +58,7 @@ struct ViewerInfoPublicationTests {
     @Test func aPrefetchedFailureDoesNotStartAReloadBeforeTheFirstInfoResult() async throws {
         let connection = ConnectionLossWait(state: LibraryRuntimeState())
         let prefetched = try #require(
-            ConnectionLossWait.PublishedFailure(uid: Self.uid, after: connection.restorationToken))
+            ConnectionLossWait.PublishedFailure(uid: Self.uid, after: connection.restorationToken(for: Self.uid)))
         let metadata = Gate()
         let log = PublicationLog()
         let first = Task { @MainActor in

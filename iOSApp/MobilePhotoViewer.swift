@@ -896,7 +896,7 @@ struct MobilePhotoViewer: View {
         metadataLoadState = .loading
         let albums = libraryModel.facade?.albums
         let source = libraryModel.backend
-        let connection = uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
+        let connection = ConnectionLossWait.shared.restorationToken(for: uid)
         isLoadingAlbumMemberships = albums != nil
         let coordinator = titleMetadataCoordinator
         // A retry, a privacy change or an album change keeps the photo but starts a new run.
@@ -2329,7 +2329,7 @@ private struct MobileVideoPage: View {
         let generation = playbackGeneration
         failure = nil
         preparationReconnect = nil
-        let reconnectAfter = item.uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
+        let reconnectAfter = ConnectionLossWait.shared.restorationToken(for: item.uid)
         let preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
         defer { preparation.end() }
         do {

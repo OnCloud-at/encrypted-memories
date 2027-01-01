@@ -258,7 +258,7 @@ public final class PhotoViewerModel {
         albumMembershipFailure = nil
         isLoadingAlbumMemberships = albumMembershipProvider != nil
         guard let albumMembershipProvider else { return }
-        let connection = uid.isLocalPending ? nil : ConnectionLossWait.shared.restorationToken
+        let connection = ConnectionLossWait.shared.restorationToken(for: uid)
         let source = metadataProvider
         albumMembershipTask = Task { [weak self, albumMembershipProvider] in
             let titles: [String]
@@ -816,7 +816,7 @@ public final class PhotoViewerModel {
     /// MIME type, so the streaming probe performs a lightweight metadata check and rejects images before key
     /// setup. Videos then use byte-range streaming while images continue through the original-data path.
     private func resolveMedia(for item: PhotoItem, needsDisplayFallback: Bool) async {
-        let reconnectAfter = item.isVideo && !item.uid.isLocalPending ? ConnectionLossWait.shared.restorationToken : nil
+        let reconnectAfter = item.isVideo ? ConnectionLossWait.shared.restorationToken(for: item.uid) : nil
         var silentRetries = 0
         while let delay = await resolveMediaOnce(
             for: item, needsDisplayFallback: needsDisplayFallback, silentRetries: silentRetries,

@@ -59,8 +59,9 @@ public struct ConnectionLossWait: Sendable {
     /// The network went away less than `limit` ago.
     public var isWaiting: Bool { remaining > .zero }
 
-    /// Captured before a visible read so even a connection that returns before its error is handled can wake it.
-    public var restorationToken: RestorationToken {
+    /// Captured before a visible remote read so even a return before its error is handled can wake it.
+    public func restorationToken(for uid: PhotoUID) -> RestorationToken? {
+        guard !uid.isLocalPending else { return nil }
         let snapshot = state.snapshot()
         return RestorationToken(session: snapshot.generation, returns: snapshot.restoredConnections)
     }
