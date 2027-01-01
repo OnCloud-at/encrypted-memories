@@ -93,7 +93,6 @@ public final class PendingGridSession {
             recorder: recorder,
             accessiblePhotos: photoBackup.accessiblePhotos,
             replacementJournal: photoBackup.pendingReplacementJournal,
-            identities: photoBackup.pendingIdentities,
             relations: photoBackup.pendingRelations,
             now: now,
             sleep: sleep,
@@ -380,7 +379,7 @@ public final class PendingGridSession {
         photoBackup?.onCatalogPageWritten = nil
         await coordinator.close()
         // The startup pass is a child of this task, so the cancellation above reaches the request that it awaits:
-        // the async URLSession calls cancel with their task, and a cancelled trash or restore counts as a retry, so
+        // the async URLSession calls cancel with their task, and a cancelled restore counts as a retry, so
         // its duty stays. The coordinator is closed already, so the pass ends at its next check.
         await task?.value
         presenter.reset()
@@ -525,7 +524,6 @@ private struct SessionEffects: PendingBackupEffects {
     }
 
     func photosVolumeID() async -> String? { volume.get() }
-    func trashRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { await remote.trash(uids) }
     func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { await remote.restore(uids) }
 
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult {

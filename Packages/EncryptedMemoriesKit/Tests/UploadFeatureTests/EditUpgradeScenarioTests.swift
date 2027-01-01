@@ -165,7 +165,8 @@ final class EditUpgradeScenarioTests: XCTestCase {
         await harness.drain()
 
         XCTAssertEqual(harness.state(of: entry), .completed)
-        XCTAssertEqual(trashed, [legacyMain])
+        XCTAssertTrue(trashed.isEmpty)
+        XCTAssertEqual(harness.server.links.first { $0.linkID == legacyMain }?.state, .active)
         let main = try harness.liveMain()
         let links = harness.server.links
         XCTAssertEqual(links.first { $0.uid == main }?.tags, [], "the edit backs the photo up as a still")
@@ -473,7 +474,8 @@ final class EditUpgradeScenarioTests: XCTestCase {
         await deviceB.drain()
         XCTAssertEqual(deviceB.state(of: edit), .completed)
         XCTAssertGreaterThan(uploads, uploadsBefore, "A new edit still backs up")
-        XCTAssertEqual(trashed, [main.nodeID])
+        XCTAssertTrue(trashed.isEmpty)
+        XCTAssertTrue(activeMains.contains(main))
         deviceB.assertQuiescent()
     }
 
@@ -528,7 +530,8 @@ final class EditUpgradeScenarioTests: XCTestCase {
         await phone.drain()
         let edit = try harness.liveMain()
         XCTAssertNotEqual(edit, original)
-        XCTAssertEqual(trashed, [original.nodeID])
+        XCTAssertTrue(trashed.isEmpty)
+        XCTAssertEqual(activeMains, [original, edit])
 
         harness.index.refreshProofs()
         let asset = try XCTUnwrap(harness.library.snapshot.first)
@@ -551,8 +554,8 @@ final class EditUpgradeScenarioTests: XCTestCase {
         await harness.drain()
         XCTAssertEqual(harness.library.resolutions.count, resolutions, "No photo bytes should be requested")
         XCTAssertEqual(uploads, uploadsBefore)
-        XCTAssertEqual(trashed, [original.nodeID])
-        XCTAssertEqual(activeMains, [edit])
+        XCTAssertTrue(trashed.isEmpty)
+        XCTAssertEqual(activeMains, [original, edit])
     }
 
     /// Two photos list the same iCloud identity, and the backup of one of them matches it. The proof cannot tell which

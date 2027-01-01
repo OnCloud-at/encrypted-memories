@@ -185,8 +185,6 @@ private struct MobilePhotoBackupSections: View {
                     PendingExcludedPhotosEntryLabel(count: excludedCount)
                 }
                 .accessibilityIdentifier("backup.excludedPhotos")
-            } footer: {
-                Text(L10n.string("settings.backup_excluded_footer"))
             }
         }
 

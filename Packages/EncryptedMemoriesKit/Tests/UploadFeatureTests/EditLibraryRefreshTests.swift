@@ -27,13 +27,13 @@ final class EditLibraryRefreshTests: XCTestCase {
         await harness.drain()
         let edited = try harness.liveMain()
         XCTAssertNotEqual(edited, earlier)
-        XCTAssertEqual(harness.server.links.first { $0.uid == earlier }?.state, .trashed)
+        XCTAssertEqual(harness.server.links.first { $0.uid == earlier }?.state, .active)
         // The retained All Photos snapshot predates the edit. Returning must read the server again.
         XCTAssertEqual(model.wholeLibraryUIDs, [earlier])
         await model.select(.all)
 
-        XCTAssertEqual(model.gridItems.map(\.uid), [edited])
-        XCTAssertEqual(model.wholeLibraryUIDs, [edited])
+        XCTAssertEqual(model.gridItems, repository.serverItems)
+        XCTAssertEqual(model.wholeLibraryUIDs, [earlier, edited])
         XCTAssertEqual(model.wholeLibraryItemsForViewer, repository.serverItems)
         await feed.stopPrefetch()
     }
@@ -49,6 +49,7 @@ final class EditLibraryRefreshTests: XCTestCase {
         await harness.drain()
         let edited = try harness.liveMain()
         XCTAssertNotEqual(earlier, edited)
+        harness.server.earlierClientTrash([earlier])
         XCTAssertEqual(harness.server.links.first { $0.uid == earlier }?.state, .trashed)
         let repository = EditLibraryRepository(server: harness.server)
         var removals = RecentlyDeletedIdentities(listing: nil)

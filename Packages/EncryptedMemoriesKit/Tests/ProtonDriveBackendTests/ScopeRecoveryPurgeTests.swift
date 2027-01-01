@@ -56,13 +56,10 @@ import UploadCore
         try #require(
             pending.recordHandoff(
                 PendingHandoff(key: excluded, revision: revision, remote: oldPhoto, kind: .uploaded, createdAt: date),
-                trashesExcluded: false) != .failed)
-        let excludedState = try #require(
-            pending.exclude(
-                [.init(key: excluded, presentation: nil, remote: oldPhoto, revision: revision)], at: date)?.first)
-        try #require(excludedState.needsRemoteTrash)
-        try #require(pending.beginRemoteOperation(.remoteTrash, for: [excludedState]) == [excluded])
-        try #require(pending.exclude([.init(key: included, presentation: nil, remote: nil)], at: date)?.count == 1)
+                allowsExcluded: false) != .failed)
+        try #require(
+            pending.exclude([.init(key: excluded, presentation: nil, revision: revision)], at: date)?.count == 1)
+        try #require(pending.exclude([.init(key: included, presentation: nil)], at: date)?.count == 1)
         try #require(pending.include([included], at: date)?.first?.desired == .included)
         try #require(pending.recordUploadEvidence(included, revision: revision, at: date))
         try #require(pending.addAlbumIntent(included, albumID: "old-album", at: date))
@@ -74,7 +71,11 @@ import UploadCore
                     db,
                     """
                     UPDATE source_state SET needs_remote_restore=1, remote_trashed=1, attempts=4,
-                        next_attempt_at=updated_at+120, listed_in_trash=1 WHERE desired='excluded';
+                        remote_op='remoteTrash', remote_volume_id='old-volume', remote_link_id='old-photo',
+                        needs_remote_trash=1, next_attempt_at=updated_at+120, listed_in_trash=1 WHERE desired='excluded';
+                    INSERT INTO remote_operation
+                    SELECT source_kind, source_id, remote_op, remote_volume_id, remote_link_id, generation
+                    FROM source_state WHERE desired='excluded';
                     """, nil, nil, nil) == SQLITE_OK)
             // A read transaction keeps the WAL and shared-memory file live through the sweep.
             try #require(sqlite3_exec(db, "BEGIN; SELECT desired FROM source_state;", nil, nil, nil) == SQLITE_OK)
@@ -106,7 +107,6 @@ import UploadCore
         #expect(choice.remote == nil)
         #expect(choice.remoteOperation == nil)
         #expect(!choice.needsQueueSync)
-        #expect(!choice.needsRemoteTrash)
         #expect(!choice.needsRemoteRestore)
         #expect(!choice.remoteTrashed)
         #expect(!choice.listedInTrash)
@@ -121,7 +121,7 @@ import UploadCore
             let currentPhoto = PhotoUID(volumeID: volume, nodeID: "current-photo")
             let handoff = PendingHandoff(
                 key: excluded, revision: revision, remote: currentPhoto, kind: .deduplicated, createdAt: date)
-            #expect(recoveredPending.recordHandoff(handoff, trashesExcluded: false) == .failed)
+            #expect(recoveredPending.recordHandoff(handoff, allowsExcluded: false) == .failed)
         }
         recoveredPending.close()
         try expectNoRemoteOperations(at: pendingURL)

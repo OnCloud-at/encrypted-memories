@@ -199,7 +199,7 @@ final class UnlinkedMarkScenarioTests: XCTestCase {
         XCTAssertEqual(decision, .skip(.deletedRemotely, remoteLinkID: nil))
     }
 
-    /// The person edits a backed-up photo, the backup replaces the earlier upload, and the person empties the trash,
+    /// The person edits a backed-up photo, an earlier version replaces the upload, and the person empties the trash,
     /// which leaves an unlinked mark of the original. An undo brings the original bytes back while the edit is live
     /// in Proton: the mark is an earlier version, so the undo backs up without a question and without a loop of
     /// deletion checks.
@@ -207,9 +207,14 @@ final class UnlinkedMarkScenarioTests: XCTestCase {
         harness = try EditScenarioHarness()
         try await harness.enqueue()
         await harness.drain()
+        let original = try harness.liveMain()
         harness.library.edit("render-one", at: harness.clock.now)
-        try await harness.enqueue()
+        let edit = try await harness.enqueue()
         await harness.drain()
+        // An earlier version of the app moved the original to the trash after its edit.
+        try harness.journal.addSuperseded(original, for: edit.source)
+        try harness.journal.settle([original.nodeID], related: [], trashed: true, for: edit.source)
+        harness.server.personTrash(original)
         harness.server.personEmptyTrash()
         try markPhoto()
         let before = uploads

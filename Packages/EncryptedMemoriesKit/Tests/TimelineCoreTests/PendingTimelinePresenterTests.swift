@@ -1358,7 +1358,6 @@ private struct EditPendingEffects: PendingBackupEffects {
     func removeFromBackup(kind: UploadSourceIdentity.Kind, identifiers: [String]) async -> Bool { true }
     func returnToBackup(_ keys: [PendingSourceKey]) async -> Set<PendingSourceKey> { Set(keys) }
     func photosVolumeID() async -> String? { "vol" }
-    func trashRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
     func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult { .done }
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult { .done }
     func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult { .done }

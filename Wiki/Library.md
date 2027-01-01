@@ -24,8 +24,11 @@ upload. You can open, share, export, favorite, and add them to albums like any o
 album additions apply after the upload.
 
 Deleting such a photo takes it out of the backup on this device. The photo stays in Apple Photos or in its
-folder. A notice offers **Undo**; on a Mac, **Edit → Undo** works too. The photo then waits in
-[[Recently Deleted|Recently-Deleted]] and in the Backup settings under **Excluded from Backup**.
+folder. A notice offers **Undo**; on a Mac, **Edit → Undo** works too. You can bring the photo back later in the
+Backup settings under **Excluded from Backup**.
+
+If a version of the photo is already in Proton Drive, it stays in the Library. Only photos that you select for
+**Delete** there move to [[Recently Deleted|Recently-Deleted]].
 
 With backup turned off, the Library shows only uploaded photos.
 

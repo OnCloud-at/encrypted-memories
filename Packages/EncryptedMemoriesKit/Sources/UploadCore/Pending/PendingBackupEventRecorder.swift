@@ -5,10 +5,7 @@ import Synchronization
 /// A runner event after the recorder captured its durable facts and cosmetic replacement state.
 public enum PendingRuntimeEvent: Sendable, Equatable {
     case evidence(PendingUploadEvidence)
-    case handoff(PendingHandoff, PendingHandoffOutcome)
-    /// Handoffs that one batch recorded together.
-    case handoffs([PendingRecordedHandoff])
-    case excludedUpload(PendingSourceKey)
+    case handoffs([PendingHandoff])
     case progress(PendingSourceKey, UploadBackupRevision, step: Int?)
 }
 
@@ -255,7 +252,7 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
         remote: PhotoUID,
         kind: PendingHandoffKind
     ) -> PendingHandoffOutcome {
-        record(source: source, revision: revision, remote: remote, kind: kind, trashesExcluded: true)
+        record(source: source, revision: revision, remote: remote, kind: kind, allowsExcluded: true)
     }
 
     public func recordFoundHandoff(
@@ -270,7 +267,7 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
         remote: PhotoUID,
         kind: PendingHandoffKind
     ) -> PendingHandoffOutcome {
-        record(source: source, revision: revision, remote: remote, kind: kind, trashesExcluded: false)
+        record(source: source, revision: revision, remote: remote, kind: kind, allowsExcluded: false)
     }
 
     /// Writes the found handoffs in one transaction.
@@ -289,30 +286,28 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
                 createdAt: createdAt)
         }
         let verified = store.recordVerifiedFoundHandoffs(handoffs, inheriting: priorRevisions)
-        var recorded: [PendingRecordedHandoff] = []
+        var recorded: [PendingHandoff] = []
         for (item, handoff) in zip(found, verified) {
-            guard let handoff, !handoff.handoff.acknowledged else { continue }
-            registerHandoff(handoff.handoff, source: item.source)
+            guard let handoff, !handoff.acknowledged else { continue }
+            registerHandoff(handoff, source: item.source)
             recorded.append(handoff)
         }
         if !recorded.isEmpty { publish(.handoffs(recorded), count: recorded.count) }
-        return verified.map { $0?.outcome ?? .failed }
+        return verified.map { $0 == nil ? .failed : .recorded }
     }
 
     private func record(
         source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID, kind: PendingHandoffKind,
-        trashesExcluded: Bool
+        allowsExcluded: Bool
     ) -> PendingHandoffOutcome {
         let handoff = PendingHandoff(
             key: PendingSourceKey(source), revision: revision, remote: remote, kind: kind, createdAt: now())
-        guard let item = store.recordVerifiedHandoff(handoff, trashesExcluded: trashesExcluded) else { return .failed }
-        if !item.handoff.acknowledged {
-            registerHandoff(item.handoff, source: source)
-            publish(.handoff(item.handoff, item.outcome), count: 1)
-        } else if item.outcome == .excludedRemoteNeedsTrash {
-            continuation.yield(.excludedUpload(item.handoff.key))
+        guard let item = store.recordVerifiedHandoff(handoff, allowsExcluded: allowsExcluded) else { return .failed }
+        if !item.acknowledged {
+            registerHandoff(item, source: source)
+            publish(.handoffs([item]), count: 1)
         }
-        return item.outcome
+        return .recorded
     }
 
     private func registerHandoff(_ handoff: PendingHandoff, source: UploadSourceIdentity) {

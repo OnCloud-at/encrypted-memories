@@ -62,7 +62,7 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
     }
 
     private func excludeSource() throws {
-        XCTAssertNotNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date))
+        XCTAssertNotNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date))
         XCTAssertEqual(try storedDesiredStates(), ["\(key.identifier)/excluded"])
     }
 
@@ -102,10 +102,10 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
     /// the unchanged excluded state, and the photo stayed excluded from backup.
     func testIncludeWhoseUpdateAloneDoesNotBindFails() throws {
         try excludeSource()
-        // The limit is lowered when the trash metadata deletion ends and restored when the update steps.
+        // The limit is lowered when the operation binding is deleted and restored when the update steps.
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "SET desired='included'",
-            after: "DELETE FROM pending_info WHERE key GLOB", limit: Self.limit)
+            after: "DELETE FROM remote_operation WHERE", limit: Self.limit)
         defer { fault.remove() }
 
         let included = store.include([key], at: date)
@@ -160,7 +160,7 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         retry.finish()
         var retryEvents: [PendingRuntimeEvent] = []
         for await event in retry.events { retryEvents.append(event) }
-        XCTAssertEqual(retryEvents, [.handoff(earlier, .recorded)], "Retry must publish the original stored time")
+        XCTAssertEqual(retryEvents, [.handoffs([earlier])], "Retry must publish the original stored time")
         XCTAssertEqual(store.latestHandoffsRead(for: [key])[key], .readable(current))
     }
 
@@ -188,33 +188,25 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         XCTAssertEqual(store.latestHandoffsRead(for: [key])[key], .readable(handoffs[0]))
     }
 
-    func testCompletionWhoseOwnershipKeyDoesNotBindCannotSettleAnotherGeneration() throws {
-        let remote = PhotoUID(volumeID: "volume", nodeID: "photo")
-        let state = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date)?.first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [state]), [key])
-        XCTAssertNotNil(store.include([key], at: date))
-        let newer = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date)?.first)
-        XCTAssertGreaterThan(newer.generation, state.generation)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [newer]), [key])
+    func testACompletionWhoseOwnershipKeyDoesNotBindKeepsTheRestore() throws {
+        try store.seedLegacy(key, .removed(PhotoUID(volumeID: "volume", nodeID: "photo")), at: date)
+        XCTAssertEqual(store.beginRestore(for: try XCTUnwrap(store.include([key], at: date))), [key])
         let before = try XCTUnwrap(store.sourceState(for: key))
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "FROM remote_operation WHERE source_kind=? AND source_id=?",
             after: Self.keyedStateRead, limit: Self.limit)
         defer { fault.remove() }
 
-        let result = store.completeEffectResult(
-            .remoteTrash, for: key, generation: state.generation, remoteLinkID: remote.nodeID, at: date)
-
-        XCTAssertEqual(result, .failed, "A failed ownership bind must not grant legacy completion permission")
+        XCTAssertFalse(
+            store.completeEffect(
+                .remoteRestore, for: key, generation: before.generation, remoteLinkID: "photo", at: date))
         XCTAssertTrue(fault.lowered, "The source read must finish before the ownership bind fails")
         XCTAssertFalse(fault.stepped, "An ownership read whose bind failed must not run")
         fault.remove()
         try assertBindFailureRecorded()
         let reopened = try XCTUnwrap(PendingBackupManifestStore(url: databaseURL))
         defer { reopened.close() }
-        XCTAssertEqual(reopened.sourceState(for: key), before, "The newer operation and its trash duty must stay")
+        XCTAssertEqual(reopened.sourceState(for: key), before, "the restore and its binding must stay")
     }
 
     func testFailedEvidenceBindWritesNothing() throws {
@@ -299,23 +291,21 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         try assertBindFailureRecorded()
     }
 
-    func testFailedOptionalRemoteBindDoesNotStoreAnExclusionWithoutItsTarget() throws {
+    func testFailedRemoteBindPreservesTheConfirmedReturnTarget() throws {
         let short = PendingSourceKey(kind: .photoLibraryAsset, identifier: "short")
+        let remote = PhotoUID(volumeID: "volume", nodeID: key.identifier)
+        let previous = try store.seedLegacy(short, .removed(remote), at: date)
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "INSERT INTO source_state", after: nil, limit: Self.limit)
         defer { fault.remove() }
 
         XCTAssertNil(
             store.exclude(
-                [
-                    PendingExclusionRequest(
-                        key: short, presentation: nil,
-                        remote: PhotoUID(volumeID: "volume", nodeID: key.identifier))
-                ], at: date))
+                [PendingExclusionRequest(key: short, presentation: nil)], at: date))
 
         XCTAssertFalse(fault.stepped)
         fault.remove()
-        XCTAssertEqual(try storedDesiredStates(), [])
+        XCTAssertEqual(store.sourceState(for: short), previous)
         try assertBindFailureRecorded()
     }
 
@@ -328,7 +318,7 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         defer { fault.remove() }
 
         XCTAssertNil(
-            store.exclude([PendingExclusionRequest(key: short, presentation: presentation, remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: short, presentation: presentation)], at: date))
 
         XCTAssertFalse(fault.stepped)
         fault.remove()

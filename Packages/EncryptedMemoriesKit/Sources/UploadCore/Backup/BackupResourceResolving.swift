@@ -141,7 +141,6 @@ public struct BackupResolvedResource: BackupResourceMaterializing {
     /// Best local capture-time evidence (file creation date for folder sync, PHAsset creation
     /// date for photo-library assets) - drives the remote timeline placement.
     public let captureDate: Date
-    public let photoLibraryEditTime: Date?
     /// Secondary resources of the compound, uploaded after the primary settles. Empty for plain
     /// files and non-Live photo-library assets.
     public let secondaries: [BackupSecondaryResource]
@@ -186,7 +185,6 @@ public struct BackupResolvedResource: BackupResourceMaterializing {
         let photos = additionalMetadata.first { $0.name == "iOS.photos" }.flatMap {
             try? JSONDecoder().decode(PhotoUploadMetadataEncoder.IOSPhotos.self, from: $0.utf8JsonValue)
         }
-        self.photoLibraryEditTime = photoLibraryEditTime
         let originalRoles = ["photoKit.originalPhoto.", "photoKit.originalVideo."]
         let originals = Set(
             secondaries.compactMap { secondary -> String? in

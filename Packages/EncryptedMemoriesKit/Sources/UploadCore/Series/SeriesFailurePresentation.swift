@@ -1,7 +1,7 @@
 import Foundation
 import PhotosCore
 
-/// The reason and available action of a failed "Keep Only Favorites" attempt.
+/// The reason and available action when a burst favorite could not be saved.
 public struct SeriesFailurePresentation: Equatable, Sendable {
     public let message: String
     public let canRetry: Bool

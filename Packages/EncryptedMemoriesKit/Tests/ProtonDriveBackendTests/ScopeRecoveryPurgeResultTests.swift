@@ -233,7 +233,7 @@ import Testing
         // SQLite reads a one-byte main as empty and deletes its WAL. A main shorter than its page stays refused too.
         let walSource = directory.appendingPathComponent("wal-source.sqlite")
         let writer = try #require(PendingBackupManifestStore(url: walSource))
-        try #require(writer.exclude([.init(key: key, presentation: nil, remote: nil)], at: date)?.count == 1)
+        try #require(writer.exclude([.init(key: key, presentation: nil)], at: date)?.count == 1)
         let walFrames = try Data(contentsOf: URL(fileURLWithPath: walSource.path + "-wal"))
         let fullMain = try Data(contentsOf: walSource)
         writer.close()
@@ -265,7 +265,7 @@ import Testing
 
         try FileManager.default.removeItem(at: pendingURL)
         let pending = try #require(PendingBackupManifestStore(url: pendingURL))
-        try #require(pending.exclude([.init(key: key, presentation: nil, remote: nil)], at: date)?.count == 1)
+        try #require(pending.exclude([.init(key: key, presentation: nil)], at: date)?.count == 1)
         pending.close()
         for damage in [
             "desired='unrecognized'", "source_kind=CAST(source_kind AS BLOB)", "source_id=CAST(source_id AS BLOB)",
@@ -297,7 +297,7 @@ import Testing
         let included = PendingSourceKey(kind: .fileURL, identifier: "included-file")
         let beforeCleanup = try #require(PendingBackupManifestStore(url: pendingURL))
         try #require(
-            beforeCleanup.exclude([.init(key: included, presentation: nil, remote: nil)], at: date)?.count == 1)
+            beforeCleanup.exclude([.init(key: included, presentation: nil)], at: date)?.count == 1)
         try #require(beforeCleanup.include([included], at: date)?.first?.desired == .included)
         beforeCleanup.close()
         let original = try Data(contentsOf: pendingURL)

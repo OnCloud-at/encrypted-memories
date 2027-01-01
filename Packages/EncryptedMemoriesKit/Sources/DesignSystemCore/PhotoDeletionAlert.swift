@@ -18,7 +18,8 @@ public extension View {
             isPresented: Binding(get: { request.wrappedValue != nil }, set: { if !$0 { request.wrappedValue = nil } }),
             presenting: request.wrappedValue
         ) { target in
-            Button(L10n.string("action.delete"), role: .destructive) {
+            let localOnly = target.uids.allSatisfy(\.isLocalPending)
+            Button(L10n.string(localOnly ? "pending.remove_from_backup" : "action.delete"), role: .destructive) {
                 guard let contains = shown(target), PhotoDeletionPolicy.allows(target.uids, shown: contains) else {
                     Task { @MainActor in onRefused(L10n.string("trash.delete_failed")) }
                     return
@@ -28,7 +29,7 @@ public extension View {
             .accessibilityIdentifier("trash.confirmDelete")
             Button(L10n.string("action.cancel"), role: .cancel) {}
         } message: { target in
-            Text(target.burstMessage ?? L10n.deleteMessage(count: target.uids.count))
+            if let message = target.burstMessage ?? L10n.deleteMessage(LocalPendingSplit(target.uids)) { Text(message) }
         }
     }
 }

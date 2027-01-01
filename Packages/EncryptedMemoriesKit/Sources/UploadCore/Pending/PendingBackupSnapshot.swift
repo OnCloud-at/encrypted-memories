@@ -214,9 +214,6 @@ public enum PendingEffectResult: Sendable, Equatable {
 /// refused by Proton (for example a photo that is already in or out of the trash).
 public struct PendingBatchEffectResult: Sendable, Equatable {
     public var retry: Set<PhotoUID>
-    /// Only these retries are known not to have changed anything on the server.
-    public private(set) var notApplied = Set<PhotoUID>()
-
     public init(retry: Set<PhotoUID> = []) {
         self.retry = retry
     }
@@ -225,12 +222,6 @@ public struct PendingBatchEffectResult: Sendable, Equatable {
 
     public static func retrying(_ uids: [PhotoUID]) -> PendingBatchEffectResult {
         PendingBatchEffectResult(retry: Set(uids))
-    }
-
-    public static func refused(_ uids: [PhotoUID]) -> PendingBatchEffectResult {
-        var result = retrying(uids)
-        result.notApplied = result.retry
-        return result
     }
 }
 
@@ -246,7 +237,6 @@ public protocol PendingBackupEffects: Sendable {
     func returnToBackup(_ states: [PendingSourceState]) async -> [PendingSourceKey: PendingBackupReturnOutcome]
     /// The account's photos volume, used for link-only handoffs. Nil while unknown.
     func photosVolumeID() async -> String?
-    func trashRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult
     func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult
     func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult
@@ -293,7 +283,6 @@ public extension PendingBackupEffects {
 
 /// The Proton side of pending decisions, implemented by the backend. Each call reports whether to retry.
 public protocol PendingRemoteEffects: Sendable {
-    func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult
     func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult
     func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult

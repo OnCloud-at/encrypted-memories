@@ -228,7 +228,7 @@ final class DeletedPhotoTests: XCTestCase {
             store: identities, hasher: FakeHasher(), checker: checker, replacementJournal: journal)
         let uploader = MockUploader(workDuration: .milliseconds(1), deliverProgress: false)
         let replacement = EditedPhotoReplacement(
-            remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+            remote: FakeEditReplacementRemote(), relations: checker,
             identities: identities, journal: journal)
         let runner = BackupSyncRunner(
             queue: queue, preflight: UploadBackupPreflightIndex(store: states),
@@ -315,7 +315,7 @@ final class DeletedPhotoTests: XCTestCase {
         let resolver = ScriptedBackupResolver(defaultModified: date)
         resolver.setEditRevision(.revision(UploadBackupRevision(date: date)), for: source.identifier)
         let replacement = EditedPhotoReplacement(
-            remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+            remote: FakeEditReplacementRemote(), relations: checker,
             identities: identities, journal: journal)
         let runner = BackupSyncRunner(
             queue: queue, preflight: UploadBackupPreflightIndex(store: states), resolver: resolver,
@@ -362,7 +362,7 @@ final class DeletedPhotoTests: XCTestCase {
         let resolver = ScriptedBackupResolver(defaultModified: date)
         resolver.setEditRevision(.revision(UploadBackupRevision(date: date)), for: source.identifier)
         let replacement = EditedPhotoReplacement(
-            remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+            remote: FakeEditReplacementRemote(), relations: checker,
             identities: identities, journal: journal)
         let runner = BackupSyncRunner(
             queue: queue, preflight: UploadBackupPreflightIndex(store: states), resolver: resolver,
@@ -421,7 +421,7 @@ final class DeletedPhotoTests: XCTestCase {
         let resolver = ScriptedBackupResolver(defaultModified: date)
         resolver.setEditRevision(.revision(UploadBackupRevision(date: date)), for: source.identifier)
         let replacement = EditedPhotoReplacement(
-            remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+            remote: FakeEditReplacementRemote(), relations: checker,
             identities: identities, journal: journal)
         let runner = BackupSyncRunner(
             queue: queue, preflight: UploadBackupPreflightIndex(store: states), resolver: resolver,
@@ -1725,7 +1725,7 @@ final class DeletedPhotoTests: XCTestCase {
         let controller = PhotoLibraryBackupController(
             configuration: configuration, identityResolver: FakeIdentityResolver(), uploader: MockUploader(),
             editReplacement: EditedPhotoReplacement(
-                remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+                remote: FakeEditReplacementRemote(), relations: checker,
                 identities: identities, journal: journal))
         return RecheckFixture(
             controller: controller, checker: checker, identities: identities, queue: queue, candidates: candidates,
@@ -2276,9 +2276,6 @@ final class RefusingJournal: EditReplacementJournaling, @unchecked Sendable {
     }
     func addProven(_ nodeID: String, inherited: [String], for source: UploadSourceIdentity) throws {
         try inner.addProven(nodeID, inherited: inherited, for: source)
-    }
-    func prepareToRetire(_ relatedByMain: [String: [String]], for source: UploadSourceIdentity) throws {
-        try inner.prepareToRetire(relatedByMain, for: source)
     }
     func clearRetireIntent(_ nodeIDs: Set<String>, for source: UploadSourceIdentity) throws {
         try inner.clearRetireIntent(nodeIDs, for: source)

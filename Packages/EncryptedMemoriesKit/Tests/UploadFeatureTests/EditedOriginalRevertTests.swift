@@ -1292,8 +1292,6 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
         }
     }
 
-    // EditReplacementRemote
-
     func trashReplaced(_ uids: [PhotoUID]) async throws {
         // The pause applies to one trash call: a run that reaches this point again (a bug) fails
         // downstream instead of parking a second continuation forever. `releaseTrash()` can run between

@@ -63,8 +63,6 @@ public struct PendingExcludedPhotosSection: View {
                     .disabled(including.contains(tile.item.uid))
                 }
             }
-        } footer: {
-            Text(L10n.string("backup.excluded_footer"))
         }
         .alert(
             restoreFailure ?? "",

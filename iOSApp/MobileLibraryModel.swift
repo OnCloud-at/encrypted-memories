@@ -524,13 +524,12 @@ final class MobileLibraryModel {
     private var initialLibraryLoadSettled = false
     private var favoriteLoadTask: Task<Void, Never>?
     private var cacheClearTask: Task<Void, Never>?
-    /// Resume and abandon work of "Keep Only Favorites". Teardown cancels it, so no journal write survives
-    /// the account. The orchestrator's own admission gate joins a write that is already in flight.
+    /// Teardown joins cleanup of interrupted burst selections before removing the account.
     private var seriesDissolutionTask: Task<Void, Never>?
     /// The resume of interrupted reverts to original at app start. It finishes only the trash step of a confirmed
     /// copy and never makes a copy. A new account or a teardown replaces or cancels it.
     private let editedRevertResume = EditedOriginalRevertResumeSlot()
-    /// "Keep Only Favorites" runs that are in progress. Each one changes the library token many times.
+    /// Each active save can change the library token several times.
     private var runningSeriesDissolutions = 0
     /// Generation token used to reject off-main snapshot results from superseded loads or teardown.
     private var loadToken = 0
@@ -689,7 +688,7 @@ final class MobileLibraryModel {
     func prepareTrash(_ uids: Set<PhotoUID>, items: [PhotoItem]? = nil, burstMessage: String? = nil) -> TrashRequest {
         let local = uids.filter(\.isLocalPending)
         return TrashRequest(
-            title: L10n.deleteTitle(items: items ?? selectedItems(uids), count: uids.count),
+            title: L10n.deleteTitle(items: items ?? selectedItems(uids), uids: uids),
             uids: uids, burstMessage: burstMessage, owner: currentMutationLease(),
             pending: local.isEmpty ? nil : pendingGrid?.prepareDeletion(Array(local)))
     }
@@ -737,16 +736,14 @@ final class MobileLibraryModel {
         }
     }
 
-    /// True when "Keep Only Favorites" may run for the series: uploads work, and every photo of the series
-    /// lies in the account's own library. A series of a shared album never qualifies.
-    func canKeepOnlySeriesFavorites(seriesUIDs: [PhotoUID]) async -> Bool {
+    func canSaveSeriesFavorites(seriesMainUID: PhotoUID, seriesUIDs: [PhotoUID]) async -> Bool {
         guard let dissolution = facade?.seriesDissolution else { return false }
-        return await dissolution.canDissolve(seriesUIDs: seriesUIDs)
+        await discardPendingSeriesMoves(dissolution, for: seriesMainUID)
+        return await dissolution.canSaveFavorites(seriesUIDs: seriesUIDs)
     }
 
-    /// Saves the favorites of a series as standalone photos and moves the whole series to Trash. The shared
-    /// orchestrator journals the operation, so calling this again after a failure resumes it without duplicates.
-    func keepOnlySeriesFavorites(
+    /// Save separate copies. The original burst stays in the timeline and the viewer.
+    func saveSeriesFavorites(
         seriesMainUID: PhotoUID,
         seriesUIDs: [PhotoUID],
         favoriteUIDs: [PhotoUID],
@@ -755,17 +752,15 @@ final class MobileLibraryModel {
         guard let dissolution = facade?.seriesDissolution else { throw SeriesDissolutionError.libraryUnavailable }
         runningSeriesDissolutions += 1
         defer { runningSeriesDissolutions -= 1 }
-        try await removeFromVisibleLibrary(Set(seriesUIDs)) {
-            try await dissolution.keepOnlyFavorites(
-                seriesMainUID: seriesMainUID,
-                seriesUIDs: seriesUIDs,
-                favoriteUIDs: favoriteUIDs,
-                onProgress: onProgress
-            )
-        }
-        // The main photo of a series can be a copy in a group of duplicates; it leaves the Duplicates screen at once.
-        duplicates?.didTrashElsewhere(seriesUIDs)
-        // The standalone copies are new library photos; the refresh brings them into the timeline.
+        guard let mutationLease = currentMutationLease() else { throw CancellationError() }
+        try Task.checkCancellation()
+        try await dissolution.saveFavorites(
+            seriesMainUID: seriesMainUID,
+            seriesUIDs: seriesUIDs,
+            favoriteUIDs: favoriteUIDs,
+            onProgress: onProgress
+        )
+        try requireCurrentMutation(mutationLease)
         refreshAfterLocalUpload()
     }
 
@@ -775,9 +770,7 @@ final class MobileLibraryModel {
         facade?.editedPhotoReverter ?? (backend as? any EditedPhotoReverting)
     }
 
-    /// Reverts an edited photo to its original. The restored original is a new photo and the edited photo moves to the
-    /// Trash, so the edited photo leaves the visible library when the remote work succeeds, like "Keep Only Favorites".
-    /// The journal of the revert resumes an interrupted run, so calling this again after a failure continues it.
+    /// Revert removes the edit only after the standalone original has been confirmed.
     func revertEditedPhoto(
         main: PhotoItem, original: PhotoItem, using reverter: any EditedPhotoReverting
     ) async throws {
@@ -789,9 +782,8 @@ final class MobileLibraryModel {
         refreshAfterLocalUpload()
     }
 
-    /// The user left "Keep Only Favorites" after a failure. The pending journal goes away, so no later activation
-    /// can finish the operation without the user. Copies that are already saved stay as standalone photos.
-    func abandonKeepOnlySeriesFavorites(seriesMainUID: PhotoUID) {
+    /// Discard an unfinished selection. Copies already saved stay in the library.
+    func abandonSeriesFavorites(seriesMainUID: PhotoUID) {
         guard let dissolution = facade?.seriesDissolution else { return }
         let previous = seriesDissolutionTask
         seriesDissolutionTask = Task {
@@ -804,26 +796,13 @@ final class MobileLibraryModel {
         }
     }
 
-    /// A crash or an error can interrupt "Keep Only Favorites" in its trash step, after the user's consent and
-    /// every copy are final. Activation finishes only such operations. The series is already in the trash then,
-    /// so the authoritative refresh removes it and adds the copies. This recovery path does not remove photos
-    /// optimistically; the refresh publishes the completed changes.
-    private func resumePendingSeriesDissolutions(_ dissolution: SeriesDissolutionOrchestrator) async {
+    private func discardPendingSeriesMoves(
+        _ dissolution: SeriesDissolutionOrchestrator, for main: PhotoUID? = nil
+    ) async {
         do {
-            let outcomes = try await dissolution.resumePending()
-            var didFinishAny = false
-            for outcome in outcomes {
-                switch outcome.result {
-                case .success:
-                    didFinishAny = true
-                    DebugLog.log("series: resumed trash step finished photos=\(outcome.seriesUIDs.count)")
-                case .failure(let error):
-                    DebugLog.log("series: resumed trash step failed, the journal stays pending - \(error)")
-                }
-            }
-            if didFinishAny { refreshAfterLocalUpload() }
+            try await dissolution.discardPendingMoves(for: main)
         } catch {
-            DebugLog.log("series: pending operations could not be read - \(error)")
+            DebugLog.log("series: could not clear an old selection - \(error)")
         }
     }
 
@@ -832,8 +811,6 @@ final class MobileLibraryModel {
         _ uids: Set<PhotoUID>,
         after remoteMutation: () async throws -> Void
     ) async throws {
-        // No session means no library to mutate. The caller must see that nothing happened: a remote
-        // operation like "Keep Only Favorites" would otherwise report success without doing anything.
         guard let mutationLease = currentMutationLease() else { throw CancellationError() }
         try Task.checkCancellation()
         let locationStoreLease = locationStore.captureSessionLease()
@@ -1825,7 +1802,7 @@ final class MobileLibraryModel {
                 if let seriesDissolution = client.seriesDissolution {
                     self.seriesDissolutionTask?.cancel()
                     self.seriesDissolutionTask = Task(priority: .utility) { [weak self] in
-                        await self?.resumePendingSeriesDissolutions(seriesDissolution)
+                        await self?.discardPendingSeriesMoves(seriesDissolution)
                     }
                 }
                 if let revert = client.editedOriginalRevert {

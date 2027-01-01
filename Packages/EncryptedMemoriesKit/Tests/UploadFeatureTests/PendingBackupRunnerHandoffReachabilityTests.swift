@@ -64,14 +64,13 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
 
         stateBoundary.beforeNextLookupReturns {
             let excluded = pending.exclude(
-                [PendingExclusionRequest(key: key, presentation: nil, remote: original.remote)], at: clock.now)
-            guard let states = excluded, let excludedState = states.first else {
+                [PendingExclusionRequest(key: key, presentation: nil)], at: clock.now)
+            guard let excludedState = excluded?.first else {
                 return XCTFail("the exclusion must persist during the admitted enqueue")
             }
             _ = queue.removeSources(kind: source.kind, identifiers: [source.identifier])
             XCTAssertTrue(
                 pending.completeEffect(.queueSync, for: key, generation: excludedState.generation, at: clock.now))
-            XCTAssertEqual(pending.beginRemoteOperation(.remoteTrash, for: states), [key])
         }
         _ = try await engine.enqueueBatch([
             ChainResolver.candidate(source: source, revision: 2),
@@ -86,10 +85,9 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
                 source: source, revision: UploadBackupRevision(rawValue: 3), state: .queuedForUpload,
                 attempts: nil, lastError: nil, updatedAt: date.addingTimeInterval(2)))
         let excluded = try XCTUnwrap(pending.sourceStateRead(for: key).state)
-        let generation = excluded.generation
         XCTAssertEqual(excluded.desired, .excluded)
         XCTAssertFalse(excluded.needsQueueSync, "queue removal completed before the stale enqueue wrote B and C")
-        XCTAssertEqual(excluded.remoteOperation, .remoteTrash)
+        XCTAssertNil(excluded.remoteOperation)
         _ = try await engine.enqueue(ChainResolver.candidate(source: source, revision: 4))
         XCTAssertNil(try queue.entry(for: source, revision: UploadBackupRevision(rawValue: 4)))
 
@@ -107,29 +105,21 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
         XCTAssertTrue(handoffs.allSatisfy { $0.kind == .deduplicated })
         XCTAssertEqual(uploader.uploadCount, 1, "B and C must come from real dedupe decisions without another upload")
         let waiting = try XCTUnwrap(pending.sourceStateRead(for: key).state)
-        XCTAssertEqual(waiting.remote, original.remote)
-        XCTAssertTrue(waiting.needsRemoteTrash)
-        XCTAssertFalse(waiting.needsQueueSync)
-        XCTAssertEqual(waiting.remoteOperation, .remoteTrash)
+        XCTAssertEqual(waiting, excluded)
+        XCTAssertNil(waiting.remote)
+        XCTAssertNil(waiting.remoteOperation)
         for revision in [Int64(2), 3] {
             XCTAssertEqual(
                 try queue.entry(for: source, revision: UploadBackupRevision(rawValue: revision))?.state,
                 .alreadyBackedUp)
         }
 
-        XCTAssertTrue(
-            pending.completeEffect(
-                .remoteTrash, for: key, generation: generation, remoteLinkID: original.remote.nodeID, at: clock.now))
-        let latest = try XCTUnwrap(pending.sourceStateRead(for: key).state)
-        XCTAssertEqual(latest.remote, original.remote)
-        XCTAssertTrue(latest.remoteTrashed)
-        XCTAssertFalse(latest.needsRemoteTrash)
-        XCTAssertEqual(pending.beginRemoteOperation(.remoteTrash, for: [latest]), [])
+        XCTAssertEqual(pending.handoffs(forRemoteLinkIDs: [original.remote.nodeID]), [original])
         let remaining = pending.dueSourceStatesRead(by: clock.now)
         XCTAssertTrue(remaining.complete)
         XCTAssertTrue(
-            remaining.states.filter { $0.key == key && $0.needsRemoteTrash }.isEmpty,
-            "a deduplicated copy must not gain trash authority after the own upload completes")
+            remaining.states.filter { $0.key == key && $0.remote != nil }.isEmpty,
+            "no later handoff can turn a local decision into a cloud operation")
     }
 
     /// A photo that the person deletes while the backup checks Proton for it before queueing gets no row from that
@@ -168,7 +158,7 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
         defer { recorder.finish() }
         let proofResolver = UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [identity: proof]) {
             // The person deletes the waiting photo while the proof is read.
-            _ = pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now)
+            _ = pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now)
         }
         let engine = UploadBackupSyncEngine(
             preflight: preflight, queue: queue, remoteProofResolver: proofResolver, exclusions: pending,
@@ -193,7 +183,6 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
         XCTAssertNil(pending.latestHandoffs(for: [key])[key])
         let excluded = try XCTUnwrap(pending.sourceStateRead(for: key).state)
         XCTAssertEqual(excluded.desired, .excluded)
-        XCTAssertFalse(excluded.needsRemoteTrash, "no check moves the Proton photo of the deleted photo to the trash")
     }
 }
 

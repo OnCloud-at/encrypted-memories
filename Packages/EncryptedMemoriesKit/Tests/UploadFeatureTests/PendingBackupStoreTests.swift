@@ -134,118 +134,27 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertTrue(store.isOperational())
     }
 
-    func testLaterTrashPruningKeepsAnUnreadableAcknowledgedHandoffAfterConfirmedTrash() throws {
+    func testPruningKeepsAnUnreadableAcknowledgedHandoffAfterConfirmedTrash() throws {
         let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier-upload")
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: earlier)], at: date))
+        try store.seedLegacy(key, .sent(earlier), at: date)
         let revision = UploadBackupRevision(rawValue: 10)
         XCTAssertEqual(
             store.recordHandoff(
                 PendingHandoff(
                     key: key, revision: revision, remote: remote, kind: .uploaded,
-                    createdAt: date.addingTimeInterval(-8 * 24 * 60 * 60))), .excludedRemoteNeedsTrash)
+                    createdAt: date.addingTimeInterval(-8 * 24 * 60 * 60))), .recorded)
         XCTAssertTrue(store.acknowledgeHandoffs([(key, revision)]))
         XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: 1, at: date))
         try withRawPendingDatabase {
             XCTAssertEqual(sqlite3_exec($0, "UPDATE handoff SET kind='invalid';", nil, nil, nil), SQLITE_OK)
         }
-        XCTAssertTrue(
-            store.completeEffect(.remoteTrash, for: key, generation: 1, remoteLinkID: earlier.nodeID, at: date))
-        let completed = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(completed.remoteTrashed, "A's confirmed trash must remain durable")
-        XCTAssertFalse(completed.needsRemoteTrash)
         XCTAssertEqual(store.latestHandoffsRead(for: [key])[key], .unreadable)
 
         XCTAssertTrue(store.pruneAcknowledgedHandoffs(olderThan: date.addingTimeInterval(-7 * 24 * 60 * 60)))
 
         XCTAssertEqual(
             store.latestHandoffsRead(for: [key])[key], .unreadable,
-            "pruning must preserve the unreadable B handoff needed after A's confirmed trash")
-    }
-
-    func testLaterTrashReportsItsSavedCompletionSeparatelyFromAnUnreadableHandoff() throws {
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier-upload")
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: earlier)], at: date))
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(
-                    key: key, revision: UploadBackupRevision(rawValue: 10), remote: remote,
-                    kind: .uploaded, createdAt: date)), .excludedRemoteNeedsTrash)
-        try withRawPendingDatabase {
-            XCTAssertEqual(sqlite3_exec($0, "UPDATE handoff SET kind='invalid';", nil, nil, nil), SQLITE_OK)
-        }
-
-        XCTAssertEqual(
-            store.completeEffectResult(
-                .remoteTrash, for: key, generation: 1, remoteLinkID: earlier.nodeID, at: date), .laterHandoffUnreadable)
-
-        let saved = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(saved.remoteTrashed)
-        XCTAssertFalse(saved.needsRemoteTrash)
-        XCTAssertEqual(saved.remote, earlier)
-    }
-
-    func testLaterTrashRecoveryKeepsANewerIncludedDecision() throws {
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date))
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
-        XCTAssertNotNil(store.include([key], at: date))
-        let before = try XCTUnwrap(store.sourceState(for: key))
-
-        XCTAssertEqual(store.resumeLaterTrash(for: key, at: date.addingTimeInterval(60)), .unchanged)
-
-        XCTAssertEqual(store.sourceState(for: key), before)
-        XCTAssertTrue(before.needsRemoteRestore)
-    }
-
-    func testLaterTrashRecoveryDoesNotOverwriteAnAlreadyOwedDifferentTarget() throws {
-        let other = PhotoUID(volumeID: "vol", nodeID: "other-upload")
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date))
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
-        for (revision, target) in [(Int64(10), other), (Int64(11), remote)] {
-            XCTAssertEqual(
-                store.recordHandoff(
-                    PendingHandoff(
-                        key: key, revision: UploadBackupRevision(rawValue: revision), remote: target,
-                        kind: .uploaded, createdAt: date.addingTimeInterval(Double(revision)))),
-                .excludedRemoteNeedsTrash)
-        }
-        XCTAssertTrue(store.deferEffects(for: key, at: date))
-        let before = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(before.needsRemoteTrash)
-        XCTAssertTrue(before.remoteTrashed)
-        XCTAssertEqual(before.remote, other)
-
-        XCTAssertEqual(store.resumeLaterTrash(for: key, at: date.addingTimeInterval(60)), .unchanged)
-
-        XCTAssertEqual(
-            store.sourceState(for: key), before, "recovery must preserve the target, attempts and future date")
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [before]), [key])
-        let inFlight = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(store.resumeLaterTrash(for: key, at: date.addingTimeInterval(60)), .unchanged)
-        XCTAssertEqual(store.sourceState(for: key), inFlight, "an in-flight request must remain owned")
-    }
-
-    func testLaterTrashRecoveryWithNoOrTheSameHandoffDoesNotCreateWork() throws {
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date))
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
-        let before = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(store.resumeLaterTrash(for: key, at: date.addingTimeInterval(60)), .unchanged)
-        XCTAssertEqual(store.sourceState(for: key), before)
-        // A handoff for this same photo can remain from before the confirmed trash.
-        try withRawPendingDatabase {
-            XCTAssertEqual(
-                sqlite3_exec(
-                    $0,
-                    """
-                    INSERT INTO handoff VALUES('photoLibraryAsset', 'asset-1', 10, 'vol', 'link-1', 'uploaded', 0, 1);
-                    """, nil, nil, nil), SQLITE_OK)
-        }
-        XCTAssertEqual(store.resumeLaterTrash(for: key, at: date.addingTimeInterval(60)), .unchanged)
-        XCTAssertEqual(store.sourceState(for: key), before)
+            "pruning must preserve an unreadable handoff")
     }
 
     func testRecordHandoffRejectsUnreadableSourceState() throws {
@@ -267,7 +176,7 @@ final class PendingBackupStoreTests: XCTestCase {
     func testCompleteEffectRejectsUnreadableSourceState() throws {
         try withUnreadableSourceState { state in
             XCTAssertFalse(
-                store.completeEffect(.remoteTrash, for: key, generation: state.generation, at: date))
+                store.completeEffect(.queueSync, for: key, generation: state.generation, at: date))
         }
     }
 
@@ -280,7 +189,7 @@ final class PendingBackupStoreTests: XCTestCase {
     func testExcludeRejectsUnreadablePreviousSourceState() throws {
         try withUnreadableSourceState { _ in
             XCTAssertNil(
-                store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date))
+                store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date))
         }
     }
 
@@ -304,11 +213,9 @@ final class PendingBackupStoreTests: XCTestCase {
     private func assertRejectsSourceStateEnum(
         _ marker: String, column: String = "remote_op", index: Int = 20, repaired: String = "remoteRestore"
     ) throws {
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date))
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
+        try store.seedLegacy(key, .removed(remote), at: date, presentation: presentation())
         let included = try XCTUnwrap(store.include([key], at: date))
-        XCTAssertEqual(store.beginRemoteOperation(.remoteRestore, for: included), [key])
+        XCTAssertEqual(store.beginRestore(for: included), [key])
         let restoring = try XCTUnwrap(store.sourceState(for: key))
         XCTAssertTrue(restoring.remoteTrashed)
         XCTAssertTrue(restoring.needsRemoteRestore)
@@ -338,7 +245,7 @@ final class PendingBackupStoreTests: XCTestCase {
         } else {
             XCTAssertNil(
                 store.exclude(
-                    [PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date.addingTimeInterval(10)
+                    [PendingExclusionRequest(key: key, presentation: nil)], at: date.addingTimeInterval(10)
                 ))
         }
         // A row that does not decode stops nothing else; it stays unreadable and unchanged (#982).
@@ -348,7 +255,7 @@ final class PendingBackupStoreTests: XCTestCase {
         store = try XCTUnwrap(PendingBackupManifestStore(url: storeURL))
         XCTAssertEqual(try pendingTables(), before, "the unchanged row must survive reopen")
 
-        // Repair only the enum, then prove the retained restore still makes the next exclusion owe trash.
+        // Repair only the enum, then prove that the next exclusion keeps the photo of the open restore.
         try withRawPendingDatabase {
             XCTAssertEqual(
                 sqlite3_exec($0, "UPDATE source_state SET \(column)='\(repaired)';", nil, nil, nil), SQLITE_OK)
@@ -357,34 +264,30 @@ final class PendingBackupStoreTests: XCTestCase {
         let excluded = try XCTUnwrap(
             try XCTUnwrap(
                 store.exclude(
-                    [PendingExclusionRequest(key: key, presentation: nil, remote: nil)],
+                    [PendingExclusionRequest(key: key, presentation: nil)],
                     at: date.addingTimeInterval(10))
             ).first)
         XCTAssertEqual(excluded.generation, restoring.generation + 1)
         XCTAssertEqual(excluded.remote, remote)
         XCTAssertEqual(excluded.presentation, restoring.presentation)
-        XCTAssertTrue(excluded.needsRemoteTrash, "the interrupted restore may have made the remote photo active")
         XCTAssertTrue(store.isOperational())
     }
 
     func testExcludeAcceptsSQLNullRemoteOperation() throws {
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date))
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
+        try store.seedLegacy(key, .removed(remote), at: date, presentation: presentation())
         XCTAssertNil(store.sourceState(for: key)?.remoteOperation)
         let excluded = try XCTUnwrap(
             try XCTUnwrap(
-                store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date)
+                store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date)
             ).first)
         XCTAssertEqual(excluded.generation, 2)
         XCTAssertTrue(excluded.remoteTrashed)
-        XCTAssertFalse(excluded.needsRemoteTrash, "SQL NULL means no interrupted restore")
         XCTAssertTrue(store.isOperational())
     }
 
     func testAbsentSourceStateKeepsEachWriterResult() throws {
         XCTAssertEqual(store.include([key], at: date), [])
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
+        XCTAssertTrue(store.completeEffect(.remoteRestore, for: key, generation: 1, at: date))
         XCTAssertTrue(store.deferEffects(for: key, at: date))
         XCTAssertTrue(store.sourceStates().isEmpty)
         let handoff = PendingHandoff(
@@ -393,16 +296,15 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertEqual(store.recordHandoff(handoff), .recorded)
         XCTAssertEqual(store.unacknowledgedHandoffs(), [handoff])
         let states = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date))
         XCTAssertEqual(states.first?.generation, 1)
         XCTAssertNil(states.first?.remote)
-        XCTAssertFalse(states.first?.needsRemoteTrash ?? true)
         XCTAssertTrue(store.isOperational())
     }
 
     func testSuccessfulSourceReadDoesNotInheritAnUnrelatedStickyFailure() throws {
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
         XCTAssertTrue(store.setFavoriteIntent(key, favorite: true, at: date))
         // A denied read is no transient failure, so it stays recorded (#982); a row that does not decode records none.
         try withOneDeniedSourceSelect { _ = store.actions() }
@@ -411,11 +313,11 @@ final class PendingBackupStoreTests: XCTestCase {
             store.recordHandoff(
                 PendingHandoff(
                     key: key, revision: UploadBackupRevision(rawValue: 7), remote: remote,
-                    kind: .uploaded, createdAt: date)), .excludedRemoteNeedsTrash)
+                    kind: .uploaded, createdAt: date)), .recorded)
         let included = try XCTUnwrap(try XCTUnwrap(store.include([key], at: date)).first)
         XCTAssertFalse(store.deferEffects(for: key, at: date), "a lasting failure refuses a standalone retry write")
         XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: included.generation, at: date))
-        XCTAssertNotNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date))
+        XCTAssertNotNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date))
         XCTAssertFalse(store.isOperational(), "successful reads must not clear sticky health")
     }
 
@@ -424,10 +326,10 @@ final class PendingBackupStoreTests: XCTestCase {
         for corruptRow in [false, true] {
             let earlier = PendingSourceKey(kind: .photoLibraryAsset, identifier: "asset-0")
             let requests = [earlier, key].map {
-                PendingExclusionRequest(key: $0, presentation: presentation(), remote: remote)
+                PendingExclusionRequest(key: $0, presentation: presentation())
             }
             XCTAssertNotNil(store.exclude(requests, at: date))
-            // A repeated exclusion must retain its generation and remote trash, even if the next read fails.
+            // A repeated exclusion must retain its generation and queue effect, even if the next read fails.
             XCTAssertNotNil(store.exclude(requests, at: date))
             let state = try XCTUnwrap(store.sourceState(for: key))
             if corruptRow {
@@ -492,247 +394,23 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertTrue(denial.denied, "the writer must reach the failed prepare")
     }
 
-    /// A state of an older build has no record that a delete named its photo from this device's own upload.
-    private func dropOwnUploadRecords() throws {
-        try withRawPendingDatabase {
-            XCTAssertEqual(
-                sqlite3_exec($0, "DELETE FROM pending_info WHERE key GLOB 'pending-trash-proof:*';", nil, nil, nil),
-                SQLITE_OK)
-        }
-    }
-
-    private func ownUploadRecordCount() throws -> Int32 {
+    func testSettlingAnIncludedSourceRetiresOldProofButCannotUseItForANewMove() throws {
+        let prefix =
+            "pending-trash-proof:" + Data(key.kind.rawValue.utf8).base64EncodedString() + ":"
+            + Data(key.identifier.utf8).base64EncodedString() + ":"
+        let proof = prefix + Data(remote.nodeID.utf8).base64EncodedString()
         try withRawPendingDatabase { db in
-            var stmt: OpaquePointer?
             XCTAssertEqual(
-                sqlite3_prepare_v2(
-                    db, "SELECT COUNT(*) FROM pending_info WHERE key GLOB 'pending-trash-proof:*';", -1, &stmt, nil),
-                SQLITE_OK)
-            defer { sqlite3_finalize(stmt) }
-            XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
-            return sqlite3_column_int(stmt, 0)
+                sqlite3_exec(db, "INSERT INTO pending_info VALUES('\(proof)', 1);", nil, nil, nil), SQLITE_OK)
         }
-    }
-
-    private func recordHandoff(
-        _ key: PendingSourceKey, _ photo: PhotoUID, kind: PendingHandoffKind, revision: Int64 = 5
-    ) {
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(
-                    key: key, revision: UploadBackupRevision(rawValue: revision), remote: photo, kind: kind,
-                    createdAt: date), trashesExcluded: false), .recorded)
-    }
-
-    /// A duty of an older build kept a copy that the duplicate check only found. No proof names it as this device's
-    /// own upload, so its trash is never sent: the duty ends and the photo stays in Proton.
-    func testAStoredTrashDutyWithoutProofOfAnOwnUploadIsNotSent() throws {
-        let found = PhotoUID(volumeID: "vol", nodeID: "found-copy")
-        recordHandoff(key, found, kind: .deduplicated)
-        let stored = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: found)], at: date)?.first)
-        try dropOwnUploadRecords()
-        XCTAssertTrue(stored.needsRemoteTrash)
-
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [])
-
-        let kept = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertFalse(kept.needsRemoteTrash)
-        XCTAssertNil(kept.remote)
-        XCTAssertNil(kept.remoteOperation)
-        XCTAssertTrue(kept.listedInTrash)
-    }
-
-    /// The control of the test above: each proof alone sends the trash. The uploaded handoff of this device is one;
-    /// the record that the delete wrote for that upload is the other, and it outlives a handoff row that is gone.
-    func testAStoredTrashDutyOfAnOwnUploadIsSentWithEitherProof() throws {
-        let edit = UploadBackupRevision(rawValue: 5)
-        let other = PendingSourceKey(kind: .photoLibraryAsset, identifier: "asset-2")
-        let otherPhoto = PhotoUID(volumeID: "vol", nodeID: "other-upload")
-        recordHandoff(key, remote, kind: .uploaded)
-        recordHandoff(other, otherPhoto, kind: .uploaded)
-        let stored = try XCTUnwrap(
-            store.exclude(
-                [
-                    PendingExclusionRequest(key: key, presentation: nil, remote: nil, revision: edit),
-                    PendingExclusionRequest(key: other, presentation: nil, remote: nil, revision: edit),
-                ], at: date))
-        XCTAssertEqual(stored.map(\.remote), [remote, otherPhoto])
-        // The first source keeps only its handoff row, the second only its record.
-        let firstID = Data(key.identifier.utf8).base64EncodedString()
-        try withRawPendingDatabase {
-            XCTAssertEqual(
-                sqlite3_exec(
-                    $0, "DELETE FROM pending_info WHERE key GLOB 'pending-trash-proof:*:\(firstID):*';", nil, nil, nil),
-                SQLITE_OK)
-            XCTAssertEqual(
-                sqlite3_exec($0, "DELETE FROM handoff WHERE source_id='asset-2';", nil, nil, nil), SQLITE_OK)
-        }
-
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: stored), [key, other])
-    }
-
-    /// The proof limits the trash only. A copy that an older build already sent to the Proton trash comes back.
-    func testARestoreOfACopyThatAnOlderBuildTrashedStillRuns() throws {
-        let found = PhotoUID(volumeID: "vol", nodeID: "found-copy")
-        recordHandoff(key, found, kind: .deduplicated)
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: found)], at: date))
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
-        let included = try XCTUnwrap(store.include([key], at: date))
-        try dropOwnUploadRecords()
-        XCTAssertEqual(try ownUploadRecordCount(), 0)
-
-        XCTAssertEqual(store.beginRemoteOperation(.remoteRestore, for: included), [key])
-        XCTAssertEqual(store.sourceState(for: key)?.remoteOperation, .remoteRestore)
-    }
-
-    /// A restored copy that this device did not upload stays out of a new delete; its own upload carries over.
-    func testADeleteAfterARestoreReusesOnlyAPhotoThatThisDeviceUploaded() throws {
-        let found = PhotoUID(volumeID: "vol", nodeID: "found-copy")
-        let other = PendingSourceKey(kind: .photoLibraryAsset, identifier: "asset-2")
-        recordHandoff(key, found, kind: .deduplicated)
-        recordHandoff(other, remote, kind: .uploaded)
-        for (source, photo) in [(key, found), (other, remote)] {
-            XCTAssertNotNil(
-                store.exclude([PendingExclusionRequest(key: source, presentation: nil, remote: photo)], at: date))
-        }
-        try dropOwnUploadRecords()
-        XCTAssertNotNil(store.include([key, other], at: date))
-
-        let again = try XCTUnwrap(
-            store.exclude(
-                [
-                    PendingExclusionRequest(key: key, presentation: nil, remote: nil),
-                    PendingExclusionRequest(key: other, presentation: nil, remote: nil),
-                ], at: date))
-
-        XCTAssertNil(again[0].remote, "a restored copy that another device uploaded is not a delete target")
-        XCTAssertFalse(again[0].needsRemoteTrash)
-        XCTAssertEqual(again[1].remote, remote)
-        XCTAssertTrue(again[1].needsRemoteTrash)
-        // The handoff row can go; the delete keeps its own record of the photo.
-        try withRawPendingDatabase {
-            XCTAssertEqual(sqlite3_exec($0, "DELETE FROM handoff;", nil, nil, nil), SQLITE_OK)
-        }
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [again[1]]), [other])
-    }
-
-    /// A delete of a legacy state takes the later upload as its next trash. That photo keeps its own record, because
-    /// a handoff row of the same revision can be replaced.
-    func testTheLaterTrashOfALegacyDeleteKeepsItsProofWhenTheHandoffRowIsGone() throws {
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "link-earlier")
-        recordHandoff(key, remote, kind: .uploaded)
-        let stored = try XCTUnwrap(
-            store.exclude(
-                [PendingExclusionRequest(key: key, presentation: nil, remote: earlier, remoteUnknown: true)], at: date)?
-                .first)
-        XCTAssertTrue(
-            store.completeEffect(
-                .remoteTrash, for: key, generation: stored.generation, remoteLinkID: earlier.nodeID, at: date))
-        let next = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(next.remote, remote)
-        XCTAssertTrue(next.needsRemoteTrash)
-        try withRawPendingDatabase {
-            XCTAssertEqual(sqlite3_exec($0, "DELETE FROM handoff;", nil, nil, nil), SQLITE_OK)
-        }
-
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [next]), [key])
-    }
-
-    /// A later-trash duty that an older build owed for a found copy is never scheduled again.
-    func testALaterTrashDutyForACopyWithoutProofOfAnOwnUploadIsNotScheduled() throws {
-        let own = PhotoUID(volumeID: "vol", nodeID: "own-upload")
-        let found = PhotoUID(volumeID: "vol", nodeID: "found-copy")
-        let stored = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: own)], at: date)?.first)
-        XCTAssertTrue(
-            store.completeEffect(
-                .remoteTrash, for: key, generation: stored.generation, remoteLinkID: own.nodeID, at: date))
-        let encode = { (text: String) in Data(text.utf8).base64EncodedString() }
-        let owed =
-            "pending-trash:\(encode(key.kind.rawValue)):\(encode(key.identifier)):v1:\(encode(found.volumeID)):"
-            + "\(encode(found.nodeID)):owed"
-        try withRawPendingDatabase {
-            XCTAssertEqual(
-                sqlite3_exec(
-                    $0, "INSERT INTO pending_info(key, value) VALUES('\(owed)', \(stored.generation));", nil, nil, nil),
-                SQLITE_OK)
-        }
-
-        XCTAssertEqual(store.resumeLaterTrash(for: key, at: date), .unchanged)
-
-        let kept = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(kept.remote, own)
-        XCTAssertTrue(kept.remoteTrashed)
-        XCTAssertFalse(kept.needsRemoteTrash)
-    }
-
-    /// The record of a named own upload ends with the settled row that used it, so it never piles up.
-    func testTheRecordOfANamedOwnUploadEndsWithItsSettledRow() throws {
-        let stored = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date)?.first)
-        XCTAssertEqual(try ownUploadRecordCount(), 1)
-        // The queue sync of a source that is still deleted settles no row, so the record stays.
-        XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: stored.generation, at: date))
-        XCTAssertNotNil(store.sourceState(for: key))
-        XCTAssertEqual(try ownUploadRecordCount(), 1)
-        // Another deleted source keeps its own record.
-        let other = PendingSourceKey(kind: .photoLibraryAsset, identifier: "asset-2")
-        let otherPhoto = PhotoUID(volumeID: "vol", nodeID: "x")
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: other, presentation: nil, remote: otherPhoto)], at: date))
-        XCTAssertEqual(try ownUploadRecordCount(), 2)
-        let restored = try XCTUnwrap(store.include([key], at: date)?.first)
-        XCTAssertGreaterThan(restored.generation, stored.generation)
-
-        XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: restored.generation, at: date))
-
+        let request = PendingExclusionRequest(key: key, presentation: nil)
+        let local = try XCTUnwrap(store.exclude([request], at: date)?.first)
+        XCTAssertNil(local.remote)
+        let included = try XCTUnwrap(store.include([key], at: date)?.first)
+        XCTAssertFalse(included.needsRemoteRestore)
+        XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: included.generation, at: date))
         XCTAssertNil(store.sourceState(for: key))
-        XCTAssertEqual(try ownUploadRecordCount(), 1)
-    }
-
-    /// The journal names the photo of a delete that the caller could not read from a handoff: the record alone is
-    /// the proof, and the trash of that photo is sent.
-    func testATrashOfAPhotoThatTheCallerNamedNeedsNoHandoff() throws {
-        let stored = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date)?.first)
-
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [key])
-        XCTAssertEqual(store.sourceState(for: key)?.remoteOperation, .remoteTrash)
-    }
-
-    /// An uploaded handoff of an excluded source stays the proof when a later upload replaces or prunes its row.
-    func testTheProofOfAnUploadThatArrivesAfterTheDeleteOutlivesItsHandoffRow() throws {
-        XCTAssertNotNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date))
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(
-                    key: key, revision: UploadBackupRevision(rawValue: 5), remote: remote, kind: .uploaded,
-                    createdAt: date), trashesExcluded: true), .excludedRemoteNeedsTrash)
-        let stored = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(stored.remote, remote)
-        try withRawPendingDatabase {
-            XCTAssertEqual(sqlite3_exec($0, "DELETE FROM handoff;", nil, nil, nil), SQLITE_OK)
-        }
-
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [key])
-    }
-
-    /// The earlier upload that a later proof names goes to the trash with its own record, only for the delete that
-    /// took it. A call that changes nothing leaves no record.
-    func testTheEarlierUploadOfAnUnfinishedEditIsSentWithItsOwnRecord() throws {
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "link-earlier")
-        let deleted = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date)?.first)
-        XCTAssertNotNil(store.trashEarlierUpload(earlier, of: key, generation: deleted.generation + 1, at: date))
-        XCTAssertEqual(try ownUploadRecordCount(), 0, "a stale delete names no photo")
-
-        let trashed = try XCTUnwrap(
-            store.trashEarlierUpload(earlier, of: key, generation: deleted.generation, at: date))
-
-        XCTAssertEqual(try ownUploadRecordCount(), 1)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [trashed]), [key])
+        XCTAssertFalse(try XCTUnwrap(try pendingTables()["pending_info"]).contains { $0.first == Data(proof.utf8) })
     }
 
     private func withRawPendingDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
@@ -821,13 +499,12 @@ final class PendingBackupStoreTests: XCTestCase {
 
     func testDeleteThenRestoreRunsTheQueueSyncOfTheNewestGeneration() throws {
         let excluded = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date)
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date)
         ).first
         XCTAssertEqual(excluded?.desired, .excluded)
         XCTAssertEqual(excluded?.generation, 1)
         XCTAssertEqual(excluded?.needsQueueSync, true)
-        XCTAssertEqual(excluded?.needsRemoteTrash, false)
-        XCTAssertEqual(excluded?.listedInTrash, true)
+        XCTAssertEqual(excluded?.listedInTrash, false)
         XCTAssertEqual(store.exclusions(kind: .photoLibraryAsset, among: ["asset-1", "other"]), ["asset-1": .excluded])
 
         let included = try XCTUnwrap(store.include([key], at: date)).first
@@ -843,279 +520,66 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertEqual(store.exclusions(kind: .photoLibraryAsset, among: ["asset-1"]), [:])
     }
 
-    func testDeleteOfAnUploadedPhotoTrashesItAndShowsOnlyTheProtonTrashEntry() throws {
-        let state = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)
-        ).first
-        XCTAssertEqual(state?.needsRemoteTrash, true)
-        XCTAssertEqual(state?.listedInTrash, false, "the Proton trash represents a photo that was uploaded")
-        XCTAssertEqual(state?.remote, remote)
-
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
-        let trashed = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(trashed.remoteTrashed)
-        XCTAssertFalse(trashed.needsRemoteTrash)
-        XCTAssertEqual(trashed.desired, .excluded, "a later edit of the photo must still not upload")
-
-        let restored = try XCTUnwrap(store.include([key], at: date)).first
-        XCTAssertEqual(restored?.needsRemoteRestore, true)
-        XCTAssertTrue(store.completeEffect(.remoteRestore, for: key, generation: 2, at: date))
-        XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: 2, at: date))
-        XCTAssertNil(store.sourceState(for: key))
-    }
-
-    func testTrashThatFinishesAfterARestoreSchedulesTheRemoteRestore() throws {
-        _ = store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)
-        _ = store.include([key], at: date)
-        XCTAssertEqual(store.sourceState(for: key)?.needsRemoteRestore, false, "nothing was trashed yet")
-
-        // The trash request was already in flight and completes now.
-        XCTAssertTrue(store.completeEffect(.remoteTrash, for: key, generation: 1, at: date))
-        let state = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(state.desired, .included)
-        XCTAssertTrue(state.needsRemoteRestore, "a stale trash must never undo the newer restore")
-    }
-
-    func testRestoreThatFinishesAfterANewDeleteSchedulesTheTrashAgain() throws {
-        _ = store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)
-        _ = store.completeEffect(.remoteTrash, for: key, generation: 1, at: date)
-        _ = store.include([key], at: date)
-        let deletedAgain = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date)
-        ).first
-        XCTAssertEqual(deletedAgain?.needsRemoteTrash, false, "the photo is still in the Proton trash")
-        XCTAssertEqual(deletedAgain?.generation, 3)
-        XCTAssertNotNil(deletedAgain?.presentation, "a delete without metadata keeps the stored presentation")
-
-        // The restore request of generation 2 was in flight and completes now.
-        XCTAssertTrue(store.completeEffect(.remoteRestore, for: key, generation: 2, at: date))
-        let state = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(state.desired, .excluded)
-        XCTAssertTrue(state.needsRemoteTrash, "a stale restore must never undo the newer delete")
-    }
-
-    func testCommitThatRacesADeleteSchedulesTheTrashInTheSameTransaction() throws {
-        _ = store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date)
-        let handoff = PendingHandoff(
-            key: key,
-            revision: UploadBackupRevision(rawValue: 5),
-            remote: remote,
-            kind: .uploaded,
-            createdAt: date
-        )
-
-        XCTAssertEqual(store.recordHandoff(handoff), .excludedRemoteNeedsTrash)
-        let state = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(state.needsRemoteTrash)
-        XCTAssertEqual(state.remote, remote)
-        XCTAssertEqual(store.unacknowledgedHandoffs(), [handoff])
-    }
-
-    func testDeleteFindsACommitWhoseEventHasNotArrivedYet() throws {
-        let revision = UploadBackupRevision(rawValue: 3)
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(key: key, revision: revision, remote: remote, kind: .uploaded, createdAt: date)),
-            .recorded)
-
-        let state = try XCTUnwrap(
-            store.exclude(
-                [PendingExclusionRequest(key: key, presentation: presentation(), remote: nil, revision: revision)],
-                at: date)
-        ).first
-        XCTAssertEqual(state?.remote, remote)
-        XCTAssertEqual(state?.needsRemoteTrash, true, "the committed photo must still go to the trash")
-    }
-
-    // Mutation: prefer the durable handoff over `request.remote` in `exclude`; the earlier upload never goes to the
-    // trash.
-    func testDeleteOfAnEditTrashesTheHiddenEarlierUploadAndThenItsOwnCommit() throws {
-        let edit = UploadBackupRevision(rawValue: 4)
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "link-earlier")
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(key: key, revision: edit, remote: remote, kind: .uploaded, createdAt: date)),
-            .recorded)
-
-        // The coordinator sends the earlier upload because the event of the edit's commit has not arrived yet.
-        let state = try XCTUnwrap(
-            store.exclude(
-                [PendingExclusionRequest(key: key, presentation: presentation(), remote: earlier, revision: edit)],
-                at: date)
-        ).first
-        XCTAssertEqual(state?.remote, earlier, "the photo that the tile shows goes to the trash first")
-        XCTAssertEqual(state?.needsRemoteTrash, true)
-
-        XCTAssertTrue(
-            store.completeEffect(.remoteTrash, for: key, generation: 1, remoteLinkID: earlier.nodeID, at: date))
-        let next = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(next.remote, remote, "the committed edit follows the earlier upload to the trash")
-        XCTAssertTrue(next.needsRemoteTrash)
-    }
-
-    /// The delete of an edit could not read its handoff and named no photo. A later proof sends the earlier upload to
-    /// the trash only for that same delete while it still names no photo.
-    func testTrashOfAnEarlierUploadNeedsTheSameDeleteWithoutAPhoto() throws {
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "link-earlier")
-        let other = PhotoUID(volumeID: "vol", nodeID: "link-other")
-        let deleted = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date)?
-                .first)
-        XCTAssertNil(deleted.remote)
-
-        let stale = try XCTUnwrap(
-            store.trashEarlierUpload(earlier, of: key, generation: deleted.generation + 1, at: date))
-        XCTAssertNil(stale.remote, "another delete or a restore changed the generation")
-        XCTAssertFalse(stale.needsRemoteTrash)
-
-        let trashed = try XCTUnwrap(
-            store.trashEarlierUpload(earlier, of: key, generation: deleted.generation, at: date))
-        XCTAssertEqual(trashed.remote, earlier)
-        XCTAssertTrue(trashed.needsRemoteTrash)
-        XCTAssertFalse(trashed.listedInTrash, "the Proton trash represents the photo")
-
-        let again = try XCTUnwrap(store.trashEarlierUpload(other, of: key, generation: deleted.generation, at: date))
-        XCTAssertEqual(again.remote, earlier, "a delete that names a photo keeps it")
-
+    func testAReexclusionDuringRestoreNeverRearmsTheOldMove() throws {
+        try store.seedLegacy(key, .removed(remote), at: date)
         let included = try XCTUnwrap(store.include([key], at: date)?.first)
-        let restored = try XCTUnwrap(
-            store.trashEarlierUpload(other, of: key, generation: included.generation, at: date))
-        XCTAssertEqual(restored.desired, .included, "a restored photo never goes to the trash")
-        XCTAssertNotEqual(restored.remote, other)
-
-        let withoutPhoto = PendingSourceKey(kind: .photoLibraryAsset, identifier: "restored-without-photo")
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: withoutPhoto, presentation: nil, remote: nil)], at: date))
-        let includedWithoutPhoto = try XCTUnwrap(store.include([withoutPhoto], at: date)?.first)
-        let unchanged = try XCTUnwrap(
-            store.trashEarlierUpload(other, of: withoutPhoto, generation: includedWithoutPhoto.generation, at: date))
-        XCTAssertNil(unchanged.remote, "the same generation cannot authorize trash after a restore")
-        XCTAssertFalse(unchanged.needsRemoteTrash)
-    }
-
-    func testEarlierUploadWaitsForAnInFlightOperationEvenWithoutARemoteTarget() throws {
-        let first = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)?
-                .first)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [first]), [key])
-        let deleted = try XCTUnwrap(
-            store.exclude(
-                [PendingExclusionRequest(key: key, presentation: presentation(), remote: nil, remoteUnknown: true)],
-                at: date)?.first)
-        XCTAssertNil(deleted.remote)
-        XCTAssertFalse(deleted.needsRemoteTrash)
-        XCTAssertEqual(deleted.remoteOperation, .remoteTrash)
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier-after-operation")
-
-        let unchanged = try XCTUnwrap(
-            store.trashEarlierUpload(earlier, of: key, generation: deleted.generation, at: date))
-
-        XCTAssertNil(unchanged.remote, "an in-flight operation alone blocks a new target")
-        XCTAssertFalse(unchanged.needsRemoteTrash)
-        XCTAssertEqual(unchanged.remoteOperation, .remoteTrash)
-    }
-
-    // Mutation: drop the early return for a pending trash in `recordHandoff`; the earlier upload is never trashed.
-    // Mutation: drop the `needs_remote_trash` condition in `pruneAcknowledgedHandoffs`; the edit is never trashed.
-    func testEditThatCommitsBeforeTheEarlierTrashIsSentKeepsBothTrashesDue() throws {
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "link-earlier")
-        let edit = UploadBackupRevision(rawValue: 4)
-        _ = store.exclude(
-            [PendingExclusionRequest(key: key, presentation: presentation(), remote: earlier, revision: edit)],
-            at: date)
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(key: key, revision: edit, remote: remote, kind: .uploaded, createdAt: date)),
-            .excludedRemoteNeedsTrash)
-        let waiting = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(waiting.remote, earlier, "the trash of the earlier upload stays owed")
-        XCTAssertTrue(waiting.needsRemoteTrash)
-        XCTAssertTrue(store.acknowledgeHandoffs([(key, edit)]))
-        XCTAssertTrue(store.pruneAcknowledgedHandoffs(olderThan: date.addingTimeInterval(1)))
-
+        XCTAssertEqual(store.beginRestore(for: [included]), [key])
+        let local = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date)?.first)
+        store.close()
+        store = try XCTUnwrap(PendingBackupManifestStore(url: storeURL))
         XCTAssertTrue(
-            store.completeEffect(.remoteTrash, for: key, generation: 1, remoteLinkID: earlier.nodeID, at: date))
-        let next = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(next.remote, remote)
-        XCTAssertTrue(next.needsRemoteTrash)
-        XCTAssertFalse(next.remoteTrashed)
-
-        XCTAssertTrue(
-            store.completeEffect(.remoteTrash, for: key, generation: 1, remoteLinkID: remote.nodeID, at: date))
-        let done = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(done.remoteTrashed)
-        XCTAssertFalse(done.needsRemoteTrash)
+            store.completeEffect(
+                .remoteRestore, for: key, generation: included.generation, remoteLinkID: remote.nodeID, at: date))
+        let settled = try XCTUnwrap(store.sourceState(for: key))
+        XCTAssertEqual(settled.desired, .excluded)
+        XCTAssertEqual(settled.generation, local.generation)
+        XCTAssertEqual(settled.remote, remote)
+        XCTAssertNil(settled.remoteOperation)
+        XCTAssertFalse(settled.listedInTrash)
+        XCTAssertEqual(store.beginRestore(for: [included]), [])
     }
 
-    func testEditThatCommitsWhileItsEarlierUploadMovesToTheTrashStillGoesToTheTrash() throws {
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "link-earlier")
-        let excluded = try XCTUnwrap(
-            store.exclude(
-                [
-                    PendingExclusionRequest(
-                        key: key, presentation: presentation(), remote: earlier,
-                        revision: UploadBackupRevision(rawValue: 4))
-                ],
-                at: date)
-        )
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: excluded), [key])
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(
-                    key: key, revision: UploadBackupRevision(rawValue: 4), remote: remote, kind: .uploaded,
-                    createdAt: date)),
-            .excludedRemoteNeedsTrash)
-
-        // The trash of the earlier upload confirms after the edit committed.
-        XCTAssertTrue(
-            store.completeEffect(.remoteTrash, for: key, generation: 1, remoteLinkID: earlier.nodeID, at: date))
-        let state = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertEqual(state.remote, remote)
-        XCTAssertTrue(state.needsRemoteTrash, "the committed edit must still go to the trash")
-        XCTAssertNil(state.remoteOperation)
-        XCTAssertEqual(store.dueSourceStates(by: date).map(\.key), [key])
-    }
-
-    func testUndoDuringATrashRequestRestoresEvenAfterACrash() throws {
-        let excluded = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)
-        )
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: excluded), [key])
-
-        // Undo arrives while the trash request is on the wire; the app then ends before completion.
-        let restored = try XCTUnwrap(store.include([key], at: date)).first
-        XCTAssertEqual(restored?.needsRemoteRestore, true, "the trash may have happened, so a restore is owed")
+    func testUndoDuringAnEarlierMoveStillOwesTheRestoreAfterACrash() throws {
+        try store.seedLegacy(key, .sent(remote), at: date)
+        XCTAssertEqual(store.include([key], at: date)?.first?.needsRemoteRestore, true)
         store.close()
         store = try XCTUnwrap(PendingBackupManifestStore(url: storeURL))
         let reopened = try XCTUnwrap(store.sourceState(for: key))
-        XCTAssertTrue(reopened.needsRemoteRestore)
-        XCTAssertEqual(reopened.remoteOperation, .remoteTrash)
+        XCTAssertTrue(reopened.needsRemoteRestore, "the move may have reached the server")
+        XCTAssertEqual(reopened.remote, remote)
+        XCTAssertEqual(store.beginRestore(for: [reopened]), [key])
     }
 
-    func testDeleteDuringARestoreRequestTrashesAgain() throws {
-        _ = store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)
-        _ = store.completeEffect(.remoteTrash, for: key, generation: 1, at: date)
-        let included = try XCTUnwrap(store.include([key], at: date))
-        XCTAssertEqual(store.beginRemoteOperation(.remoteRestore, for: included), [key])
-
-        let deleted = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date)
-        ).first
-        XCTAssertEqual(deleted?.needsRemoteTrash, true, "the restore may have happened, so a trash is owed")
+    func testAnOpenReturnSurvivesAnotherExclusion() throws {
+        for work in [PendingBackupManifestStore.LegacyExclusion.removed(remote), .sent(remote)] {
+            try store.seedLegacy(key, work, at: date)
+            if case .removed = work {
+                let included = try XCTUnwrap(store.include([key], at: date))
+                XCTAssertEqual(store.beginRestore(for: included), [key])
+            }
+            XCTAssertNotNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: date))
+            let returned = try XCTUnwrap(store.include([key], at: date)?.first)
+            XCTAssertEqual(returned.remote, remote)
+            XCTAssertTrue(returned.needsRemoteRestore, "the photo can still be in Recently Deleted")
+        }
     }
 
-    func testStaleDispatchIsNeverMarkedOrSent() throws {
-        let excluded = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)
-        )
-        // Undo lands while the reconciler still looks up the photos volume.
-        _ = store.include([key], at: date)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: excluded), [])
-        XCTAssertNil(store.sourceState(for: key)?.remoteOperation)
+    func testRepeatedExclusionNeverExtendsOrRecreatesAnEarlierShortcut() throws {
+        let shortcut = try store.seedLegacy(key, .shortcut, at: date, presentation: presentation())
+        let later = date.addingTimeInterval(31 * 86400)
+        let request = PendingExclusionRequest(key: key, presentation: nil)
+        let repeated = try XCTUnwrap(store.exclude([request], at: later)?.first)
+        XCTAssertEqual(repeated.excludedAt, shortcut.excludedAt)
+        XCTAssertTrue(repeated.listedInTrash)
+        XCTAssertTrue(store.unlistFromTrash([key], at: later))
+        let excluded = try XCTUnwrap(store.exclude([request], at: later)?.first)
+        XCTAssertFalse(excluded.listedInTrash)
+        XCTAssertTrue(excluded.needsQueueSync)
     }
 
     func testDeferredEffectsBackOffAndBecomeDueAgain() throws {
-        _ = store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date)
+        _ = store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date)
         XCTAssertEqual(store.dueSourceStates(by: date).map(\.key), [key])
         XCTAssertTrue(store.deferEffects(for: key, at: date))
         XCTAssertTrue(store.dueSourceStates(by: date).isEmpty)
@@ -1124,7 +588,7 @@ final class PendingBackupStoreTests: XCTestCase {
     }
 
     func testRemovingATrashEntryKeepsTheExclusion() throws {
-        _ = store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date)
+        try store.seedLegacy(key, .shortcut, at: date, presentation: presentation())
         XCTAssertTrue(store.unlistFromTrash([key], at: date))
         let state = try XCTUnwrap(store.sourceState(for: key))
         XCTAssertFalse(state.listedInTrash)
@@ -1392,7 +856,7 @@ final class PendingBackupStoreTests: XCTestCase {
         let revision = UploadBackupRevision(rawValue: 10)
         XCTAssertTrue(store.recordUploadEvidence(key, revision: revision, at: date))
         let states = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
         store.close()
         XCTAssertFalse(store.isOperational())
         XCTAssertTrue(store.removeEvidence([(PendingSourceKey, UploadBackupRevision)]()))
@@ -1401,8 +865,8 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertEqual(store.exclusions(kind: .photoLibraryAsset, among: []), [:])
         XCTAssertEqual(store.exclude([], at: date), [])
         XCTAssertEqual(store.include([], at: date), [])
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: []), [])
-        XCTAssertEqual(store.beginRemoteOperation(.queueSync, for: states), [])
+        XCTAssertEqual(store.beginRestore(for: []), [])
+        XCTAssertNil(store.beginRestore(for: states))
         XCTAssertTrue(store.latestHandoffs(for: []).isEmpty)
         XCTAssertTrue(store.handoffs(forRemoteLinkIDs: []).isEmpty)
         XCTAssertFalse(store.recordUploadEvidence(key, revision: UploadBackupRevision(rawValue: 20), at: date))
@@ -1419,7 +883,7 @@ final class PendingBackupStoreTests: XCTestCase {
     func testANonTransientFailureStaysStickyAndRefusesFurtherWrites() throws {
         XCTAssertTrue(store.setFavoriteIntent(key, favorite: true, at: date))
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
         try withOneDeniedSourceSelect { _ = store.actions() }
         XCTAssertFalse(store.isOperational())
         let revision = UploadBackupRevision(rawValue: 10)
@@ -1434,7 +898,7 @@ final class PendingBackupStoreTests: XCTestCase {
     /// A transaction that stays open can hold half a write; the exclusion read does not answer from it (#982).
     func testAnOpenTransactionStopsTheExclusionRead() throws {
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
         let connection = try pendingConnection()
         connection.withLock {
             XCTAssertEqual(sqlite3_exec(connection.database, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
@@ -1453,7 +917,7 @@ final class PendingBackupStoreTests: XCTestCase {
         connection.withLock { _ = sqlite3_commit_hook(connection.database, { _ in 1 }, nil) }
 
         XCTAssertNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
 
         connection.withLock {
             _ = sqlite3_commit_hook(connection.database, nil, nil)
@@ -1485,12 +949,10 @@ final class PendingBackupStoreTests: XCTestCase {
 
     private let other = PendingSourceKey(kind: .photoLibraryAsset, identifier: "asset-2")
 
-    /// Excludes `key` and `other` without a remote photo, so both are listed in Recently Deleted.
-    private func excludeBoth() {
-        XCTAssertNotNil(
-            store.exclude(
-                [key, other].map { PendingExclusionRequest(key: $0, presentation: presentation(), remote: nil) },
-                at: date))
+    private func excludeBoth() throws {
+        for source in [key, other] {
+            try store.seedLegacy(source, .shortcut, at: date, presentation: presentation())
+        }
     }
 
     private func corrupt(_ column: String, of identifier: String = "asset-1") throws {
@@ -1506,7 +968,7 @@ final class PendingBackupStoreTests: XCTestCase {
     func testAnIdentifierWithARowThatCannotBeDecodedIsReportedUnreadable() throws {
         for column in ["source_kind", "desired", "remote_op"] {
             XCTAssertNotNil(
-                store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+                store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
             try corrupt(column)
             let before = try pendingTables()
 
@@ -1531,7 +993,7 @@ final class PendingBackupStoreTests: XCTestCase {
     func testExclusionsCountOnlyTheRequestedKindAndAnUnreadableRowWins() throws {
         let fileKey = PendingSourceKey(kind: .fileURL, identifier: key.identifier)
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: fileKey, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: fileKey, presentation: presentation())], at: date))
         XCTAssertEqual(store.exclusions(kind: .photoLibraryAsset, among: [key.identifier]), [:])
 
         // The unreadable kind sorts before the excluded row, by row and by key, so the read meets it first.
@@ -1540,7 +1002,7 @@ final class PendingBackupStoreTests: XCTestCase {
                 sqlite3_exec($0, "UPDATE source_state SET source_kind='a-newer-kind';", nil, nil, nil), SQLITE_OK)
         }
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
         XCTAssertEqual(
             store.exclusions(kind: .photoLibraryAsset, among: [key.identifier]), [key.identifier: .unreadable])
 
@@ -1552,9 +1014,9 @@ final class PendingBackupStoreTests: XCTestCase {
                     nil, nil), SQLITE_OK)
         }
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: fileKey, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: fileKey, presentation: presentation())], at: date))
         try withRawPendingDatabase {
             XCTAssertEqual(
                 sqlite3_exec(
@@ -1580,7 +1042,7 @@ final class PendingBackupStoreTests: XCTestCase {
     func testARowOfAnUnknownKindIsFoundInEveryGapBetweenTheKnownKinds() throws {
         for unknownKind in ["a-newer-kind", "m-newer-kind", "zz-newer-kind"] {
             XCTAssertNotNil(
-                store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+                store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
             try withRawPendingDatabase {
                 XCTAssertEqual(
                     sqlite3_exec($0, "UPDATE source_state SET source_kind='\(unknownKind)';", nil, nil, nil), SQLITE_OK)
@@ -1600,7 +1062,7 @@ final class PendingBackupStoreTests: XCTestCase {
     }
 
     func testUnlistingFromTheTrashLeavesARowThatCannotBeDecodedUnchanged() throws {
-        excludeBoth()
+        try excludeBoth()
         try corrupt("desired")
         let corrupted = try XCTUnwrap(try pendingTables()["source_state"]?.first)
 
@@ -1623,19 +1085,19 @@ final class PendingBackupStoreTests: XCTestCase {
         let before = try pendingTables()
 
         XCTAssertEqual(store.recordHandoff(handoff), .failed, "a newer handoff of this revision is not replaced")
-        XCTAssertNil(
+        let local = try XCTUnwrap(
             store.exclude(
-                [PendingExclusionRequest(key: key, presentation: nil, remote: nil, revision: revision)],
-                at: date.addingTimeInterval(1)),
-            "an exclusion cannot tell which photo the revision committed")
+                [PendingExclusionRequest(key: key, presentation: nil, revision: revision)],
+                at: date.addingTimeInterval(1))?.first)
+        XCTAssertNil(local.remote)
         XCTAssertTrue(store.pruneAcknowledgedHandoffs(olderThan: date.addingTimeInterval(3_600)))
 
-        XCTAssertEqual(try pendingTables(), before, "every row stays unchanged")
+        XCTAssertEqual(try pendingTables()["handoff"], before["handoff"], "the unreadable handoff stays intact")
         XCTAssertTrue(store.isOperational())
     }
 
     func testPruningKeepsTheHandoffsOfASourceWithARowThatCannotBeDecoded() throws {
-        excludeBoth()
+        try excludeBoth()
         for target in [key, other] {
             let revision = UploadBackupRevision(rawValue: 7)
             let handoff = PendingHandoff(
@@ -1678,34 +1140,13 @@ final class PendingBackupStoreTests: XCTestCase {
     /// changes nothing in the store (#982).
     func testAHandoffForAPhotoWithAnUnreadableRowIsRefused() throws {
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
         try corrupt("desired")
         let before = try pendingTables()
 
         let handoff = PendingHandoff(
             key: key, revision: UploadBackupRevision(rawValue: 7), remote: remote, kind: .deduplicated, createdAt: date)
         XCTAssertEqual(store.recordHandoff(handoff), .failed)
-
-        XCTAssertEqual(try pendingTables(), before, "every row stays unchanged")
-    }
-
-    func testKeepingAPhotoRefusesAHandoffThatCannotBeDecoded() throws {
-        let revision = UploadBackupRevision(rawValue: 7)
-        let excluded = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)?
-                .first)
-        let handoff = PendingHandoff(key: key, revision: revision, remote: remote, kind: .uploaded, createdAt: date)
-        XCTAssertNotEqual(store.recordHandoff(handoff), .failed)
-        try withRawPendingDatabase {
-            XCTAssertEqual(
-                sqlite3_exec($0, "UPDATE handoff SET kind='written-by-a-newer-build';", nil, nil, nil), SQLITE_OK)
-        }
-        let before = try pendingTables()
-
-        XCTAssertNil(
-            store.keepRemote(
-                remote, of: key, generation: excluded.generation, revision: revision, at: date.addingTimeInterval(2)),
-            "keeping a photo cannot tell which photo the revision committed")
 
         XCTAssertEqual(try pendingTables(), before, "every row stays unchanged")
     }
@@ -1719,7 +1160,7 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertNotNil(
             store.exclude(
                 [lastExcluded, lastUnreadable].map {
-                    PendingExclusionRequest(key: $0, presentation: presentation(), remote: nil)
+                    PendingExclusionRequest(key: $0, presentation: presentation())
                 }, at: date))
         try corrupt("desired", of: "asset-999")
 
@@ -1734,7 +1175,7 @@ final class PendingBackupStoreTests: XCTestCase {
 
     /// A failed read of a row fails the unlisting; only a row that does not decode is skipped.
     func testAFailedReadFailsTheUnlistingFromTheTrash() throws {
-        excludeBoth()
+        try excludeBoth()
         try withOneDeniedSourceSelect {
             XCTAssertFalse(store.unlistFromTrash([key, other], at: date.addingTimeInterval(5)))
         }
@@ -1744,8 +1185,8 @@ final class PendingBackupStoreTests: XCTestCase {
     /// Writers that change a row which a caller read earlier leave it as it is when it no longer decodes.
     func testAcknowledgingAndStartingRemoteWorkLeaveARowThatCannotBeDecodedUnchanged() throws {
         let revision = UploadBackupRevision(rawValue: 7)
-        let excluded = try XCTUnwrap(
-            store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date))
+        try store.seedLegacy(key, .removed(remote), at: date)
+        let included = try XCTUnwrap(store.include([key], at: date))
         XCTAssertNotEqual(
             store.recordHandoff(
                 PendingHandoff(key: key, revision: revision, remote: remote, kind: .uploaded, createdAt: date)),
@@ -1758,7 +1199,7 @@ final class PendingBackupStoreTests: XCTestCase {
         let before = try pendingTables()
 
         XCTAssertTrue(store.acknowledgeHandoffs([(key, revision)]))
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: excluded), [])
+        XCTAssertEqual(store.beginRestore(for: included), [])
 
         XCTAssertEqual(try pendingTables(), before, "every row stays unchanged")
     }
@@ -2287,13 +1728,7 @@ private final class EmptyStateStore: UploadBackupStateTestStore, @unchecked Send
 
 extension PendingBackupStoreTests {
     private func restored829State() throws -> PendingSourceState {
-        let excluded = try XCTUnwrap(
-            store.exclude(
-                [PendingExclusionRequest(key: key, presentation: presentation(), remote: remote)], at: date)?.first)
-        XCTAssertTrue(
-            store.completeEffect(
-                .remoteTrash, for: key, generation: excluded.generation,
-                remoteLinkID: remote.nodeID, at: date))
+        try store.seedLegacy(key, .removed(remote), at: date, presentation: presentation())
         return try XCTUnwrap(store.includeRestoredInProton([key], confirmedRemotes: [remote], at: date)?.first)
     }
 
@@ -2322,10 +1757,7 @@ extension PendingBackupStoreTests {
             let localURL = directory.appendingPathComponent(UUID().uuidString + ".sqlite")
             let local = try XCTUnwrap(PendingBackupManifestStore(url: localURL))
             defer { local.close() }
-            let checked = try XCTUnwrap(
-                local.exclude(
-                    [PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date)?.first)
-            XCTAssertEqual(local.beginRemoteOperation(.remoteTrash, for: [checked]), [key])
+            try local.seedLegacy(key, .sent(remote), at: date)
             let included = try XCTUnwrap(
                 local.includeRestoredInProton([key], confirmedRemotes: [remote], at: date)?.first)
             var db: OpaquePointer?
@@ -2343,12 +1775,11 @@ extension PendingBackupStoreTests {
 
 extension PendingBackupStoreTests {
     func testRestoreCompletionCannotRetireAnOwedRemoteCompensation() throws {
-        for owed in ["needs_remote_restore", "needs_remote_trash"] {
+        for owed in ["needs_remote_restore"] {
             let url = directory.appendingPathComponent(UUID().uuidString + ".sqlite")
             let local = try XCTUnwrap(PendingBackupManifestStore(url: url))
             defer { local.close() }
-            XCTAssertNotNil(
-                local.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date))
+            try local.seedLegacy(key, .removed(remote), at: date)
             let checked = try XCTUnwrap(
                 local.includeRestoredInProton([key], confirmedRemotes: [remote], at: date)?.first)
             var db: OpaquePointer?
@@ -2359,7 +1790,7 @@ extension PendingBackupStoreTests {
             XCTAssertTrue(local.finishRestoreRecheck(checked, outcome: .completed, at: date))
             let kept = try XCTUnwrap(local.sourceState(for: key), "Completion cannot delete an owed remote action")
             XCTAssertEqual(kept.remote, remote)
-            XCTAssertTrue(owed == "needs_remote_restore" ? kept.needsRemoteRestore : kept.needsRemoteTrash)
+            XCTAssertTrue(kept.needsRemoteRestore)
         }
     }
 }
@@ -2382,7 +1813,6 @@ extension PendingBackupStoreTests {
     }
 
     private func checkStandaloneWrites(under fault: PendingStoreTransactionFault?) throws {
-        let keepKey = PendingSourceKey(kind: .photoLibraryAsset, identifier: "kept")
         let writers: [(String, () throws -> Bool)] = [
             (
                 "upload evidence",
@@ -2393,19 +1823,6 @@ extension PendingBackupStoreTests {
             ),
             ("handoff pruning", { self.store.pruneAcknowledgedHandoffs(olderThan: self.date) }),
             ("effect retry", { self.store.deferEffects(for: self.key, at: self.date.addingTimeInterval(100)) }),
-            (
-                "keep remote",
-                {
-                    self.store.keepRemote(
-                        self.remote, of: keepKey, generation: 1, revision: nil, at: self.date) != nil
-                }
-            ),
-            (
-                "earlier upload trash",
-                {
-                    self.store.trashEarlierUpload(self.remote, of: self.key, generation: 1, at: self.date) != nil
-                }
-            ),
             ("favorite intent", { self.store.setFavoriteIntent(self.key, favorite: false, at: self.date) }),
             ("album intent", { self.store.addAlbumIntent(self.key, albumID: "album", at: self.date) }),
             (
@@ -2436,9 +1853,7 @@ extension PendingBackupStoreTests {
             store = try XCTUnwrap(PendingBackupManifestStore(url: storeURL))
             XCTAssertTrue(store.recordUploadEvidence(key, revision: UploadBackupRevision(rawValue: 1), at: date))
             XCTAssertNotNil(
-                store.exclude([PendingExclusionRequest(key: key, presentation: presentation(), remote: nil)], at: date))
-            XCTAssertNotNil(
-                store.exclude([PendingExclusionRequest(key: keepKey, presentation: nil, remote: remote)], at: date))
+                store.exclude([PendingExclusionRequest(key: key, presentation: presentation())], at: date))
             XCTAssertTrue(store.setFavoriteIntent(key, favorite: true, at: date))
             let oldKey = PendingSourceKey(kind: .photoLibraryAsset, identifier: "prunable")
             let oldRevision = UploadBackupRevision(rawValue: 1)

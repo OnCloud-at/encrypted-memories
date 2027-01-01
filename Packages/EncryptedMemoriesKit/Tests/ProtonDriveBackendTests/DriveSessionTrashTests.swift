@@ -192,7 +192,7 @@ private func linkIDs(inBodyOf request: StubURLProtocol.Recorded) throws -> [Stri
 extension DriveSessionStubSuite {
     /// These tests are serialized because the URLProtocol stub's route table is process-global.
     @Suite struct DriveSessionTrashTests {
-        @Test func pendingTrashSettlesForeignPhotosAndRetriesOnlyUnansweredOwnPhotos() async throws {
+        @Test func pendingRestoreSettlesForeignPhotosAndNeverMovesAnyPhoto() async throws {
             let main = PhotoUID(volumeID: "own-volume", nodeID: "main")
             let unanswered = PhotoUID(volumeID: "", nodeID: "late")
             let foreign = PhotoUID(volumeID: "other", nodeID: unanswered.nodeID)
@@ -200,41 +200,37 @@ extension DriveSessionStubSuite {
             let unknown = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
             defer { unknown.close() }
             StubURLProtocol.route("GET /drive/shares", status: 403, json: #"{"Code":403}"#)
-            #expect(await unknown.effects.trash(batch) == .refused(batch))
+            #expect(await unknown.effects.restore(batch) == .retrying(batch))
             StubURLProtocol.route(
                 "GET /drive/shares",
                 json: #"{"Code":1000,"Shares":[{"ShareID":"share","VolumeID":"","LinkID":"root","State":1}]}"#)
-            #expect(await unknown.effects.trash(batch) == .refused(batch))
+            #expect(await unknown.effects.restore(batch) == .retrying(batch))
             await #expect(throws: DriveBridgeError.self) { try await unknown.bridge.trash([unanswered]) }
             #expect(!StubURLProtocol.requests().contains { $0.path.contains("trash_multiple") })
 
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
             defer { fixture.close() }
-            StubURLProtocol.route(
-                "POST /drive/v2/volumes/own-volume/trash_multiple",
-                json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
-            #expect(await fixture.effects.trash([foreign]) == .done)
-            #expect(await fixture.effects.trash(batch) == .retrying([unanswered]))
-            let posts = StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }
-            #expect(try posts.map(linkIDs(inBodyOf:)) == [["main", "late"]])
+            #expect(await fixture.effects.restore([foreign]) == .done)
             #expect(await fixture.effects.restore([main, foreign]) == .done)
             #expect(try fixture.restoredLinkIDs() == [["main"], ["frame"]])
+            #expect(!StubURLProtocol.requests().contains { $0.path.contains("trash_multiple") })
 
             let route = "POST /drive/v2/volumes/own-volume/trash_multiple"
             for code in [URLError.Code.dataNotAllowed, .internationalRoamingOff, .notConnectedToInternet] {
                 StubURLProtocol.fail(route, code: code.rawValue)
-                #expect(await fixture.effects.trash([main]) == .refused([main]))
+                await #expect(throws: URLError.self) { try await fixture.bridge.trash([main]) }
             }
-            await #expect(throws: URLError.self) { try await fixture.bridge.trash([main]) }
             await #expect(throws: ConnectionLossWait.WriteFailure.self) {
-                try await fixture.bridge.trashSeries([main]) {}
+                try await makeSession().trash(volumeID: main.volumeID, linkIDs: [main.nodeID], requiresFreshProof: true)
+                { _ in }
             }
             // A refusal before URLSession created a task has no start metrics.
             await #expect(throws: URLError.self) {
-                try await fixture.bridge.trashSeries([main]) { throw URLError(.notConnectedToInternet) }
+                try await makeSession().trash(volumeID: main.volumeID, linkIDs: [main.nodeID], requiresFreshProof: true)
+                { _ in throw URLError(.notConnectedToInternet) }
             }
             StubURLProtocol.fail(route, code: NSURLErrorNetworkConnectionLost)
-            #expect(await fixture.effects.trash([main]) == .retrying([main]))
+            await #expect(throws: URLError.self) { try await fixture.bridge.trash([main]) }
         }
 
         @Test func trashPostsLinkIDsToV2VolumeTrashMultiple() async throws {
@@ -398,7 +394,6 @@ extension DriveSessionStubSuite {
             #expect(batch == PendingBatchEffectResult(retry: [unanswered]))
             #expect(allRefused == .permanentFailure)
             #expect(transport == .retrying([answered, refused]))
-            #expect(transport.notApplied.isEmpty)
             for code in [
                 URLError.Code.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
                 .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff,
@@ -415,7 +410,6 @@ extension DriveSessionStubSuite {
             ] {
                 let unsent = await ProtonPendingRemoteEffects.runBatch([answered, refused]) { throw error }
                 #expect(unsent.retry == transport.retry)
-                #expect(unsent.notApplied == transport.retry)
             }
         }
 
@@ -752,7 +746,7 @@ extension DriveSessionStubSuite {
                 links["roleless"]
                     == .init(
                         isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: false),
-                "an explicit state without role data is the pattern that #988 counts as kept")
+                "an explicit state alone cannot establish the photo’s role")
         }
 
         /// Only an explicit State 0 marks an unfinished upload; an omitted State never does (#1631).
@@ -1024,11 +1018,7 @@ extension DriveSessionStubSuite {
 }
 
 extension DriveSessionStubSuite {
-    /// "Keep only favorites" ends with a notice that names the series members that stay in the library
-    /// without a reported role (#988). That count stands on `memberRoles`, so a cut-short server answer
-    /// that holds a member's State but not its role record must not feed it: the server can hide the photo
-    /// behind its trashed main photo, and the notice would promise grid visibility the photo does not have.
-    /// The bridge read therefore demands a complete answer, like the dedupe reads that protect backups.
+    /// A partial answer cannot prove the kind of a saved copy or the source of its albums.
     @Suite struct DriveSessionSeriesMemberRoleTests {
         @Test func memberRolesThrowsWhenTheAnswerIsCutShort() async throws {
             StubURLProtocol.reset()
@@ -1060,7 +1050,7 @@ extension DriveSessionStubSuite {
                 ) {
                     _ = try await bridge.memberRoles(of: [PhotoUID(volumeID: "own-volume", nodeID: "m2")])
                 }
-                // Nothing may follow the refused read: no favorite tag write, no trash move.
+                // A failed role read cannot authorize a favorite or album write.
                 // (Recorded.path keeps the query; the share listing carries ShareType.)
                 #expect(
                     StubURLProtocol.requests().allSatisfy {

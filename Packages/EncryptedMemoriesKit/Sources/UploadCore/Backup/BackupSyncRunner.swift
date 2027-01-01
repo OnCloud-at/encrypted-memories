@@ -2038,8 +2038,7 @@ public actor BackupSyncRunner {
         }
         if let editReplacement, let primaryUID {
             do {
-                // Before the trash: forgetting too early costs one extra duplicate check, forgetting too late lets a
-                // crash leave an undone edit counted as backed up.
+                // An undo must check the actual backup again, even if the app stops during settlement.
                 if replacesEarlierUpload {
                     try await preflight.forgetEarlierStates(of: resolved.candidate.snapshot)
                     guard queue.removeSettledRevisions(of: entry.source, except: entry.revision) else {
@@ -2053,11 +2052,8 @@ public actor BackupSyncRunner {
                     with: primaryUID,
                     edited: Self.isEdited(resolved),
                     holdsOriginal: Self.holdsOriginal(resolved),
-                    externalIdentifier: resolved.descriptor.externalIdentifier,
-                    localEditTime: resolved.photoLibraryEditTime,
-                    localCreationDate: resolved.descriptor.photoLibraryCreationDate,
-                    externalIdentifierIsUnique: resolved.descriptor.externalIdentifierIsUnique,
-                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex
+                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex,
+                    companions: resolved.secondaries.map(\.descriptor.source)
                 )
                 SupportEventTrail.shared.record(
                     Self.supportEventKind(of: outcome), subject: entry.source.identifier)
@@ -2065,7 +2061,7 @@ public actor BackupSyncRunner {
                 case .replaced(let retiredAny):
                     if retiredAny { await identityResolver.invalidateCachedRemoteState() }
                 case .waiting:
-                    // Some earlier mains may have retired while another still protects an original resource.
+                    // A missing original or companion still prevents backup completion.
                     await identityResolver.invalidateCachedRemoteState()
                     try await preflight.markPending(resolved.candidate.snapshot)
                     // The key, not a sentence: a new language or new copy keeps the same count.

@@ -110,7 +110,6 @@ import XCTest
                 XCTAssertEqual(try fixture.queue.entry(for: fixture.source, revision: fixture.revision), queue)
                 XCTAssertEqual(fixture.resolver.readCount, reads)
                 XCTAssertEqual(fixture.server.uploadRequestCount, uploads)
-                XCTAssertEqual(fixture.remote.trashes, 0)
                 XCTAssertEqual(fixture.remote.compensations, 0)
                 XCTAssertEqual(fixture.server.links.first { $0.uid == main }?.state, .active)
             }
@@ -120,9 +119,7 @@ import XCTest
             try await withFixture(.photo) { fixture in
                 let main = try await fixture.backUp()
                 try fixture.exclude(main, awaitingTrash: true)
-                await fixture.remote.trashGate.hold()
-                try await fixture.startSession(main, waitForExcluded: false)
-                await assertRestoreEventually { fixture.remote.trashEntered }
+                try await fixture.startSession(main)
                 let marked = fixture.pending.sourceStates().filter { $0.remoteOperation == .remoteTrash }
                 XCTAssertEqual(marked.map(\.key), [fixture.key])
                 XCTAssertEqual(marked.first?.remote, main)
@@ -134,9 +131,9 @@ import XCTest
                 let restored = try XCTUnwrap(fixture.pending.sourceState(for: fixture.key))
                 XCTAssertEqual(restored.desired, .included)
                 XCTAssertTrue(restored.needsQueueSync, "The held trash cannot count as a completed Restore")
-                await fixture.remote.trashGate.release()
-
-                await assertRestoreEventually { fixture.remote.trashes == 1 && fixture.remote.compensations == 1 }
+                // Delivery by the earlier client after the confirmed Restore, before our next activity read.
+                fixture.server.personTrash(main)
+                try await fixture.runRestoreRechecks { fixture.remote.compensations == 1 }
                 XCTAssertEqual(fixture.server.links.first { $0.uid == main }?.state, .active)
                 XCTAssertTrue(try XCTUnwrap(fixture.pending.sourceState(for: fixture.key)).needsQueueSync)
                 XCTAssertEqual(fixture.server.uploadRequestCount, uploads)
@@ -147,8 +144,10 @@ import XCTest
                 }
                 await fixture.drain()
                 XCTAssertEqual(fixture.resolver.readCount, reads + 1)
-                // The trash check uses the first recheck. Admission after compensation uses the second one.
-                // Those sleeps park on the fake clock, so drive fake time past each registered recheck date.
+                // The Restore, the late move and its compensation used the three checks of this launch. The next
+                // launch checks the finished backup and ends the duty.
+                await fixture.session.close()
+                try await fixture.startSession(main, waitForExcluded: false)
                 try await fixture.runRestoreRechecks {
                     fixture.pending.sourceStateRead(for: fixture.key) == .readable(nil)
                 }
@@ -224,21 +223,6 @@ import XCTest
             func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
                 lock.withLock { reads += 1 }
                 return resource
-            }
-        }
-
-        private actor TrashGate {
-            private var held = false
-            private var continuation: CheckedContinuation<Void, Never>?
-            func hold() { held = true }
-            func wait() async {
-                guard held else { return }
-                await withCheckedContinuation { continuation = $0 }
-            }
-            func release() {
-                held = false
-                continuation?.resume()
-                continuation = nil
             }
         }
 
@@ -324,29 +308,15 @@ import XCTest
 
         private final class Remote: PendingRemoteEffects, @unchecked Sendable {
             let server: EditScenarioServer
-            let trashGate = TrashGate()
             private let lock = NSLock()
-            private var entered = false
-            private var trashCount = 0
             private var compensationCount = 0
             private var personCount = 0
-            var trashEntered: Bool { lock.withLock { entered } }
-            var trashes: Int { lock.withLock { trashCount } }
             var compensations: Int { lock.withLock { compensationCount } }
             var personRestores: Int { lock.withLock { personCount } }
             init(_ server: EditScenarioServer) { self.server = server }
             func personRestore(_ uids: [PhotoUID]) async throws {
                 lock.withLock { personCount += 1 }
                 try await server.restoreDuplicates(uids)
-            }
-            func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-                lock.withLock { entered = true }
-                await trashGate.wait()
-                do {
-                    try await server.trashDuplicates(uids)
-                    lock.withLock { trashCount += 1 }
-                    return .done
-                } catch { return .init(retry: Set(uids)) }
             }
             func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
                 lock.withLock { compensationCount += 1 }
@@ -404,7 +374,7 @@ import XCTest
                     let journal = try XCTUnwrap(EditReplacementJournalFileStore.shared(accountDataDirectory: directory))
                     let pipeline = UploadDedupePipeline(store: identities, checker: server, replacementJournal: journal)
                     let replacement = EditedPhotoReplacement(
-                        remote: server, albums: server, relations: server, identities: identities, journal: journal)
+                        remote: server, relations: server, identities: identities, journal: journal)
                     var configuration = PhotoLibraryBackupController.Configuration(
                         accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults)
                     configuration.currentAccessState = { .full }
@@ -490,26 +460,15 @@ import XCTest
             }
 
             func exclude(_ main: PhotoUID, awaitingTrash: Bool = false) throws {
-                let excluded = try XCTUnwrap(
-                    pending.exclude(
-                        [
-                            .init(
-                                key: key,
-                                presentation: .init(
-                                    captureTime: Date(), mediaType: resolver.resource.mediaType,
-                                    displayName: "Restore acceptance"), remote: main, revision: revision)
-                        ], at: Date())?.first)
+                let info = PendingPresentationMetadata(
+                    captureTime: Date(), mediaType: resolver.resource.mediaType, displayName: "Restore acceptance")
+                try pending.seedLegacy(
+                    key, awaitingTrash ? .sent(main) : .removed(main), at: clock.now, presentation: info, queue: false)
                 server.personTrash(main)
-                XCTAssertTrue(pending.completeEffect(.queueSync, for: key, generation: excluded.generation, at: Date()))
-                // The session marks the first request before it enters the held remote call.
-                if !awaitingTrash {
-                    XCTAssertEqual(pending.beginRemoteOperation(.remoteTrash, for: [excluded]), [key])
-                    XCTAssertTrue(
-                        pending.completeEffect(
-                            .remoteTrash, for: key, generation: excluded.generation, remoteLinkID: main.nodeID,
-                            at: Date()))
+                if awaitingTrash {
+                    // Simulate a lost response before the previous build was closed.
+                    XCTAssertTrue(pending.deferEffects(for: key, at: clock.now))
                 }
-                XCTAssertTrue(pending.unlistFromTrash([key], at: Date()))
             }
 
             func startSession(
@@ -578,7 +537,10 @@ import XCTest
                         try await Task.sleep(for: .milliseconds(50))
                     }
                 }
-                XCTAssertTrue(predicate(), "Driving the Restore recheck ladder must reach the expected source state")
+                XCTAssertTrue(
+                    predicate(),
+                    "Driving the Restore recheck ladder must reach the expected source state"
+                )
             }
 
             func execute(_ sql: String) throws {
@@ -611,7 +573,6 @@ import XCTest
             }
 
             func close() async {
-                await remote.trashGate.release()
                 clockGate.release()
                 await session?.close()
                 await runner.stop()

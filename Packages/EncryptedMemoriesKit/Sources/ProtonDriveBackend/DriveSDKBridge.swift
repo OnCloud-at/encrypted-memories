@@ -3000,30 +3000,20 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try await moveToTrash(uids, byPerson: true)
     }
 
-    /// Pending deletions need the transport's proof when a request never started.
-    func trashPending(_ uids: [PhotoUID]) async throws {
-        try await moveToTrash(uids, byPerson: true) { _ in try Task.checkCancellation() }
-    }
-
-    /// The backup moves the photos that an edit replaced to the trash. This is no deletion by the person.
-    /// Only an edit replacement of the backup trashes a replaced photo.
+    /// Revert to Original moves the edit after verifying the standalone original.
     func trashReplaced(_ uids: [PhotoUID]) async throws {
         try await requestGovernor.causes.run(.backup) { try await moveToTrash(uids) }
     }
 
-    private func moveToTrash(
-        _ uids: [PhotoUID], byPerson: Bool = false, beforeSend: (@Sendable ([String]) throws -> Void)? = nil
-    ) async throws {
+    private func moveToTrash(_ uids: [PhotoUID], byPerson: Bool = false) async throws {
         try await withOpenSession(cause: .trashWrite) { bridge in
             try await bridge.seriesRestoreReplay.exclusive {
-                try await bridge.moveToTrashImpl(uids, byPerson: byPerson, beforeSend: beforeSend)
+                try await bridge.moveToTrashImpl(uids, byPerson: byPerson)
             }
         }
     }
 
-    private func moveToTrashImpl(
-        _ uids: [PhotoUID], byPerson: Bool, beforeSend: (@Sendable ([String]) throws -> Void)?
-    ) async throws {
+    private func moveToTrashImpl(_ uids: [PhotoUID], byPerson: Bool) async throws {
         let root = try await resolvePhotosRoot()
         guard !root.volumeID.isEmpty, uids.allSatisfy({ $0.volumeID == root.volumeID }) else {
             throw DriveBridgeError.noPhotosShare
@@ -3034,8 +3024,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         var failure: DriveBatchActionError?
         do {
             try await driveSession.trash(
-                volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), requiresFreshProof: !byPerson,
-                beforeSend: beforeSend)
+                volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), requiresFreshProof: !byPerson)
         } catch let error as DriveBatchActionError {
             failure = error
         }
@@ -4049,8 +4038,6 @@ extension DriveSDKBridge: PhotoTagAdding {
     }
 }
 
-extension DriveSDKBridge: EditReplacementRemote {}
-
 extension DriveSDKBridge: EditedOriginalRevertRemote {
     /// The hidden original is read like a series member: the same node read supplies the metadata that the restored
     /// copy keeps, and the copy drops the sections that describe the edited photo.
@@ -4171,11 +4158,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
         }
     }
 
-    /// The roles of the series members. "Keep only favorites" names the members that stay in the library
-    /// without a reported role in its completion notice, so this read must not stand on a cut-short answer:
-    /// the server can hide a photo behind its trashed main photo, and the notice would promise grid
-    /// visibility the photo does not have. A cut-short answer therefore throws before anything is trashed,
-    /// like the dedupe reads that protect backups. Nil for a member means the server no longer knows it.
+    /// Use a complete role read to identify the album and favorite source of each selected photo.
     func memberRoles(of uids: [PhotoUID]) async throws -> [PhotoUID: RemoteLinkVisibility] {
         guard !uids.isEmpty else { return [:] }
         return try await withOpenSession(cause: .series) { bridge in
@@ -4202,23 +4185,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
         try await requestGovernor.causes.run(.carryOver) { try await setFavorites(uids, true) }
     }
 
-    /// The series dissolution moves the main photos of a dissolved series to the trash; their related photos follow them.
-    /// This is no deletion by the person.
-    func trashSeries(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void) async throws {
-        try await requestGovernor.causes.run(.series) {
-            try await moveToTrash(uids) { _ in
-                try Task.checkCancellation()
-                try beforeSend()
-            }
-        }
-        try await withOpenSession(cause: .local) { bridge in
-            // The cached bursts listing still names the trashed series; the next lookup must read it again.
-            bridge.burstCatalogEntries = nil
-            bridge.burstCatalogLookup = [:]
-        }
-    }
-
-    /// The dissolution of this account's series. It shares the duplicate service with uploads, so both see
+    /// The service for saving burst favorites shares the duplicate service with uploads, so both see
     /// one remote content index. Nil when the upload manifest is unavailable, as uploads are then disabled.
     nonisolated func makeSeriesDissolution(
         duplicateChecker: (any UploadDuplicateChecking)?,
@@ -4240,8 +4207,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
         )
     }
 
-    /// The revert to original of this account's edited photos. It shares the duplicate service with uploads, like the
-    /// series dissolution. Nil when the upload manifest is unavailable, as uploads are then disabled.
+    /// Revert to Original shares the upload duplicate service with burst favorites.
     nonisolated func makeEditedOriginalRevert(
         duplicateChecker: (any UploadDuplicateChecking)?,
         albums: any SeriesAlbumCarryOver

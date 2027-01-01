@@ -31,8 +31,7 @@ enum ProtonRequestCause: String, CaseIterable, Sendable {
     case albums
     case librarySave = "library.save"
     case tags
-    /// Shared reads and favorite writes that keep a photo's albums and favorite state when another copy replaces
-    /// it: series dissolution, duplicate merge and edit replacement all use them.
+    /// Album and favorite transfers for burst copies, duplicate merges and Revert to Original.
     case carryOver = "carryover"
     case photosRoot = "photos.root"
     /// The one-time read of the file names that search matches.

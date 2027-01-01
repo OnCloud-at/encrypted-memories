@@ -3,13 +3,7 @@ import PhotosCore
 
 extension UploadDuplicateChecking {
     func isStandaloneMain(_ linkID: String) async throws -> Bool {
-        try await standaloneCopies(among: [linkID]).contains(linkID)
-    }
-
-    /// An active link can be a hidden file of another photo. Only a stated main role proves a standalone copy.
-    func standaloneCopies(among links: Set<String>) async throws -> Set<String> {
-        let visibility = try await linkVisibility(of: links.sorted())
-        return links.filter { visibility[$0]?.rootCopyAnswer == .activeMain }
+        try await linkVisibility(of: [linkID])[linkID]?.rootCopyAnswer == .activeMain
     }
 }
 
@@ -23,9 +17,8 @@ public enum RelatedPhotoCopyError: Error, Equatable {
 
 /// Downloads a source file and makes it a standalone photo under the copy rule that ignores the source compound.
 ///
-/// The upload dedupe rule would see the source itself as an active duplicate and link the copy to a photo that is
-/// about to leave the library. `RelatedPhotoCopyPolicy.decide` decides adoption or upload instead. Every identity
-/// read and the upload happen here, so the series dissolution and the revert to original share one path.
+/// The upload dedupe rule could link the copy to its own source. `RelatedPhotoCopyPolicy.decide` decides adoption or upload instead. Every identity
+/// read and the upload happen here for both burst favorites and Revert to Original.
 public struct RelatedPhotoCopier: Sendable {
     private let uploader: any PhotoUploading
     private let duplicateChecker: any UploadDuplicateChecking
@@ -58,7 +51,7 @@ public struct RelatedPhotoCopier: Sendable {
         extraMetadata: [PhotoUploadAdditionalMetadata],
         sourceLinkID: String,
         compoundLinkIDs: Set<String>,
-        canAdopt: @Sendable (PhotoUID) async throws -> Bool = { _ in true },
+        canAdopt: (@Sendable (PhotoUID) async throws -> Bool)? = nil,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> PhotoUID {
         let workDirectory = tempDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -73,21 +66,33 @@ public struct RelatedPhotoCopier: Sendable {
         let contentHash = try await duplicateChecker.contentHash(
             forSHA1Hex: UploadContentSHA1.hexString(digest: sha1Digest))
         let items = try await duplicateChecker.findDuplicates(nameHashes: [nameHash])
-        var excluded = compoundLinkIDs
-        func decide() -> RelatedPhotoCopyPolicy.Decision {
-            RelatedPhotoCopyPolicy.decide(
-                nameHash: nameHash, contentHash: contentHash, remoteItems: items, sourceLinkID: sourceLinkID,
-                compoundLinkIDs: excluded, currentClientUID: currentClientUID)
-        }
-        var decision = decide()
-        while case .adopt(let link) = decision {
-            guard try await duplicateChecker.isStandaloneMain(link) else {
-                throw UploadError.internalFailure(.copyRoleUnavailable)
+        let excluded = compoundLinkIDs.union([sourceLinkID])
+        let matches = RelatedPhotoCopyPolicy.matches(
+            in: items, nameHash: nameHash, contentHash: contentHash, excluding: excluded)
+        // A burst can match other frames and other bursts before an independent photo. Read their roles once.
+        let roles =
+            canAdopt == nil && !matches.isEmpty
+            ? try await duplicateChecker.linkVisibility(batching: matches, requiresCompleteResponse: true) : [:]
+        let mains = matches.filter { roles[$0]?.rootCopyAnswer == .activeMain }
+        let tags = mains.isEmpty ? [:] : try await duplicateChecker.reviewTags(ofMainLinks: mains)
+        var adopted: String?
+        for link in matches where adopted == nil {
+            try Task.checkCancellation()
+            if let canAdopt {
+                guard try await duplicateChecker.isStandaloneMain(link) else {
+                    throw UploadError.internalFailure(.copyRoleUnavailable)
+                }
+                if try await canAdopt(PhotoUID(volumeID: sourceUID.volumeID, nodeID: link)) { adopted = link }
+            } else {
+                let standing = RelatedPhotoCopyPolicy.standing(of: link, role: roles[link], tags: tags?[link])
+                if standing == .independent { adopted = link }
+                guard standing == .independent || standing == .dependent else {
+                    throw UploadError.internalFailure(.copyRoleUnavailable)
+                }
             }
-            if try await canAdopt(PhotoUID(volumeID: sourceUID.volumeID, nodeID: link)) { break }
-            excluded.insert(link)
-            decision = decide()
         }
+        let decision = RelatedPhotoCopyPolicy.decide(
+            adopting: adopted, in: items, nameHash: nameHash, excluding: excluded, currentClientUID: currentClientUID)
         switch decision {
         case .adopt(let remoteLinkID):
             return PhotoUID(volumeID: sourceUID.volumeID, nodeID: remoteLinkID)

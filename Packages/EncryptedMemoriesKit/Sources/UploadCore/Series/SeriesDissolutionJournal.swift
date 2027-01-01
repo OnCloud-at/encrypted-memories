@@ -1,17 +1,12 @@
 import Foundation
 import PhotosCore
 
-/// Durable record of one "Keep Only Favorites" operation on a series (burst).
-///
-/// Proton Drive cannot detach a related photo from its main photo. The operation therefore copies every
-/// kept favorite into a new standalone photo and then moves the whole series to the trash. The journal is
-/// written before each remote step, so a crash at any point resumes without a duplicate copy and never
-/// trashes the series before every favorite exists as a standalone photo.
+/// Durable progress of one burst selection. A confirmed copy can be reused after a restart.
 public struct SeriesDissolutionJournal: Codable, Sendable, Equatable {
     public enum Phase: String, Codable, Sendable {
         /// At least one favorite may still lack its standalone copy. The series is untouched.
         case copyingFavorites
-        /// Every favorite has a confirmed standalone copy. The series may move to the trash.
+        /// A previous version intended to move the series. Only its local record can be removed.
         case trashingSeries
     }
 
@@ -48,7 +43,7 @@ public struct SeriesDissolutionJournal: Codable, Sendable, Equatable {
     }
 
     public let seriesMainUID: PhotoUID
-    /// Every photo of the series, the main photo included. All of them move to the trash together.
+    /// Known members, including the main photo. None of them can be the standalone copy.
     /// A retry or a server read can add a member that the caller did not know.
     public var seriesUIDs: [PhotoUID]
     public var favorites: [Favorite]
@@ -75,8 +70,7 @@ public protocol SeriesDissolutionJournalStore: Sendable {
     func journal(forSeries mainUID: PhotoUID) throws -> SeriesDissolutionJournal?
     func save(_ journal: SeriesDissolutionJournal) throws
     func remove(forSeries mainUID: PhotoUID) throws
-    /// Operations that a crash or an error interrupted. After account activation the host resumes only those
-    /// in the trash step; one that still copies favorites waits for the user.
+    /// The host discards only obsolete moves at activation. A copy waits for a new selection.
     func pendingJournals() throws -> [SeriesDissolutionJournal]
 }
 

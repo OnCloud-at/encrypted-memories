@@ -278,7 +278,7 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
         XCTAssertNotNil(
             exclusions.exclude(
                 [excluded, held].map {
-                    PendingExclusionRequest(key: PendingSourceKey($0), presentation: nil, remote: nil)
+                    PendingExclusionRequest(key: PendingSourceKey($0), presentation: nil)
                 }, at: Date()))
         try withSQLiteDatabase(at: pendingURL) {
             let sql = "UPDATE source_state SET desired='written-by-a-newer-build' WHERE source_id='held';"
@@ -290,7 +290,7 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
             guard entry.source == late else { return }
             XCTAssertNotNil(
                 exclusions.exclude(
-                    [PendingExclusionRequest(key: PendingSourceKey(late), presentation: nil, remote: nil)], at: Date()))
+                    [PendingExclusionRequest(key: PendingSourceKey(late), presentation: nil)], at: Date()))
         }
         let executor = PhotoAlbumBackupExecutor(
             accountDataDirectory: tempDir.appendingPathComponent("album-route", isDirectory: true),

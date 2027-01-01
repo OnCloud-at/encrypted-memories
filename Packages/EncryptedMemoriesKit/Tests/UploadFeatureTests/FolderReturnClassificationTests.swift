@@ -191,12 +191,7 @@ import UploadCore
                 PendingHandoff(
                     key: key, revision: .init(rawValue: 1), remote: remote, kind: .uploaded,
                     createdAt: date)) == .recorded)
-        let excluded = try #require(
-            fixture.store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: remote)], at: date))
-        for state in excluded {
-            #expect(
-                fixture.store.completeEffect(.remoteTrash, for: state.key, generation: state.generation, at: date))
-        }
+        try fixture.store.seedLegacy(key, .removed(remote), at: date)
 
         // The session without a folder source runs the same recheck for the file row, and the
         // fail-closed answer keeps the duty: the row stays owed, never settled as done.
@@ -493,7 +488,7 @@ private struct ReturnFixture {
                     .init(
                         key: key,
                         presentation: .init(captureTime: date, mediaType: "image/heic", displayName: displayName),
-                        remote: nil, revision: .init(rawValue: 1))
+                        revision: .init(rawValue: 1))
                 ], at: date))
         for state in excluded {
             #expect(store.completeEffect(.queueSync, for: state.key, generation: state.generation, at: date))

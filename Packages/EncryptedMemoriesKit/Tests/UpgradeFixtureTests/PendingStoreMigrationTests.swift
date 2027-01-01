@@ -134,19 +134,11 @@ import XCTest
                 let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: "released-asset")
                 let old = try XCTUnwrap(reopened.sourceState(for: key))
                 XCTAssertEqual(old.remoteOperation, .remoteTrash)
-                let second = PhotoUID(volumeID: "photos", nodeID: "newer-main")
                 XCTAssertNotNil(
-                    reopened.exclude(
-                        [PendingExclusionRequest(key: key, presentation: nil, remote: second)], at: old.updatedAt))
-                XCTAssertNotEqual(
-                    reopened.completeEffectResult(
-                        .remoteTrash, for: key, generation: old.generation, remoteLinkID: "released-main",
-                        at: old.updatedAt),
-                    .failed)
-                let current = try XCTUnwrap(reopened.sourceState(for: key))
-                XCTAssertNil(current.remoteOperation, "legacy unknown ownership keeps the previous contract")
-                XCTAssertEqual(current.remote, second)
-                XCTAssertTrue(current.needsRemoteTrash)
+                    reopened.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: old.updatedAt))
+                let current = try XCTUnwrap(reopened.include([key], at: old.updatedAt)?.first)
+                XCTAssertEqual(current.remote, old.remote)
+                XCTAssertTrue(current.needsRemoteRestore, "the released move may have reached the server")
             }
         }
 

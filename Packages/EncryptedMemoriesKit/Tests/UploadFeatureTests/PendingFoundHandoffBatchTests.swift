@@ -47,7 +47,7 @@ final class PendingFoundHandoffBatchTests: XCTestCase {
     }
 
     private func exclude(_ id: String) {
-        let request = PendingExclusionRequest(key: key(id), presentation: nil, remote: nil)
+        let request = PendingExclusionRequest(key: key(id), presentation: nil)
         XCTAssertNotNil(store.exclude([request], at: date))
     }
 
@@ -109,8 +109,8 @@ final class PendingFoundHandoffBatchTests: XCTestCase {
             events,
             [
                 .handoffs([
-                    PendingRecordedHandoff(handoff: handoff("first"), outcome: .recorded),
-                    PendingRecordedHandoff(handoff: handoff("last"), outcome: .recorded),
+                    handoff("first"),
+                    handoff("last"),
                 ])
             ])
         XCTAssertEqual(recorder.recordedHandoffs, 2)
@@ -144,8 +144,8 @@ final class PendingFoundHandoffBatchTests: XCTestCase {
             events,
             [
                 .handoffs([
-                    PendingRecordedHandoff(handoff: mine, outcome: .recorded),
-                    PendingRecordedHandoff(handoff: theirs, outcome: .recorded),
+                    mine,
+                    theirs,
                 ])
             ], "the event carries the stored time of the upload and the kind of each photo")
         XCTAssertEqual(stored("mine"), .readable(mine))
@@ -170,6 +170,6 @@ final class PendingFoundHandoffBatchTests: XCTestCase {
 
         XCTAssertEqual(outcomes, [.failed, .recorded])
         XCTAssertEqual(
-            events, [.handoffs([PendingRecordedHandoff(handoff: handoff("theirs"), outcome: .recorded)])])
+            events, [.handoffs([handoff("theirs")])])
     }
 }

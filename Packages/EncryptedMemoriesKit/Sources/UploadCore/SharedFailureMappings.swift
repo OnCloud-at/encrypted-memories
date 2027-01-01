@@ -68,7 +68,7 @@ extension SeriesDissolutionError: FailureClassifiable {
         switch self {
         case .invalidSelection: .userDecision
         case .libraryUnavailable: .localState
-        case .notOwnLibrary, .alreadyRunning, .blockedByForeignDraft, .copyNotConfirmed, .trashNotConfirmed: .unknown
+        case .notOwnLibrary, .alreadyRunning, .blockedByForeignDraft, .copyNotConfirmed: .unknown
         }
     }
 }

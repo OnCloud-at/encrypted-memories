@@ -2991,7 +2991,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         let harness = try makeReplacementHarness()
         let first = await backUpUneditedLivePhoto(harness)
         let id = first.source.identifier
-        // The person edits the photo, and the edit with its video replaces the first upload.
+        // The person edits the photo, and the edit keeps its own copy of the video.
         hasher.contentSeeds[id] = "rotated"
         harness.remote.active = [testUID("IMG_1.HEIC"), testUID("IMG_1.JPG")]
         resolver.setEditRevision(.unavailable, for: id)
@@ -3000,7 +3000,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         let edited = seedLibraryEntry("IMG_1.JPG", revisionOffset: 1)
         _ = await omittingRunner(harness).runUntilDrained()
         XCTAssertEqual(state(of: edited), .completed)
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
         XCTAssertTrue(harness.journal.entry(for: first.source).lastUploadWasEdit)
 
         // Undo in Photos: the original bytes and no edit evidence, and Photos now reports the video missing.
@@ -3011,7 +3011,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         harness.remote.active = [testUID("IMG_1.JPG")]
         try await assertKeepsTheEndOfAMissingPhoto(
             seedLibraryEntry("IMG_1.HEIC", revisionOffset: 2), runner: omittingRunner(harness))
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]], "the edit keeps its video")
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty, "the edit keeps its video")
     }
 
     func testAPendingReplacementWithAMissingVideoKeepsTodaysEnd() async throws {
@@ -5557,7 +5557,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         let next = seedEntry("next.jpg")
         let key = PendingSourceKey(waiting.source)
         XCTAssertNotNil(
-            pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now))
+            pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now))
         XCTAssertNotNil(pending.include([key], at: clock.now))
         let resolving = SourceRemovedDuringResolveResolver(inner: resolver)
         let url = pendingURL
@@ -5592,7 +5592,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         let waiting = seedEntry("waiting.jpg")
         let key = PendingSourceKey(waiting.source)
         XCTAssertNotNil(
-            pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now))
+            pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now))
         XCTAssertNotNil(pending.include([key], at: clock.now))
         try Self.markWrittenByANewerBuild(pendingURL)
         let recorder = PendingBackupEventRecorder(store: pending)
@@ -5774,7 +5774,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         ]
         let key = PendingSourceKey(waiting.source)
         XCTAssertNotNil(
-            pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now))
+            pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now))
         XCTAssertNotNil(pending.include([key], at: clock.now))
         let resolving = SourceRemovedDuringResolveResolver(inner: resolver)
         let url = pendingURL
@@ -5850,7 +5850,7 @@ final class BackupSyncRunnerTests: XCTestCase {
     ) throws {
         let key = PendingSourceKey(source)
         XCTAssertNotNil(
-            pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now))
+            pending.exclude([PendingExclusionRequest(key: key, presentation: nil)], at: clock.now))
         XCTAssertNotNil(pending.include([key], at: clock.now))
         try Self.markWrittenByANewerBuild(url)
     }
@@ -7698,7 +7698,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         // The original secondary has the bytes of the earlier unedited primary.
         hasher.contentSeeds["/library/IMG_1#IMG_1.HEIC"] = "/library/IMG_1"
         let replacement = EditedPhotoReplacement(
-            remote: remote, albums: FakeAlbumCarryOver(), relations: checker, identities: identityStore,
+            remote: remote, relations: checker, identities: identityStore,
             journal: journal)
         // The server names every upload that referenced a main photo as one of its related photos, and each upload
         // creates a new photo even when its name uploaded before.
@@ -7725,8 +7725,7 @@ final class BackupSyncRunnerTests: XCTestCase {
                 captureDate: nil, modificationDate: nil)
         }
         remote.uploads = { [uploader] in Set(uploader!.uploaded.map(\.uid)) }
-        // The duplicate check reads link states from the same fake that the replacement trashes in. A copy that this
-        // run uploaded is active until the replacement trashes it, as on the server.
+        // Visibility follows the uploads and any earlier move recorded by the server.
         checker.linkActivityProvider = { [remote, uploader] linkID in
             if remote.active.contains(where: { $0.nodeID == linkID }) { return true }
             let uploaded = uploader!.uploaded.contains { $0.uid.nodeID == linkID }
@@ -7771,7 +7770,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         return seedLibraryEntry("IMG_1.JPG", revisionOffset: 1)
     }
 
-    func testUploadEvidenceCarriesOnlyTheRevisionsSupersededMain() async throws {
+    func testSettlingAnEditUnhidesTheEarlierUploadWithoutIncludingHistoricalLinks() async throws {
         let harness = try makeReplacementHarness()
         let edited = await uploadThenEdit(harness)
         let historical = PhotoUID(volumeID: "vol", nodeID: "restored-history")
@@ -7787,9 +7786,9 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(state(of: edited), .completed)
         let record = try XCTUnwrap(
             recorder.replacementLedger.evidence(for: PendingSourceKey(edited.source), revision: edited.revision))
-        XCTAssertEqual(record.replaces?.map(\.nodeID), [testUID("IMG_1.HEIC").nodeID])
+        XCTAssertEqual(record.replaces, [])
         XCTAssertTrue(
-            harness.journal.entry(for: edited.source).superseded.isEmpty, "the journal has already retired the main")
+            harness.journal.entry(for: edited.source).superseded.isEmpty, "the earlier version is visible again")
     }
 
     func testCosmeticSettlementDoesNotRetryFinishedUploadOrChangeTrash() async throws {
@@ -7800,40 +7799,42 @@ final class BackupSyncRunnerTests: XCTestCase {
             .runUntilDrained()
         XCTAssertTrue(events.events.contains(.settlement(edited.source.identifier)))
         XCTAssertEqual(state(of: edited), .completed)
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
         XCTAssertEqual(
             uploader.requests.map(\.name), ["IMG_1.HEIC", "IMG_1.MOV", "IMG_1.JPG", "IMG_1.HEIC", "IMG_1.MOV"])
     }
 
-    func testAnEditedPhotoReplacesItsEarlierUploadAndKeepsItsSecondariesUnderTheNewPhoto() async throws {
+    func testAnEditedPhotoKeepsBothUploadsAndSavesItsOwnOriginalAndVideo() async throws {
         let harness = try makeReplacementHarness()
         let edited = await uploadThenEdit(harness)
         // The resource structure of the unedited photo, as the preflight index remembers it.
         let unedited = UploadBackupRevision(rawValue: 1)
-        stateStore.upsert(
-            UploadBackupAssetRecord(
-                source: edited.source, revision: unedited, resourceCount: 2, pendingResourceCount: 0,
-                updatedAt: clock.now))
+        XCTAssertTrue(
+            stateStore.upsert(
+                UploadBackupAssetRecord(
+                    source: edited.source, revision: unedited, resourceCount: 2, pendingResourceCount: 0,
+                    updatedAt: clock.now)))
 
         _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
             .runUntilDrained()
 
         XCTAssertEqual(
             uploader.requests.map(\.name), ["IMG_1.HEIC", "IMG_1.MOV", "IMG_1.JPG", "IMG_1.HEIC", "IMG_1.MOV"],
-            "the original and the video upload again: their earlier copies leave with the earlier photo")
+            "the edited photo has its own original and video")
         XCTAssertEqual(uploader.requests.last?.mainPhotoUID, testUID("IMG_1.JPG"))
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+        let mains = [testUID("IMG_1.HEIC"), testUID("IMG_1.JPG")]
+        let active = try await harness.remote.activeUIDs(among: mains)
+        XCTAssertEqual(active, Set(mains))
         XCTAssertEqual(state(of: edited), .completed)
         XCTAssertNil(
             stateStore.record(for: edited.source, revision: unedited),
-            "the earlier upload is trashed, so undoing the edit must reach the duplicate check again")
+            "undoing the edit must check the actual backup again")
         XCTAssertNotNil(
             stateStore.record(for: edited.source, revision: UploadBackupRevision(date: resolver.defaultModified)))
         XCTAssertEqual(
             harness.journal.entry(for: edited.source),
-            EditReplacementJournalEntry(
-                superseded: [], retired: [testUID("IMG_1.HEIC").nodeID, testUID("IMG_1.MOV").nodeID],
-                uploadedEdit: true, proven: [testUID("IMG_1.HEIC").nodeID]))
+            EditReplacementJournalEntry(superseded: [], retired: [], uploadedEdit: true))
     }
 
     func testAnEditedPhotoNamesTheUploadItReplacesForOtherDevices() async throws {
@@ -7856,20 +7857,6 @@ final class BackupSyncRunnerTests: XCTestCase {
             uploader.requests.filter { $0.mainPhotoUID != nil }
                 .allSatisfy { request in !request.additionalMetadata.contains { $0.name == lineage } },
             "related files carry no marker")
-    }
-
-    func testAFailedTrashRetriesWithoutUploadingTheEditedPhotoAgain() async throws {
-        let harness = try makeReplacementHarness()
-        let edited = await uploadThenEdit(harness)
-        harness.remote.trashFailures = 1
-
-        _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
-            .runUntilDrained()
-
-        XCTAssertEqual(
-            uploader.requests.map(\.name), ["IMG_1.HEIC", "IMG_1.MOV", "IMG_1.JPG", "IMG_1.HEIC", "IMG_1.MOV"])
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
-        XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
     }
 
     func testTemporaryOutagesKeepTheOriginalDeadlineForAnUnreadableCompound() async throws {
@@ -7962,7 +7949,7 @@ final class BackupSyncRunnerTests: XCTestCase {
             "an incomplete replacement must not count as backed up")
         XCTAssertEqual(
             harness.journal.entry(for: edited.source).superseded.map(\.nodeID), [testUID("IMG_1.HEIC").nodeID],
-            "an upload that holds the original replaces the earlier photo later")
+            "the edit still needs its own original")
 
         let requests = uploader.requests.count
         clock.advance(by: 63)
@@ -7975,7 +7962,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         clock.advance(by: 2)
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
         XCTAssertEqual(uploader.requests.filter { $0.name == "IMG_1.JPG" }.count, 1)
     }
 
@@ -8018,28 +8005,30 @@ final class BackupSyncRunnerTests: XCTestCase {
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
 
         XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
         XCTAssertEqual(uploader.requests.filter { $0.name == "IMG_1.JPG" }.count, 1)
     }
 
-    func testUndoingAnEditReplacesTheEditWithTheOriginal() async throws {
+    func testUndoingAnEditKeepsTheUploadedEditAndTheOriginal() async throws {
         let harness = try makeReplacementHarness()
         let edited = await uploadThenEdit(harness)
         _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
             .runUntilDrained()
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
 
         // Undo in Photos: the original bytes, the Live Photo video, and no edit evidence.
         hasher.contentSeeds[edited.source.identifier] = nil
         resolver.setSecondaries(["IMG_1.MOV"], for: edited.source.identifier)
         resolver.setEditRevision(.revision(UploadBackupRevision(rawValue: 7)), for: edited.source.identifier)
-        harness.remote.active = [testUID("IMG_1.JPG")]
         let undone = seedLibraryEntry("IMG_1.HEIC", revisionOffset: 2)
         _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
             .runUntilDrained()
 
         XCTAssertEqual(state(of: undone), .completed)
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")], [testUID("IMG_1.JPG")]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+        let mains = [testUID("IMG_1.HEIC"), testUID("IMG_1.JPG")]
+        let active = try await harness.remote.activeUIDs(among: mains)
+        XCTAssertEqual(active, Set(mains))
         XCTAssertFalse(harness.journal.entry(for: edited.source).lastUploadWasEdit)
     }
 
@@ -8092,7 +8081,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         return seedLibraryEntry("IMG_1.JPG", revisionOffset: 1)
     }
 
-    func testAnEditedSeriesReplacesItsEarlierSeries() async throws {
+    func testAnEditedSeriesKeepsTheEarlierSeriesAndItsFavorite() async throws {
         let harness = try makeReplacementHarness()
         let edited = await uploadSeriesThenEdit(harness)
         harness.remote.favorites = [testUID("IMG_1.HEIC")]
@@ -8113,10 +8102,9 @@ final class BackupSyncRunnerTests: XCTestCase {
                 $0.name == UploadLineageMarker.sectionName
             },
             "the edited series names the series it replaces")
-        XCTAssertEqual(
-            harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]],
-            "only the earlier main photo moves to the trash; the server hides its frames with it")
-        XCTAssertEqual(harness.remote.favoriteCalls, [[main]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+        XCTAssertTrue(harness.remote.favoriteCalls.isEmpty)
+        XCTAssertEqual(harness.remote.favorites, [testUID("IMG_1.HEIC")])
         XCTAssertEqual(state(of: edited), .completed)
         XCTAssertTrue(harness.journal.entry(for: edited.source).superseded.isEmpty)
     }
@@ -8137,11 +8125,11 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(
             uploader.requests.dropFirst(3).map(\.name), ["IMG_1.JPG", "IMG_1.HEIC", "IMG_2.HEIC"],
             "the deleted frame does not come back with the edit")
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
         XCTAssertEqual(state(of: edited), .completed)
     }
 
-    func testUndoingASeriesEditReplacesTheEditedSeries() async throws {
+    func testUndoingASeriesEditKeepsTheEditedSeries() async throws {
         let harness = try makeReplacementHarness()
         let edited = await uploadSeriesThenEdit(harness)
         _ = await makeRunner(
@@ -8153,7 +8141,6 @@ final class BackupSyncRunnerTests: XCTestCase {
         hasher.contentSeeds[edited.source.identifier] = nil
         resolver.setSecondaries([], for: edited.source.identifier)
         resolver.setEditRevision(.revision(UploadBackupRevision(rawValue: 7)), for: edited.source.identifier)
-        harness.remote.active = [editedMain]
         let undone = seedLibraryEntry("IMG_1.HEIC", revisionOffset: 2)
         _ = await makeRunner(
             tagAdder: SpyTagAdder(), identityResolver: harness.pipeline, editReplacement: harness.replacement
@@ -8163,7 +8150,9 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(undo.map(\.request.name), ["IMG_1.HEIC", "IMG_2.HEIC", "IMG_3.HEIC"])
         let main = try XCTUnwrap(undo.first?.uid)
         XCTAssertEqual(undo.dropFirst().map(\.request.mainPhotoUID), [main, main])
-        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")], [editedMain]])
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+        let active = try await harness.remote.activeUIDs(among: [main, editedMain])
+        XCTAssertEqual(active, [main, editedMain])
         XCTAssertEqual(state(of: undone), .completed)
         XCTAssertFalse(harness.journal.entry(for: edited.source).lastUploadWasEdit)
     }
@@ -8534,7 +8523,7 @@ final class BackupSyncRunnerTests: XCTestCase {
             store: identityStore, hasher: hasher, checker: checker, replacementJournal: journal,
             now: { [clock] in clock!.now })
         let replacement = EditedPhotoReplacement(
-            remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+            remote: FakeEditReplacementRemote(), relations: checker,
             identities: identityStore, journal: journal)
         _ = await makeRunner(identityResolver: pipeline, editReplacement: replacement).runUntilDrained()
 
@@ -8576,7 +8565,7 @@ final class BackupSyncRunnerTests: XCTestCase {
             store: identityStore, hasher: hasher, checker: checker, replacementJournal: journal,
             now: { [clock] in clock!.now })
         let replacement = EditedPhotoReplacement(
-            remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+            remote: FakeEditReplacementRemote(), relations: checker,
             identities: identityStore, journal: journal)
 
         let progress = await makeRunner(identityResolver: pipeline, editReplacement: replacement)

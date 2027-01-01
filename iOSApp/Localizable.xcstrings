@@ -1136,142 +1136,36 @@
         }
       }
     },
-    "series.keep_choice_message %lld": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Der Favorit bleibt als eigenes Foto. Die übrigen Fotos der Serie kommen in „Zuletzt gelöscht“."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Die %lld Favoriten bleiben als eigene Fotos. Die übrigen Fotos der Serie kommen in „Zuletzt gelöscht“."
-                }
-              }
-            }
-          }
-        },
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "The favorite stays as a separate photo. The other photos of the burst move to Recently Deleted."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "The %lld favorites stay as separate photos. The other photos of the burst move to Recently Deleted."
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "series.keep_only_favorites %lld": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Nur %lld Favorit behalten"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Nur %lld Favoriten behalten"
-                }
-              }
-            }
-          }
-        },
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Keep Only %lld Favorite"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Keep Only %lld Favorites"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "series.kept_members_title": {
+    "series.save_favorites_message": {
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Einige Fotos bleiben in deiner Mediathek"
+            "value": "Die Serie bleibt erhalten."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Some Photos Stay in Your Library"
+            "value": "The burst stays in your library."
           }
         }
       }
     },
-    "series.kept_members_message %lld": {
+    "series.save_favorites": {
       "extractionState": "manual",
       "localizations": {
         "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "1 Foto blieb in deiner Mediathek. Seine Rolle in der Serie ist unbekannt, daher wurde es nicht gelöscht."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld Fotos blieben in deiner Mediathek. Ihre Rolle in der Serie ist unbekannt, daher wurden sie nicht gelöscht."
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "Favoriten einzeln sichern"
           }
         },
         "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "1 photo stayed in your library. Its role in the burst is unknown, so it was not deleted."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld photos stayed in your library. Their role in the burst is unknown, so they were not deleted."
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Favorites Separately"
           }
         }
       }
@@ -1289,23 +1183,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Saving favorite %1$lld of %2$lld…"
-          }
-        }
-      }
-    },
-    "series.progress_trashing": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Serie wird in „Zuletzt gelöscht“ bewegt …"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Moving the burst to Recently Deleted…"
           }
         }
       }

@@ -71,11 +71,9 @@ public actor PendingBackupCoordinator {
     private let effects: any PendingBackupEffects
     private let recorder: PendingBackupEventRecorder?
     private let accessiblePhotos: (@Sendable ([String]) async -> Set<String>)?
-    /// The earlier uploads of edited photo-library sources. Nil when edits keep their earlier uploads.
+    /// Legacy edit retirement still takes precedence over late restore compensation.
     private let replacementJournal: (any EditReplacementJournaling)?
-    /// Tells whether another local source counts an earlier upload as its backup. Nil when that is unknown.
-    private let identities: (any UploadIdentityStore)?
-    /// Names the related files that move to the Proton trash with a main photo. Nil when that is unknown.
+    /// Current server evidence for older pending decisions and explicit returns.
     private let relations: (any UploadDuplicateChecking)?
     private let configuration: Configuration
     private let now: @Sendable () -> Date
@@ -130,7 +128,7 @@ public actor PendingBackupCoordinator {
     /// Results that must be saved before the same effect or action can be dispatched again.
     private enum PendingEffectWrite {
         case complete(PendingSourceEffect, generation: Int64, remoteLinkID: String?)
-        case deferAttempt(generation: Int64, unappliedTrash: PhotoUID? = nil)
+        case deferAttempt(generation: Int64)
     }
 
     /// The same identity that the store checks before changing or deleting an action.
@@ -157,21 +155,6 @@ public actor PendingBackupCoordinator {
 
     private var pendingEffectWrites: [PendingSourceKey: PendingEffectWrite] = [:]
     private var pendingActionWrites: [PendingActionID: PendingActionWrite] = [:]
-    /// A's completion is durable, but its latest handoff still has to establish whether B needs the trash.
-    private var unreadableLaterTrashKeys = Set<PendingSourceKey>()
-    private var startupLaterTrashKeys = Set<PendingSourceKey>()
-    private var startupLaterTrashGenerations: [PendingSourceKey: Int64] = [:]
-    private var laterTrashRecoveryTask: Task<Void, Never>?
-    /// Deletes of an unfinished edit that named no earlier upload, because the handoff could not be read. The reconcile
-    /// backoff reads each handoff again, see `retryEarlierUpload`. Only this session knows them: after a restart the
-    /// earlier upload stays in Proton.
-    private var earlierUploadRetries: [PendingSourceKey: EarlierUploadRetry] = [:]
-    private struct EarlierUploadRetry {
-        let revision: UploadBackupRevision
-        let generation: Int64
-        let hidden: [PhotoUID]
-    }
-    private static let laterTrashBatchSize = 100
     /// The waits after the first, second and third automatic Restore check of one source and generation.
     package static let defaultRestoreRecheckDelays: [TimeInterval] = [60, 300, 900]
     /// A rejected dispatch marker sent nothing; the next reconcile tries it again.
@@ -317,7 +300,6 @@ public actor PendingBackupCoordinator {
         recorder: PendingBackupEventRecorder?,
         accessiblePhotos: (@Sendable ([String]) async -> Set<String>)? = nil,
         replacementJournal: (any EditReplacementJournaling)? = nil,
-        identities: (any UploadIdentityStore)? = nil,
         relations: (any UploadDuplicateChecking)? = nil,
         configuration: Configuration = Configuration(),
         now: @Sendable @escaping () -> Date = { Date() },
@@ -332,7 +314,6 @@ public actor PendingBackupCoordinator {
         self.recorder = recorder
         self.accessiblePhotos = accessiblePhotos
         self.replacementJournal = replacementJournal
-        self.identities = identities
         self.relations = relations
         self.configuration = configuration
         self.now = now
@@ -411,7 +392,6 @@ public actor PendingBackupCoordinator {
         guard !closed else { return }
         readingAttachedPhotos = false
         publishMembership(force: true)
-        queueLaterTrashRecovery()
         await reconcile()
         await runDueActions()
     }
@@ -430,10 +410,6 @@ public actor PendingBackupCoordinator {
         excludedCheckTask?.cancel()
         for retry in inventoryRetries.values { retry.cancel() }
         inventoryRetries.removeAll()
-        laterTrashRecoveryTask?.cancel()
-        startupLaterTrashKeys.removeAll()
-        startupLaterTrashGenerations.removeAll()
-        earlierUploadRetries.removeAll()
         restoreReturnOutcomes.removeAll()
         restoreRecheckCounts.removeAll()
         photoChecks.removeAll()
@@ -442,9 +418,7 @@ public actor PendingBackupCoordinator {
 
     // MARK: - Person actions
 
-    /// Deletes pending photos: they leave the grid and the backup, and appear in "Zuletzt gelöscht".
-    /// A photo whose upload already committed goes to the Proton trash instead. Returns false when the
-    /// decision could not be stored.
+    /// Removes pending photos from backup. Only the local sources leave the grid.
     @discardableResult
     public func exclude(_ uids: [PhotoUID]) async -> Bool {
         await exclude(uids, presented: [:])
@@ -455,63 +429,24 @@ public actor PendingBackupCoordinator {
         let keys = uids.compactMap(PendingSourceKey.init(localUID:))
         guard !keys.isEmpty else { return true }
         let tokens = Dictionary(keys.map { ($0, nextActionToken(for: $0)) }, uniquingKeysWith: { _, last in last })
-        // A related-file lookup can suspend before we reach another selected photo. Remember
-        // which photos were still previews when the person chose Delete, in either order.
+        // A preview can change during the access check. The original selection still identifies the source.
         let selectedChecks = snapshot.previews
         var requests: [PendingExclusionRequest] = []
-        var earlierLinks: [PendingSourceKey: Set<String>] = [:]
-        var unknownEarlier: [PendingSourceKey: (revision: UploadBackupRevision, hidden: [PhotoUID])] = [:]
         for key in keys {
             if let check = presented[key] ?? selectedChecks[key] {
                 requests.append(.init(checking: key, revision: check.revision, presentation: check.presentation))
                 continue
             }
             let revision = tilesByKey[key]?.revision ?? rows[key]?.revision
-            // Only this device's own upload may be trashed; a handoff that names another
-            // device's copy must not become the delete target.
-            var remote: PhotoUID? = nil
-            if let handoff = handoffs[key], handoff.revision == revision, handoff.kind == .uploaded {
-                remote = handoff.remote
-            }
-            var remoteUnknown = false
-            if remote == nil {
-                let earlier = await hiddenEarlierUpload(of: key, before: revision)
-                guard !closed else { return false }
-                switch earlier {
-                case .found(let target, let links):
-                    remote = target
-                    earlierLinks[key] = links
-                case .unknown(let hidden):
-                    remoteUnknown = true
-                    if let revision { unknownEarlier[key] = (revision, hidden) }
-                case .none: break
-                }
-            }
-            requests.append(
-                PendingExclusionRequest(
-                    key: key, presentation: metadata[key], remote: remote, revision: revision,
-                    remoteUnknown: remoteUnknown))
+            requests.append(PendingExclusionRequest(key: key, presentation: metadata[key], revision: revision))
         }
         // A confirmation can outlive both a preview and the scan that watched it.
         await refreshPhotoAccess(for: Set(requests.map(\.key)))
         guard !closed else { return false }
-        // A delete or restore of the same source during a lookup is the person's later decision, and it stands.
+        // A decision for the same source during the access check is the person's later decision, and it stands.
         requests.removeAll { actionTokens[$0.key] != tokens[$0.key] }
         guard !requests.isEmpty else { return true }
-        let date = now()
-        guard var states = store.exclude(requests, at: date) else { return false }
-        for request in requests {
-            guard let index = states.firstIndex(where: { $0.key == request.key }) else { continue }
-            // Only a stored later delete ends the prior retry; a failed write leaves that deletion in force.
-            earlierUploadRetries[request.key] = nil
-            if let links = earlierLinks[request.key], let target = request.remote {
-                states[index] = forgetEarlierUpload(
-                    target, links: links, state: states[index], revision: request.revision, at: date)
-            } else if let unknown = unknownEarlier[request.key], states[index].remote == nil {
-                earlierUploadRetries[request.key] = EarlierUploadRetry(
-                    revision: unknown.revision, generation: states[index].generation, hidden: unknown.hidden)
-            }
-        }
+        guard let states = store.exclude(requests, at: now()) else { return false }
         let excluded = requests.map(\.key)
         for key in excluded { restoreRecheckCounts.removeValue(forKey: key) }
         recorder?.replacementLedger.dropSources(requests.map { ($0.key, $0.revision) })
@@ -520,8 +455,7 @@ public actor PendingBackupCoordinator {
         dirty.formUnion(excluded)
         for request in requests {
             let key = request.key
-            // A selection is sufficient to persist the choice. Access can end while another
-            // selected photo needs a lookup, so it cannot authorize a thumbnail afterwards.
+            // The selection authorizes the choice. Only current access authorizes a thumbnail.
             if recorder?.isWithdrawn(key) == true
                 || (request.checkingRevision != nil
                     && (inaccessible.contains(key) || excludedMissing.contains(key)))
@@ -543,150 +477,10 @@ public actor PendingBackupCoordinator {
         return true
     }
 
-    /// The earlier upload that the tile of an unfinished edit hides. Deleting the tile deletes the photo, so that
-    /// upload goes to the Proton trash as the person's deletion. Only this device's own upload of the source
-    /// qualifies. The handoff of an earlier revision is acknowledged and no longer in memory, so the store answers.
-    /// The store prunes acknowledged handoffs after `acknowledgedHandoffRetention`, and edits usually come later;
-    /// without a handoff, the journal names the earlier uploads of the source.
-    ///
-    /// The trash moves the photo with its related files, so none of them may be another local source's backup.
-    /// The earlier photo stays when another source counts one of them as its backup, and when the identity manifest
-    /// or the server cannot name them. The photo is active, because the journal superseded it and the tile hides
-    /// it, so the server can answer; a failed lookup keeps the photo and never defers the delete. The lookup changes
-    /// nothing: `exclude` lets the manifest forget the returned links once the delete is stored, so a return of the
-    /// source to the backup does not count them as its backup.
-    private func hiddenEarlierUpload(
-        of key: PendingSourceKey,
-        before revision: UploadBackupRevision?
-    ) async -> EarlierUpload {
-        guard let revision, let tile = tilesByKey[key], tile.revision == revision else { return .none }
-        return await earlierUpload(
-            of: key, revision: revision, hidden: tile.replaces,
-            handoff: { store.latestHandoffsRead(for: [key])[key] ?? .unreadable },
-            stillDeleted: { target in
-                // The tile can change during the lookup; only the photo that it still hides is the person's deletion.
-                guard let current = tilesByKey[key], current.revision == revision else { return false }
-                return current.replaces.contains(where: { $0.nodeID == target.nodeID })
-            })
-    }
-
-    /// The rules of `hiddenEarlierUpload` for the photos `hidden` that the edit `revision` of `key` hides. A delete
-    /// and its later retry both decide here. `stillDeleted` tells after the server lookup whether the person's
-    /// deletion still covers the target.
-    private func earlierUpload(
-        of key: PendingSourceKey,
-        revision: UploadBackupRevision,
-        hidden replaces: [PhotoUID],
-        handoff: () -> PendingHandoffRead,
-        stillDeleted: (PhotoUID) -> Bool
-    ) async -> EarlierUpload {
-        let hidden = Set(replaces.map(\.nodeID))
-        guard !hidden.isEmpty, let identities, let relations else { return .none }
-        let target: PhotoUID?
-        // A stored handoff of this or a later revision is the edit's own commit, whose event has not arrived yet; the
-        // journal still names the earlier upload. The store trashes the commit after it.
-        switch handoff() {
-        case .unreadable:
-            // The handoff could name another photo than the journal; nothing chosen on an unknown goes to the trash.
-            return .unknown(replaces)
-        case .readable(let earlier?) where earlier.revision < revision:
-            target = earlier.kind == .uploaded && hidden.contains(earlier.remote.nodeID) ? earlier.remote : nil
-        case .readable:
-            target = newestEarlierMain(of: key, among: replaces)
-        }
-        guard let target,
-            let related = try? await relations.relatedPhotoLinkIDs(ofMainLinkID: target.nodeID)
-        else { return .none }
-        guard stillDeleted(target) else { return .none }
-        let source = UploadSourceIdentity(kind: key.kind, identifier: key.identifier)
-        let links = related.union([target.nodeID])
-        guard !identities.isNeededElsewhere(links, by: source) else { return .none }
-        return .found(target, links)
-    }
-
-    /// The earlier upload that the delete of an edit sends to the Proton trash. `unknown`: the handoff could not be
-    /// read, so the delete names no photo at all, not even one that the stored state still knows. It carries the photos
-    /// that the edit hides, for the retry.
-    private enum EarlierUpload {
-        case found(PhotoUID, Set<String>)
-        case none
-        case unknown([PhotoUID])
-    }
-
-    /// The manifest gives up the earlier upload only after the delete is stored. When it cannot, the photo stays.
-    private func forgetEarlierUpload(
-        _ target: PhotoUID,
-        links: Set<String>,
-        state: PendingSourceState,
-        revision: UploadBackupRevision?,
-        at date: Date
-    ) -> PendingSourceState {
-        guard
-            identities?.forgetRemoteLinks(
-                links, of: UploadSourceIdentity(kind: state.key.kind, identifier: state.key.identifier)) != true,
-            state.needsRemoteTrash,
-            let kept = store.keepRemote(
-                target, of: state.key, generation: state.generation, revision: revision, at: date)
-        else { return state }
-        return kept
-    }
-
-    /// Checks one captured delete after the reconcile backoff reads its handoff. Reconciliation runs due effects
-    /// between these sequential server lookups. A readable handoff ends that read retry; only the same stored
-    /// deletion without a photo may accept a proven earlier upload.
-    private func retryEarlierUpload(
-        _ key: PendingSourceKey, retry: EarlierUploadRetry, read: PendingHandoffRead
-    ) async {
-        guard !closed else { return }
-        // A lookup for another key may have awaited while a restore and later delete registered a new retry.
-        guard earlierUploadRetries[key]?.generation == retry.generation else { return }
-        let current = { [self] in
-            let state = sourceStates[key]
-            return state?.desired == .excluded && state?.generation == retry.generation && state?.remote == nil
-        }
-        // A restore, a later delete or a photo for the trash ended this delete.
-        guard current() else {
-            earlierUploadRetries[key] = nil
-            return
-        }
-        guard read != .unreadable else { return }
-        earlierUploadRetries[key] = nil
-        let earlier = await earlierUpload(
-            of: key, revision: retry.revision, hidden: retry.hidden, handoff: { read },
-            stillDeleted: { _ in current() })
-        guard case .found(let target, let links) = earlier, !closed else { return }
-        let date = now()
-        guard let state = store.trashEarlierUpload(target, of: key, generation: retry.generation, at: date) else {
-            // The write failed; the next backoff reads and decides again.
-            earlierUploadRetries[key] = retry
-            return
-        }
-        sourceStates[key] = state
-        dirty.insert(key)
-        listsDirty = true
-        guard state.remote == target, state.needsRemoteTrash else { return }
-        sourceStates[key] = forgetEarlierUpload(
-            target, links: links, state: state, revision: retry.revision, at: date)
-    }
-
-    /// Starts a new person action for `key`. A delete that awaits a lookup drops its decision for the source when
-    /// a later delete or restore of the source took a newer token meanwhile.
+    /// An exclusion awaiting access must yield to a newer decision for the same source.
     private func nextActionToken(for key: PendingSourceKey) -> UInt64 {
         actionTokens[key, default: 0] &+= 1
         return actionTokens[key, default: 0]
-    }
-
-    /// The newest photo among `hidden` that the journal still names as an earlier main of the source: the backup
-    /// has not trashed it, and the person has not either. A target that only the remote index found is not proven
-    /// to be this source's photo.
-    private func newestEarlierMain(of key: PendingSourceKey, among hidden: [PhotoUID]) -> PhotoUID? {
-        guard key.kind == .photoLibraryAsset, let replacementJournal else { return nil }
-        let mains = replacementJournal.entry(for: UploadSourceIdentity(kind: key.kind, identifier: key.identifier))
-            .superseded
-        guard let newest = hidden.last(where: { uid in mains.contains { $0.nodeID == uid.nodeID } }) else {
-            return nil
-        }
-        return mains.last { $0.nodeID == newest.nodeID }
     }
 
     /// Restores deleted or excluded pending photos: they return to the backup and to the grid. A Proton
@@ -707,11 +501,6 @@ public actor PendingBackupCoordinator {
             ? store.include(keys, at: now())
             : store.includeRestoredInProton(keys, confirmedRemotes: confirmedRemotes, at: now())
         guard let states else { return false }
-        for key in keys {
-            startupLaterTrashKeys.remove(key)
-            startupLaterTrashGenerations.removeValue(forKey: key)
-            earlierUploadRetries[key] = nil
-        }
         // Only the person's return starts a new attempt; a queue reload cannot clear the block.
         for key in keys { recorder?.replacementLedger.readmit(key) }
         excludedMissing.subtract(keys)
@@ -753,6 +542,8 @@ public actor PendingBackupCoordinator {
                 // Nothing is pending: the store deletes a row only once it is included with nothing owed.
                 continue
             case .readable(let state?):
+                // Taking a local photo out of the backup is no decision about its cloud photo, and the other way round.
+                guard state.remote != nil else { continue }
                 states.append(state)
             }
         }
@@ -1327,13 +1118,8 @@ public actor PendingBackupCoordinator {
             dirty.insert(record.key)
             await refreshMetadata()
             scheduleMembershipPublish()
-        case .handoff(let handoff, let outcome):
-            await absorbHandoffs([PendingRecordedHandoff(handoff: handoff, outcome: outcome)])
         case .handoffs(let recorded):
             await absorbHandoffs(recorded)
-        case .excludedUpload(let key):
-            reloadSourceStates([key])
-            await reconcile()
         case .progress(let key, let revision, let step):
             if let step {
                 guard liveProgress[key]?.step != step || liveProgress[key]?.revision != revision else { return }
@@ -1347,16 +1133,10 @@ public actor PendingBackupCoordinator {
 
     /// Takes handoffs that the store wrote. The metadata of all their sources is read once, and one publication
     /// follows, so a batch of found photos costs one read instead of one for each photo.
-    private func absorbHandoffs(_ recorded: [PendingRecordedHandoff]) async {
-        var needTrash: Set<PendingSourceKey> = []
-        for item in recorded {
-            remember(item.handoff)
-            dirty.insert(item.handoff.key)
-            if item.outcome == .excludedRemoteNeedsTrash { needTrash.insert(item.handoff.key) }
-        }
-        if !needTrash.isEmpty {
-            reloadSourceStates(Array(needTrash))
-            await reconcile()
+    private func absorbHandoffs(_ recorded: [PendingHandoff]) async {
+        for handoff in recorded {
+            remember(handoff)
+            dirty.insert(handoff.key)
         }
         await refreshMetadata()
         scheduleMembershipPublish()
@@ -1540,10 +1320,6 @@ public actor PendingBackupCoordinator {
                 if state != nil || sourceStates[key] != nil { knownSourceStateKeys.insert(key) }
                 sourceStates[key] = state
                 unreadableSourceStates.remove(key)
-                if state?.desired != .excluded {
-                    startupLaterTrashKeys.remove(key)
-                    startupLaterTrashGenerations.removeValue(forKey: key)
-                }
             case .unreadable:
                 // The last known state stays; the source waits until a read succeeds.
                 unreadableSourceStates.insert(key)
@@ -2200,9 +1976,8 @@ public actor PendingBackupCoordinator {
     /// Performs every due effect. Runs one pass at a time; a request during a pass runs another pass.
     ///
     /// Order matters. A restore brings the Proton photo back before the source returns to the backup, so
-    /// the duplicate check never mistakes the trashed photo for a deliberate remote deletion. A delete
-    /// removes queue work before it trashes, so nothing uploads in between.
-    private func reconcile(retryLaterTrash: Bool = true, retryEarlierUploads retryEarlier: Bool = false) async {
+    /// the duplicate check never mistakes the trashed photo for a deliberate remote deletion.
+    private func reconcile() async {
         guard !closed else { return }
         guard store.isOperational() else {
             // No cached decision grants work while the whole store is unknown. Its future dates cannot shorten the
@@ -2223,24 +1998,11 @@ public actor PendingBackupCoordinator {
         defer { reconcileRunning = false }
         if sourceStatesIncomplete {
             loadSourceStates()
-            queueLaterTrashRecovery()
         }
         if !unreadableSourceStates.isEmpty {
             reloadSourceStatesPublishingHeals(Array(unreadableSourceStates))
         }
-        let laterTrashKeys = retryLaterTrash ? Array(unreadableLaterTrashKeys) : []
         retryPendingWrites()
-        let earlierRetries = retryEarlier ? Array(earlierUploadRetries) : []
-        let earlierReads =
-            earlierRetries.isEmpty ? [:] : store.latestHandoffsRead(for: earlierRetries.map(\.key))
-        var earlierIterator = earlierRetries.makeIterator()
-        for offset in stride(from: 0, to: laterTrashKeys.count, by: Self.laterTrashBatchSize) {
-            guard !closed else { return }
-            let batch = Array(laterTrashKeys[offset..<min(offset + Self.laterTrashBatchSize, laterTrashKeys.count)])
-            resumeLaterTrash(batch)
-            await Task.yield()
-        }
-        guard !closed else { return }
         repeat {
             reconcileAgain = false
             var incomplete = false
@@ -2259,90 +2021,20 @@ public actor PendingBackupCoordinator {
             let restoring = due().filter {
                 $0.needsRemoteRestore && $0.desired == .included && $0.remote != nil
             }
-            _ = await performRemote(.remoteRestore, restoring)
+            await performRestore(restoring)
             guard !closed else { return }
             await performQueueSync(
                 due().filter {
                     $0.needsQueueSync && ($0.desired == .excluded || !$0.needsRemoteRestore)
                 }, afterRestoring: Set(restoring.map(\.key)))
             guard !closed else { return }
-            let trash = due().filter { $0.needsRemoteTrash && $0.desired == .excluded && $0.remote != nil }
-            // Reserve only one request at a time. An interruption must leave later batches unsent.
-            let size = ExactDuplicateFinder.maximumTrashRequestSize
-            for start in stride(from: 0, to: trash.count, by: size) {
-                guard !closed else { return }
-                let end = min(start + size, trash.count)
-                if await performRemote(.remoteTrash, Array(trash[start..<end])) {
-                    guard !closed else { return }
-                    deferAttempts(trash[end...])
-                    break
-                }
-            }
-            guard !closed else { return }
+            // A row can break while its effect runs. Read the permission of the actions again.
+            _ = due()
             // A restore can make deferred actions eligible again. Inside the loop, so a request that arrives
             // while an action awaits the network still runs another pass.
             await runDueActions()
-            while let (key, retry) = earlierIterator.next() {
-                let read = earlierReads[key] ?? .unreadable
-                await retryEarlierUpload(key, retry: retry, read: read)
-                // Unreadable entries need no network lookup and keep waiting for the next backoff.
-                if read != .unreadable {
-                    // Every lookup yields to due effects, including a restore requested while it awaited.
-                    reconcileAgain = true
-                    break
-                }
-            }
         } while reconcileAgain && !closed
-        scheduleReconcileTimer(advanceBackoff: retryLaterTrash)
-    }
-
-    /// Startup already loaded the source states. Reuse those keys after the first publication, and re-read each
-    /// current decision in the store before writing. Incomplete loads add their repaired rows on a later pass.
-    private func queueLaterTrashRecovery() {
-        guard !closed else { return }
-        // At most one remembered generation per current excluded source. Unknown keys retry independently below;
-        // this cache only stops an incomplete load from continually refilling its own startup queue.
-        startupLaterTrashGenerations = startupLaterTrashGenerations.filter {
-            sourceStates[$0.key]?.desired == .excluded
-        }
-        for state in sourceStates.values where state.desired == .excluded && state.remoteTrashed {
-            guard startupLaterTrashGenerations[state.key] != state.generation else { continue }
-            startupLaterTrashGenerations[state.key] = state.generation
-            startupLaterTrashKeys.insert(state.key)
-        }
-        guard laterTrashRecoveryTask == nil, !startupLaterTrashKeys.isEmpty else { return }
-        laterTrashRecoveryTask = Task { [weak self] in await self?.recoverLaterTrash() }
-    }
-
-    private func recoverLaterTrash() async {
-        defer { laterTrashRecoveryTask = nil }
-        while !closed, !Task.isCancelled, !startupLaterTrashKeys.isEmpty {
-            let keys = Array(startupLaterTrashKeys.prefix(Self.laterTrashBatchSize))
-            startupLaterTrashKeys.subtract(keys)
-            if resumeLaterTrash(keys) {
-                // These keys were just read. Do not retry their failure again in this same recovery pass.
-                await reconcile(retryLaterTrash: false)
-            }
-            await Task.yield()
-        }
-    }
-
-    @discardableResult
-    private func resumeLaterTrash(_ keys: [PendingSourceKey]) -> Bool {
-        var needsReconcile = false
-        for key in keys {
-            switch store.resumeLaterTrash(for: key, at: now()) {
-            case .unreadable:
-                unreadableLaterTrashKeys.insert(key)
-                needsReconcile = true
-            case .scheduled:
-                unreadableLaterTrashKeys.remove(key)
-                needsReconcile = true
-            case .unchanged: unreadableLaterTrashKeys.remove(key)
-            }
-        }
-        reloadSourceStatesPublishingHeals(keys)
-        return needsReconcile
+        scheduleReconcileTimer()
     }
 
     private func performQueueSync(
@@ -2381,9 +2073,7 @@ public actor PendingBackupCoordinator {
                 guard outcome == .remoteTrashed else { return now().addingTimeInterval(delay) }
                 return compensated ? now().addingTimeInterval(60) : nil
             }
-            // An edit of the source can replace the restored photo after its upload, also while a read runs: that trash
-            // is the replacement, not a late trash, and the newer version is the backup. The journal names the photo
-            // before the replacement trashes it, so a read that sees this trash also sees the journal entry.
+            // A previous release may have retired this version deliberately during an edit.
             let before = await restoredPhotoOutcome(state)
             guard !closed else { return }
             if before == .remoteTrashed, replacedByEdit(state) {
@@ -2456,113 +2146,31 @@ public actor PendingBackupCoordinator {
         scheduleMembershipPublish()
     }
 
-    private func checkPriorTrash(
-        _ states: [PendingSourceState], volume: String
-    ) async -> [PhotoUID: PendingTrashObservation] {
-        let photos = Set(states.compactMap { $0.remoteOperation == .remoteTrash ? $0.remote : nil })
-        guard !photos.isEmpty, let relations,
-            (try? await relations.ownPhotosVolumeID()) == volume
-        else { return [:] }
-        let own = photos.filter { $0.inVolume(volume).volumeID == volume }
-        var checked: [PhotoUID: PendingTrashObservation] = [:]
-        for photo in photos.subtracting(own) { checked[photo] = .removed }
-        let ids = Set(own.map(\.nodeID))
-        guard !ids.isEmpty, let read = try? await relations.linkVisibility(of: Array(ids)) else { return checked }
-        let missing = ids.subtracting(read.keys)
-        let snapshot = missing.isEmpty ? nil : try? await relations.linkStateSnapshot(of: Array(missing))
-        for photo in own {
-            switch read[photo.nodeID]?.rootCopyAnswer {
-            case .activeMain: checked[photo] = .active
-            case .trashed: checked[photo] = .removed
-            case nil where snapshot?.confirmsOmission(of: [photo.nodeID]) == true: checked[photo] = .removed
-            default: break
-            }
-        }
-        return checked
-    }
-
-    private func deferAttempts(_ states: ArraySlice<PendingSourceState>) {
-        let date = now()
-        for state in states where !effectWriteIsPending(state.key) {
-            writeEffect(.deferAttempt(generation: state.generation), for: state.key, at: date)
-        }
-        reloadSourceStates(states.map(\.key))
-    }
-
-    /// Returns true when the request needs a retry and later requests must wait.
-    private func performRemote(_ effect: PendingSourceEffect, _ states: [PendingSourceState]) async -> Bool {
+    private func performRestore(_ states: [PendingSourceState]) async {
         let states = states.filter { !effectWriteIsPending($0.key) }
-        guard !states.isEmpty else { return false }
+        guard !states.isEmpty else { return }
         let volume = await effects.photosVolumeID()
-        guard !closed else { return false }
+        guard !closed else { return }
         guard let volume, !volume.isEmpty else {
-            deferAttempts(states[...])
-            return true
+            finish(.remoteRestore, states, succeeded: false, at: now())
+            return
         }
-        let checked = effect == .remoteTrash ? await checkPriorTrash(states, volume: volume) : [:]
-        guard !closed else { return false }
-        // Marked right before dispatch, and only while the state still wants this effect for the same
-        // generation: a decision taken during the volume lookup wins. Until a confirmed completion, new
-        // decisions treat the request as possibly done.
-        guard let marked = store.beginRemoteOperation(effect, for: states, checkedTrash: checked) else {
+        // A new decision during the volume lookup wins. Dispatch only the states still marked for restore.
+        guard let marked = store.beginRestore(for: states) else {
             beginFailedKeys.formUnion(states.map(\.key))
-            return false
+            return
         }
         let dispatched = states.filter { marked.contains($0.key) }
-        // An unanswered move keeps its marker. A later target without a marker can run immediately.
-        let skipped = states.filter { !marked.contains($0.key) }
-        if effect == .remoteTrash, !skipped.isEmpty {
-            reloadSourceStates(skipped.map(\.key))
-            var deferred: [PendingSourceState] = []
-            for state in skipped {
-                guard !unreadableSourceStates.contains(state.key), let current = sourceStates[state.key],
-                    current.needsRemoteTrash
-                else { continue }
-                if current.remoteOperation == .remoteTrash && current.generation == state.generation {
-                    deferred.append(state)
-                } else {
-                    reconcileAgain = true
-                }
-            }
-            deferAttempts(deferred[...])
-            listsDirty = true
-            scheduleMembershipPublish()
-        }
         guard !dispatched.isEmpty else {
-            if effect != .remoteTrash { reloadSourceStates(states.map(\.key)) }
-            return false
+            reloadSourceStates(states.map(\.key))
+            return
         }
         let uids = dispatched.compactMap { Self.normalized($0.remote, volume: volume) }
-        let result: PendingBatchEffectResult =
-            switch effect {
-            case .remoteTrash: await effects.trashRemote(uids)
-            case .remoteRestore: await effects.restoreRemote(uids)
-            case .queueSync: .done
-            }
-        guard !closed else { return false }
-        // Only photos without a confirmed answer try again. A photo that can no longer be trashed or restored
-        // (deleted permanently) needs no further attempt, and one unanswered photo never holds back the others.
-        let unapplied = effect == .remoteTrash ? result.notApplied : []
-        finish(
-            effect, dispatched, at: now(),
-            unappliedTrash: { state in
-                Self.normalized(state.remote, volume: volume).map(unapplied.contains) == true
-            },
-            succeeded: { state in
-                Self.normalized(state.remote, volume: volume).map { !result.retry.contains($0) } ?? true
-            })
-        // A finished trash can leave the trash of a later commit due, see
-        // `PendingBackupManifestStore.completeEffectResult`.
-        // A source whose state cannot be read now is retried by the backoff timer of `scheduleReconcileTimer`.
-        let movedOn = dispatched.contains { dispatchedState in
-            // A last known state can be older than the effect; only a fresh read shows that the trash moved on.
-            guard !unreadableSourceStates.contains(dispatchedState.key), let state = sourceStates[dispatchedState.key]
-            else { return false }
-            return state.needsRemoteTrash && state.remoteOperation == nil
-                && state.remote?.nodeID != dispatchedState.remote?.nodeID
+        let result = await effects.restoreRemote(uids)
+        guard !closed else { return }
+        finish(.remoteRestore, dispatched, at: now()) { state in
+            Self.normalized(state.remote, volume: volume).map { !result.retry.contains($0) } ?? true
         }
-        if effect == .remoteTrash, movedOn { reconcileAgain = true }
-        return !result.retry.isEmpty
     }
 
     private func finish(_ effect: PendingSourceEffect, _ states: [PendingSourceState], succeeded: Bool, at date: Date) {
@@ -2573,7 +2181,7 @@ public actor PendingBackupCoordinator {
         _ effect: PendingSourceEffect,
         _ states: [PendingSourceState],
         at date: Date,
-        unappliedTrash: (PendingSourceState) -> Bool = { _ in false }, succeeded: (PendingSourceState) -> Bool
+        succeeded: (PendingSourceState) -> Bool
     ) {
         for state in states {
             if succeeded(state) {
@@ -2581,10 +2189,7 @@ public actor PendingBackupCoordinator {
                     .complete(effect, generation: state.generation, remoteLinkID: state.remote?.nodeID),
                     for: state.key, at: date)
             } else {
-                writeEffect(
-                    .deferAttempt(
-                        generation: state.generation, unappliedTrash: unappliedTrash(state) ? state.remote : nil),
-                    for: state.key, at: date)
+                writeEffect(.deferAttempt(generation: state.generation), for: state.key, at: date)
             }
         }
         reloadSourceStates(states.map(\.key))
@@ -2616,13 +2221,8 @@ public actor PendingBackupCoordinator {
             let result = store.completeEffectResult(
                 effect, for: key, generation: generation, remoteLinkID: remoteLinkID, at: date)
             saved = result != .failed
-            if result == .laterHandoffUnreadable {
-                unreadableLaterTrashKeys.insert(key)
-            } else if saved, effect == .remoteTrash {
-                unreadableLaterTrashKeys.remove(key)
-            }
-        case .deferAttempt(let generation, let unapplied):
-            saved = store.deferEffects(for: key, at: date, generation: generation, unappliedTrash: unapplied)
+        case .deferAttempt(let generation):
+            saved = store.deferEffects(for: key, at: date, generation: generation)
         }
         if saved {
             pendingEffectWrites.removeValue(forKey: key)
@@ -2651,9 +2251,7 @@ public actor PendingBackupCoordinator {
         reconcileTimer = nil
         guard !closed else { return }
         let delay: Duration
-        if sourceStatesDegraded || actionsDegraded || writesDegraded || !unreadableLaterTrashKeys.isEmpty
-            || !earlierUploadRetries.isEmpty
-        {
+        if sourceStatesDegraded || actionsDegraded || writesDegraded {
             // An unreadable row or an unsaved result stays due, so its stored date would retry it every second.
             let limit = configuration.unreadableRetryLimit
             let next =
@@ -2679,7 +2277,7 @@ public actor PendingBackupCoordinator {
         reconcileTimer = Task { [weak self, sleep] in
             try? await sleep(delay)
             guard !Task.isCancelled else { return }
-            await self?.reconcile(retryEarlierUploads: true)
+            await self?.reconcile()
         }
     }
 
@@ -2700,7 +2298,7 @@ public actor PendingBackupCoordinator {
         return sourceStates.values.filter { state in
             !unreadableSourceStates.contains(state.key) && !hiddenKeys.contains(state.key)
                 && !restoreRecheckIsPaused(state)
-                && (state.needsQueueSync || state.needsRemoteTrash || state.needsRemoteRestore)
+                && (state.needsQueueSync || state.needsRemoteRestore)
                 && (includingDue || state.nextAttemptAt > current)
         }.map(\.nextAttemptAt).min()
     }
@@ -2823,7 +2421,7 @@ public actor PendingBackupCoordinator {
         if !reconcileRunning {
             if actionsDegraded || writesDegraded, unreadableRetry == nil {
                 scheduleReconcileTimer()
-            } else if !actionsDegraded, !sourceStatesDegraded, !writesDegraded, earlierUploadRetries.isEmpty,
+            } else if !actionsDegraded, !sourceStatesDegraded, !writesDegraded,
                 unreadableRetry != nil
             {
                 // Every read is clean again outside a reconcile: the episode ends, and a new failure starts over.

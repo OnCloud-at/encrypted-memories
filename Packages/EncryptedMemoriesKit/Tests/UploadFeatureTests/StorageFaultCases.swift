@@ -52,7 +52,7 @@ let storageFaultCases: [any StorageFaultCase] = [
     BackupRunCase(),
     BackupExecutionLockCase(),
     ManualUploadCase(),
-    PendingTrashCase(),
+    PendingExclusionCase(),
     AlbumSyncRefusalWriteBackCase(),
     AlbumSyncMappingUpsertCase(),
     AlbumSyncSelectionWriteCase(),

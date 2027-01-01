@@ -42,7 +42,7 @@ public final class ProtonClientFacade {
     public let photoUploader: any PhotoUploading
     /// Marks a main photo as a series when backup adds the members that an earlier build left out.
     public let photoTagAdder: any PhotoTagAdding
-    /// "Keep Only Favorites" for a series of the account's own library. Nil while uploads are disabled.
+    /// Save burst favorites separately in this library. Nil while uploads are disabled.
     public let seriesDissolution: SeriesDissolutionOrchestrator?
     /// The journaled revert to original of edited photos. The app resumes it at start; it finishes only the trash and
     /// device steps of a confirmed copy and never makes a copy. Nil while uploads are disabled.
@@ -187,7 +187,6 @@ public final class ProtonClientFacade {
                 else { return nil }
                 return EditedPhotoReplacement(
                     remote: bridge,
-                    albums: albumCarryOver,
                     relations: checker,
                     identities: identities,
                     journal: journal

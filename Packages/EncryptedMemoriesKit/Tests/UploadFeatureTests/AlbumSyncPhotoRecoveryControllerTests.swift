@@ -1065,7 +1065,7 @@ private struct RecoveryControllerFixture {
         configure(&configuration, device)
         controller = AlbumSyncController(
             configuration: configuration, identityResolver: device.identityResolver,
-            uploader: device.deviceRemote, remoteOps: remote)
+            uploader: device.server, remoteOps: remote)
         controller.recordFinishedRun(
             seedPreviousProblem ? [initialProblem] : report.problems,
             albumID: "local-album", recoveryContext: remote.context)

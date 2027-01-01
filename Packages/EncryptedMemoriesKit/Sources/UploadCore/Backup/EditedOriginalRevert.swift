@@ -4,7 +4,8 @@ import PhotosCore
 public typealias EditedPhotoRevertSelection = (names: EditedPhotoRevertNames, related: Set<String>, raw: String?)
 
 /// Remote reads and writes of the revert to original. The backend implements it; tests use a fake.
-public protocol EditedOriginalRevertRemote: EditReplacementRemote, OriginalFileProvider, RelatedFileTransferring {
+public protocol EditedOriginalRevertRemote: PhotoCarryOverRemote, OriginalFileProvider, RelatedFileTransferring {
+    func trashReplaced(_ uids: [PhotoUID]) async throws
     /// Metadata of the hidden original that the restored copy keeps: filename, type, capture time and encrypted
     /// sections. The hidden original is read like a series member.
     func originalSource(for uid: PhotoUID) async throws -> SeriesMemberSource

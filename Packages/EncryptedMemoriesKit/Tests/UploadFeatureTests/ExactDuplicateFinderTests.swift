@@ -7013,7 +7013,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let free = server.seedLink(digest: digest("a"))
         let asset = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "asset-edit")
         try journal.addSuperseded(superseded, for: asset)
-        try journal.prepareToRetire(["link-9999": [retiringVideo.nodeID]], for: asset)
+        try journal.seedRetireIntent(["link-9999": [retiringVideo.nodeID]], for: asset)
         indexServer()
 
         let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)

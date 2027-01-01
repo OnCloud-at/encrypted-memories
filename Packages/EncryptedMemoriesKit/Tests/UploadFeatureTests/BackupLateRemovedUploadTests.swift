@@ -13,11 +13,11 @@ final class BackupLateRemovedUploadTests: XCTestCase {
         try await assertLateUploadSurvives(timeout: true, excluded: false)
     }
 
-    func testCancellationKeepsAnExcludedSourcesLateUploadOwedToTrashAfterReopen() async throws {
+    func testCancellationKeepsAnExcludedSourcesLateUploadInTheLibraryAfterReopen() async throws {
         try await assertLateUploadSurvives(timeout: false, excluded: true)
     }
 
-    func testTimeoutKeepsAnExcludedSourcesLateUploadOwedToTrashAfterReopen() async throws {
+    func testTimeoutKeepsAnExcludedSourcesLateUploadInTheLibraryAfterReopen() async throws {
         try await assertLateUploadSurvives(timeout: true, excluded: true)
     }
 
@@ -75,7 +75,7 @@ final class BackupLateRemovedUploadTests: XCTestCase {
         if excluded {
             XCTAssertNotNil(
                 pending.exclude(
-                    [PendingExclusionRequest(key: key, presentation: nil, remote: nil, revision: removed.revision)],
+                    [PendingExclusionRequest(key: key, presentation: nil, revision: removed.revision)],
                     at: clock.now), file: file, line: line)
         }
         let removal = Task {
@@ -113,8 +113,7 @@ final class BackupLateRemovedUploadTests: XCTestCase {
         if excluded {
             let owed = try XCTUnwrap(reopened.sourceStateRead(for: key).state, file: file, line: line)
             XCTAssertEqual(owed.desired, .excluded, file: file, line: line)
-            XCTAssertEqual(owed.remote, testUID(name), file: file, line: line)
-            XCTAssertTrue(owed.needsRemoteTrash, file: file, line: line)
+            XCTAssertNil(owed.remote, file: file, line: line)
         } else {
             XCTAssertEqual(reopened.sourceStateRead(for: key), .readable(nil), file: file, line: line)
         }

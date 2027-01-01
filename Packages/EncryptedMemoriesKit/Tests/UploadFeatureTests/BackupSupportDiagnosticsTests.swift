@@ -59,7 +59,7 @@ final class BackupSupportDiagnosticsTests: XCTestCase {
         try journal.addSuperseded(PhotoUID(volumeID: privateValues[4], nodeID: privateValues[3]), for: source)
         try journal.addSuperseded(PhotoUID(volumeID: privateValues[4], nodeID: "private-retired"), for: source)
         try journal.settle(["private-retired"], related: ["private-related"], trashed: true, for: source)
-        try journal.prepareToRetire([privateValues[3]: ["private-intent"]], for: source)
+        try journal.seedRetireIntent([privateValues[3]: ["private-intent"]], for: source)
 
         let data = try await SupportDiagnosticsExporter.makeJSONData(sources: sources)
         let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

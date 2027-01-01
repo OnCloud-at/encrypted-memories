@@ -38,7 +38,7 @@ final class PendingBackupActionIsolationTests: XCTestCase {
             let date = Date(timeIntervalSince1970: 1_750_000_000.75)
             let bad = key("blocked")
             let target = key("new-state")
-            _ = try XCTUnwrap(store.exclude([.init(key: bad, presentation: nil, remote: nil)], at: date))
+            _ = try XCTUnwrap(store.exclude([.init(key: bad, presentation: nil)], at: date))
             try change(
                 "UPDATE source_state SET desired='future-state', needs_queue_sync=0 WHERE source_id='blocked';", at: url
             )
@@ -54,7 +54,7 @@ final class PendingBackupActionIsolationTests: XCTestCase {
                         key: target, revision: .init(rawValue: 9), remote: remote(target), kind: .uploaded,
                         createdAt: date, acknowledged: true)), .failed)
             // This state appears after the inventory read, so only the fresh keyed read can reject it.
-            _ = try XCTUnwrap(store.exclude([.init(key: target, presentation: nil, remote: nil)], at: date))
+            _ = try XCTUnwrap(store.exclude([.init(key: target, presentation: nil)], at: date))
             try change(
                 "UPDATE source_state SET desired='\(desired)', needs_queue_sync=0 WHERE source_id='new-state';", at: url
             )
@@ -99,13 +99,7 @@ final class PendingBackupActionIsolationTests: XCTestCase {
                 .failed)
         }
         XCTAssertTrue(store.setFavoriteIntent(bad, favorite: false, at: date))
-        _ = try XCTUnwrap(
-            store.exclude(
-                [PendingExclusionRequest(key: bad, presentation: nil, remote: remote(bad))], at: date))
-        // Every case has identical duties. Only one enum field differs from the healthy control.
-        try change(
-            "UPDATE source_state SET needs_queue_sync=0, needs_remote_trash=0 WHERE source_id='blocked';",
-            at: url)
+        try store.seedLegacy(bad, .removed(remote(bad)), at: date, queue: false)
         if damage == .sourceState {
             try change("UPDATE source_state SET desired='future-state' WHERE source_id='blocked';", at: url)
         } else if damage == .action {
@@ -239,7 +233,6 @@ private actor IsolationEffects: PendingBackupEffects {
         case album(PhotoUID, String)
         case remove([String])
         case returned([PendingSourceKey])
-        case trash([PhotoUID])
         case restore([PhotoUID])
     }
 
@@ -263,10 +256,6 @@ private actor IsolationEffects: PendingBackupEffects {
     func returnToBackup(_ states: [PendingSourceState]) async -> [PendingSourceKey: PendingBackupReturnOutcome] {
         events.append(.returned(states.map(\.key)))
         return Dictionary(uniqueKeysWithValues: states.map { ($0.key, .completed) })
-    }
-    func trashRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-        events.append(.trash(uids))
-        return .done
     }
     func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
         events.append(.restore(uids))

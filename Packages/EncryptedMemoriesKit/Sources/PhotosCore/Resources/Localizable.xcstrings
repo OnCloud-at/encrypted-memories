@@ -1355,6 +1355,12 @@
         "en": { "stringUnit": { "state": "translated", "value": "Undo" } }
       }
     },
+    "pending.remove_from_backup": {
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Aus der Sicherung nehmen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Remove from Backup" } }
+      }
+    },
     "pending.delete_notice": {
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Aus dem Backup entfernt" } },
@@ -1365,12 +1371,6 @@
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Vom Backup ausgenommen" } },
         "en": { "stringUnit": { "state": "translated", "value": "Excluded from Backup" } }
-      }
-    },
-    "backup.excluded_footer": {
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Fotos, die du vor dem Backup gelöscht hast. Sie bleiben in Apple Fotos." } },
-        "en": { "stringUnit": { "state": "translated", "value": "Photos you deleted before they were backed up. They stay in Apple Photos." } }
       }
     },
     "backup.excluded_include": {
@@ -1393,8 +1393,8 @@
     },
     "backup.excluded_empty_description": {
       "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Fotos, die du vor dem Backup löschst, erscheinen hier." } },
-        "en": { "stringUnit": { "state": "translated", "value": "Photos you delete before they are backed up appear here." } }
+        "de": { "stringUnit": { "state": "translated", "value": "Hier siehst du Fotos, die du aus der Sicherung nimmst." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Photos you remove from backup appear here." } }
       }
     },
     "viewer.local_media_unavailable": {
@@ -2135,13 +2135,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Cellular data is off for backups." } },
         "de": { "stringUnit": { "state": "translated", "value": "Mobile Daten sind für Backups aus." } }
-      }
-    },
-    "settings.backup_excluded_footer": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Photos you deleted before they were backed up." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Fotos, die du vor dem Backup gelöscht hast." } }
       }
     },
     "settings.backup_use_mobile_data": {
@@ -5146,15 +5139,15 @@
     },
     "error.series_not_own_library": {
       "extractionState": "manual",
-      "comment": "Keep Only Favorites refused: the burst is in a shared album, not in the user's own library.",
+      "comment": "The burst belongs to a different library.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Only bursts in your own library can be reduced to favorites." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Nur Serien in deiner eigenen Mediathek lassen sich auf Favoriten reduzieren." } }
+        "en": { "stringUnit": { "state": "translated", "value": "You can only save favorites separately from your own library." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Du kannst nur Favoriten aus deiner eigenen Mediathek einzeln sichern." } }
       }
     },
     "error.series_library_unavailable": {
       "extractionState": "manual",
-      "comment": "Keep Only Favorites failed: the library's upload service is missing, for example because uploads are off. No retry is offered.",
+      "comment": "The library cannot save burst favorites while uploads are off.",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "The library is not available right now." } },
         "de": { "stringUnit": { "state": "translated", "value": "Die Mediathek ist gerade nicht verfügbar." } }
@@ -5185,16 +5178,8 @@
     "error.series_copy_not_confirmed": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "A saved favorite could not be confirmed. The burst was not moved to Recently Deleted." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ein gesicherter Favorit konnte nicht bestätigt werden. Die Serie wurde nicht nach „Zuletzt gelöscht“ verschoben." } }
-      }
-    },
-    "error.series_trash_not_confirmed": {
-      "extractionState": "manual",
-      "comment": "The trash request returned, but the burst photos were still in the library.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The burst could not be moved to Recently Deleted. Your favorites are saved, and the app tries again." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Serie konnte nicht nach „Zuletzt gelöscht“ verschoben werden. Die Favoriten sind gesichert, die App versucht es erneut." } }
+        "en": { "stringUnit": { "state": "translated", "value": "A saved favorite could not be confirmed." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein gesicherter Favorit konnte nicht bestätigt werden." } }
       }
     },
     "error.upload_file_missing %@": {

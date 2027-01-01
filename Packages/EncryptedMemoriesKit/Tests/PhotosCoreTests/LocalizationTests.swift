@@ -17,7 +17,15 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(L10n.deleteTitle(items: [video]), L10n.string("trash.delete_video"))
         XCTAssertEqual(L10n.deleteTitle(items: [photo, video]), L10n.string("trash.delete_items \(2)"))
         XCTAssertEqual(L10n.deleteTitle(items: [item("application/octet-stream")]), L10n.string("trash.delete_item"))
-        XCTAssertEqual(L10n.deleteTitle(items: [photo], count: 2), L10n.string("trash.delete_items \(2)"))
+        XCTAssertEqual(
+            L10n.deleteTitle(items: [photo], uids: [photo.uid, video.uid]), L10n.string("trash.delete_items \(2)"))
+        let local = PhotoUID(localPending: .photoLibrary, identifier: "local")
+        XCTAssertEqual(L10n.deleteTitle(items: [photo], uids: [photo.uid, local]), L10n.string("trash.delete_one"))
+        XCTAssertEqual(
+            L10n.deleteMessage(.init([photo.uid, local])),
+            L10n.string("trash.message_one") + "\n" + L10n.string("pending.remove_from_backup") + ": 1")
+        XCTAssertEqual(L10n.deleteTitle(items: [], uids: [local]), L10n.string("pending.remove_from_backup"))
+        XCTAssertNil(L10n.deleteMessage(.init([local])))
         XCTAssertEqual(L10n.deleteSelectionLabel(count: 1), L10n.string("selection.delete_one"))
         XCTAssertEqual(L10n.deleteSelectionLabel(count: 2), L10n.string("selection.delete_other \(2)"))
         let copy = [

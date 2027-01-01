@@ -1,12 +1,8 @@
 import Foundation
+import PhotosCore
 
-/// Selects a reusable standalone copy or a safe upload action for a related photo. The series dissolution and the
-/// revert of an edited photo use the same rule. The series dissolution passes the member's link ID and the series link
-/// IDs unchanged.
-///
-/// The standard upload dedupe cannot be used here. The source's bytes already exist remotely as the source
-/// itself, so the standard rule would answer "active duplicate" and link the copy to the very photo that is
-/// about to move to the trash. The copy would be lost.
+/// The source of a burst favorite or a restored original is already on the server. It cannot count as a
+/// separate copy of itself.
 ///
 /// Rule. Proton's duplicate rows for the upload name are read, and every row that belongs to the source
 /// compound is ignored, because the compound is the source and not a copy. The source's own row is ignored
@@ -27,34 +23,57 @@ public enum RelatedPhotoCopyPolicy {
         case blockedByForeignDraft
     }
 
+    /// What current server evidence says about one possible copy.
+    enum Standing: Equatable {
+        /// An active photo of its own.
+        case independent
+        /// A file of another photo, or a burst.
+        case dependent
+        case gone, unknown
+    }
+
+    static func standing(of link: String, role: RemoteLinkVisibility?, tags: Set<Int>?) -> Standing {
+        switch role?.rootCopyAnswer {
+        case .activeMain:
+            guard let tags else { return .unknown }
+            return tags.contains(PhotoTag.bursts.rawValue) ? .dependent : .independent
+        case .elsewhere:
+            guard let parent = role?.mainPhotoLinkID, !parent.isEmpty, parent != link else { return .unknown }
+            return .dependent
+        case .trashed, nil: return .gone
+        case .notFinal: return .unknown
+        }
+    }
+
+    /// The links of active rows with the same name and bytes outside `excluded`, each once, in the order of the rows.
+    static func matches(
+        in items: [RemotePhotoDuplicate], nameHash: String, contentHash: String, excluding excluded: Set<String>
+    ) -> [String] {
+        var seen = excluded
+        return items.compactMap { item in
+            guard item.nameHash == nameHash, item.linkState == .active, item.contentHash == contentHash,
+                let link = item.linkID, !link.isEmpty, seen.insert(link).inserted
+            else { return nil }
+            return link
+        }
+    }
+
     /// Decides how one related photo becomes a standalone copy.
     ///
     /// - Parameters:
+    ///   - adopted: The match that the caller accepted as a copy.
+    ///   - items: Duplicate rows for the name hash from the backend.
     ///   - nameHash: The remote name hash of the photo to copy.
-    ///   - contentHash: The remote content hash HMAC of the photo to copy.
-    ///   - remoteItems: Duplicate rows for the name hash from the backend.
-    ///   - sourceLinkID: The link ID of the source photo (the member or related file being copied).
-    ///   - compoundLinkIDs: The link IDs of the source compound (all related files of the source).
+    ///   - excluded: The links of the source and its compound, as for `matches`.
     ///   - currentClientUID: The uploading client's self-chosen identifier.
-    /// - Returns: The decision for the copy operation.
-    public static func decide(
-        nameHash: String,
-        contentHash: String,
-        remoteItems: [RemotePhotoDuplicate],
-        sourceLinkID: String,
-        compoundLinkIDs: Set<String>,
+    static func decide(
+        adopting adopted: String?, in items: [RemotePhotoDuplicate], nameHash: String, excluding excluded: Set<String>,
         currentClientUID: String?
     ) -> Decision {
-        let candidates = remoteItems.filter { item in
-            item.nameHash == nameHash && item.linkID != sourceLinkID
-                && !(item.linkID.map { compoundLinkIDs.contains($0) } ?? false)
+        if let adopted { return .adopt(remoteLinkID: adopted) }
+        let drafts = items.filter {
+            $0.nameHash == nameHash && $0.linkState == .draft && !($0.linkID.map(excluded.contains) ?? false)
         }
-        if let linkID = candidates.first(where: {
-            $0.linkState == .active && $0.contentHash == contentHash && !($0.linkID ?? "").isEmpty
-        })?.linkID {
-            return .adopt(remoteLinkID: linkID)
-        }
-        let drafts = candidates.filter { $0.linkState == .draft }
         guard !drafts.isEmpty else { return .upload(replacingDraft: false) }
         if let currentClientUID, drafts.allSatisfy({ $0.clientUID == currentClientUID }) {
             return .upload(replacingDraft: true)

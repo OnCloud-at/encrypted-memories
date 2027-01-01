@@ -3,8 +3,7 @@ import PhotosCore
 
 /// The earlier uploads of one photo-library primary after the person edited the photo.
 public struct EditReplacementJournalEntry: Sendable, Equatable, Codable {
-    /// Photos that held earlier bytes of this primary. The backup moves them to the trash after the edited photo and
-    /// its secondaries are uploaded.
+    /// Earlier uploads whose new revision is still being verified.
     public var superseded: [PhotoUID]
     /// Targets discovered only through the optional remote index. An incomplete read must keep these targets. They
     /// stay out of `superseded`, which earlier app versions read: those versions lack the guards that prove them.
@@ -17,10 +16,7 @@ public struct EditReplacementJournalEntry: Sendable, Equatable, Codable {
     public var uploadedEdit: Bool?
     /// Related links by earlier main, recorded before its trash. Nil in journals of earlier builds.
     public var retireIntent: [String: [String]]?
-    /// Main links of `superseded`, `remoteSuperseded`, and `retired` that are proven earlier uploads of this photo:
-    /// its own uploads, and links with its iCloud identifier. Only these links appear in the lineage marker, and only
-    /// these local targets move to the trash without a twin check of their files. Nil in journals of earlier builds,
-    /// so their links stay unnamed and need that check.
+    /// Only proven earlier uploads and their inherited history may appear in a lineage marker.
     public var proven: [String]?
     /// The uploads that a proven remote photo replaced, by that photo, as its lineage named them.
     public var inherited: [String: [String]]?
@@ -150,8 +146,8 @@ extension EditReplacementJournalEntry {
     }
 }
 
-/// Durable record of edited photos that replace their earlier upload. The dedupe pipeline adds the earlier
-/// photo before its manifest record forgets it; the backup runner retires it after the trash write.
+/// The dedupe pipeline records earlier uploads before replacing their manifest entries. The runner settles
+/// each link after checking the new backup and any move left by a previous version.
 public protocol EditReplacementJournaling: DeletionDecisionLog {
     func backUpAgain(revision: UploadBackupRevision, for source: UploadSourceIdentity) throws
     func startDeletionCheck(at date: Date, for source: UploadSourceIdentity) throws
@@ -168,13 +164,11 @@ public protocol EditReplacementJournaling: DeletionDecisionLog {
     /// One in-memory snapshot for admission after a queue reset, without reading each queued source.
     func supersededSourceIdentifiers() -> Set<String>
     func addSuperseded(_ uid: PhotoUID, for source: UploadSourceIdentity) throws
-    /// Adds a target that requires a complete index read before retirement. Existing local targets stay local.
+    /// Adds an earlier upload discovered in the remote index. Existing local targets stay local.
     func addRemoteSuperseded(_ uid: PhotoUID, for source: UploadSourceIdentity) throws
     /// Marks a superseded main as a proven earlier upload, with the uploads that it replaced. Call it after the link
     /// joins the targets: an entry without targets keeps no proof.
     func addProven(_ nodeID: String, inherited: [String], for source: UploadSourceIdentity) throws
-    /// Records related links before trashing their mains, without retiring active links.
-    func prepareToRetire(_ relatedByMain: [String: [String]], for source: UploadSourceIdentity) throws
     /// Clears an earlier intent when a retry confirms that its main is still active.
     func clearRetireIntent(_ nodeIDs: Set<String>, for source: UploadSourceIdentity) throws
     /// Removes the photos from `superseded`. With `trashed` true they and `related` join `retired`.
@@ -378,14 +372,6 @@ public final class EditReplacementJournalFileStore: EditReplacementJournaling, @
         }
     }
 
-    public func prepareToRetire(_ relatedByMain: [String: [String]], for source: UploadSourceIdentity) throws {
-        try update(source) { entry in
-            var intent = entry.retireIntent ?? [:]
-            for (main, related) in relatedByMain { intent[main] = related.sorted() }
-            entry.retireIntent = intent.isEmpty ? nil : intent
-        }
-    }
-
     public func clearRetireIntent(_ nodeIDs: Set<String>, for source: UploadSourceIdentity) throws {
         try update(source) { entry in
             for nodeID in nodeIDs { entry.retireIntent?[nodeID] = nil }
@@ -522,7 +508,7 @@ public final class EditReplacementJournalFileStore: EditReplacementJournaling, @
         try update(source) { entry in entry.retired.removeAll(where: nodeIDs.contains) }
     }
 
-    private func update(_ source: UploadSourceIdentity, _ change: (inout EditReplacementJournalEntry) -> Void) throws {
+    func update(_ source: UploadSourceIdentity, _ change: (inout EditReplacementJournalEntry) -> Void) throws {
         let compaction: (@Sendable () -> Void)? = try lock.withLock {
             let key = Self.key(source)
             var entry = entries[key] ?? EditReplacementJournalEntry()

@@ -29,11 +29,10 @@ import UploadCore
                 return PhotoLibraryCatalogMapper.entry(for: info, observedAt: date)
             }
             try #require(catalog.upsertBatch(entries))
-            let requests = zip(keys.prefix(2), entries).map { key, entry in
-                PendingExclusionRequest(
-                    key: key, presentation: PhotoLibraryPendingMetadataProvider.metadata(for: entry), remote: nil)
+            for (key, entry) in zip(keys.prefix(2), entries) {
+                try fixture.store.seedLegacy(
+                    key, .shortcut, at: date, presentation: PhotoLibraryPendingMetadataProvider.metadata(for: entry))
             }
-            _ = try #require(fixture.store.exclude(requests, at: date))
             let queue = try #require(fixture.controller.pendingQueue as? UploadBackupSyncQueueManifestStore)
             for key in keys.suffix(2) {
                 try #require(
@@ -62,7 +61,7 @@ import UploadCore
             catalog.close()
         }
 
-        @Test func aTrashConfirmationKeepsThePhotosThatWereWaitingWhenItOpened() async throws {
+        @Test func aRemovalConfirmationKeepsThePhotosThatWereWaitingWhenItOpened() async throws {
             let fixture = try Fixture(withPhotoEngine: true)
             defer { fixture.remove() }
             fixture.controller.setEnabledForTesting()
@@ -96,7 +95,7 @@ import UploadCore
                 let handoff = PendingHandoff(
                     key: key, revision: revision, remote: .init(volumeID: "volume", nodeID: key.identifier),
                     kind: uploaded ? .uploaded : .deduplicated, createdAt: date)
-                try #require(fixture.store.recordHandoff(handoff, trashesExcluded: uploaded) == .recorded)
+                try #require(fixture.store.recordHandoff(handoff, allowsExcluded: uploaded) == .recorded)
                 try #require(
                     queue.upsert(
                         .init(
@@ -120,10 +119,11 @@ import UploadCore
             let found = try #require(fixture.store.sourceState(for: keys[0]))
             #expect(found.desired == .excluded)
             #expect(found.remote == nil)
-            #expect(!found.needsRemoteTrash && !found.remoteTrashed)
+            #expect(!found.remoteTrashed)
             let uploaded = try #require(fixture.store.sourceState(for: keys[1]))
-            #expect(uploaded.remote?.nodeID == "uploaded")
-            #expect(uploaded.needsRemoteTrash || uploaded.remoteTrashed)
+            #expect(uploaded.remote == nil)
+            #expect(!uploaded.remoteTrashed)
+            #expect(!uploaded.listedInTrash && !found.listedInTrash)
             await session.close()
             let replacement = try #require(
                 PendingGridSession(store: fixture.store, photoBackup: fixture.controller, remote: NoRemoteEffects()))
@@ -150,7 +150,7 @@ import UploadCore
             await recorder.beginPhotoCheck(batch, additions: [photo], metadata: [key.identifier: info])
 
             let old = PendingSourceKey(kind: .fileURL, identifier: fixture.directory.appendingPathComponent("old").path)
-            _ = try #require(fixture.store.exclude([.init(key: old, presentation: nil, remote: nil)], at: date))
+            _ = try #require(fixture.store.exclude([.init(key: old, presentation: nil)], at: date))
             let queue = try #require(
                 UploadBackupSyncQueueManifestStore(url: fixture.directory.appendingPathComponent("files.sqlite")))
             let (removed, removal) = AsyncStream.makeStream(of: [String].self)
@@ -234,7 +234,10 @@ import UploadCore
         let key = PendingSourceKey(
             kind: .fileURL, identifier: fixture.directory.appendingPathComponent("photo.heic").path)
         let remote = PhotoUID(volumeID: "volume", nodeID: "remote")
-        _ = try #require(fixture.store.exclude([.init(key: key, presentation: nil, remote: remote)], at: Date()))
+        let handoff = PendingHandoff(
+            key: key, revision: .init(rawValue: 1), remote: remote, kind: .uploaded, createdAt: Date())
+        try #require(fixture.store.recordHandoff(handoff) == .recorded)
+        try fixture.store.seedLegacy(key, .removed(remote), at: Date())
         let queue = try #require(
             UploadBackupSyncQueueManifestStore(url: fixture.directory.appendingPathComponent("files.sqlite")))
         for revision in 1...3 {
@@ -271,7 +274,7 @@ import UploadCore
             PendingGridSession(
                 store: fixture.store, photoBackup: fixture.controller,
                 remote: NoRemoteEffects(), files: files))
-        #expect(await session.restore([key.localUID]))
+        _ = await session.restoreSources(ofRemote: [remote])
         if holdTransaction {
             #expect(!queue.isOperational(), "The health check refuses an open transaction")
             #expect(connection.withLock { sqlite3_get_autocommit(connection.database) } == 0)
@@ -304,7 +307,10 @@ import UploadCore
         let key = PendingSourceKey(
             kind: .fileURL, identifier: fixture.directory.appendingPathComponent("photo.heic").path)
         let remote = PhotoUID(volumeID: "volume", nodeID: "remote")
-        _ = try #require(fixture.store.exclude([.init(key: key, presentation: nil, remote: remote)], at: Date()))
+        let handoff = PendingHandoff(
+            key: key, revision: .init(rawValue: 1), remote: remote, kind: .uploaded, createdAt: Date())
+        try #require(fixture.store.recordHandoff(handoff) == .recorded)
+        try fixture.store.seedLegacy(key, .removed(remote), at: Date())
         let queue = try #require(
             UploadBackupSyncQueueManifestStore(url: fixture.directory.appendingPathComponent("files.sqlite")))
         #expect(
@@ -325,7 +331,7 @@ import UploadCore
                 store: fixture.store, photoBackup: fixture.controller,
                 remote: NoRemoteEffects(), files: files))
 
-        #expect(await session.restore([key.localUID]))
+        _ = await session.restoreSources(ofRemote: [remote])
 
         #expect(calls.count >= 1, "the restored file reaches the file source")
         let after = fixture.store.sourceState(for: key)
@@ -372,7 +378,7 @@ import UploadCore
                     .init(
                         key: $0,
                         presentation: .init(captureTime: date, mediaType: "image/heic", displayName: "photo.heic"),
-                        remote: nil, revision: .init(rawValue: 1))
+                        revision: .init(rawValue: 1))
                 }, at: date))
         for state in excluded {
             #expect(fixture.store.completeEffect(.queueSync, for: state.key, generation: state.generation, at: date))
@@ -663,9 +669,9 @@ import UploadCore
         #expect(await eventually { session.pendingSnapshot.tiles.contains { $0.item.uid == uid } })
 
         #expect(await session.delete([uid]))
-        #expect(await eventually { !connection.trash.localUIDs.isEmpty }, "a deleted file shows in Recently Deleted")
-        #expect(connection.trash.localUIDs == session.trash.localUIDs)
-        #expect(connection.excludedTiles.map(\.item.uid) == [uid], "the Backup settings list shows the deleted file")
+        #expect(await eventually { connection.excludedTiles.map(\.item.uid) == [uid] })
+        #expect(connection.trash.isEmpty)
+        #expect(session.trash.isEmpty)
 
         _ = connection.retire()
         #expect(connection.trash.isEmpty)
@@ -931,7 +937,7 @@ import UploadCore
 
         // The replaced session still works until the caller closes it. Its changes reach its own callbacks only.
         #expect(await earlier.delete([watched.uids[0]]))
-        #expect(await eventually { earlier.trash.localUIDs == Set([watched.uids[0]]) })
+        #expect(await eventually { earlier.excludedTiles.map(\.item.uid) == [watched.uids[0]] })
         #expect(connection.trash.isEmpty, "a replaced session does not fill the lists of the connection")
         #expect(connection.excludedTiles.isEmpty)
         let favorite = PendingSourceKey(kind: .photoLibraryAsset, identifier: "local-favorite").localUID
@@ -959,7 +965,7 @@ import UploadCore
         }
         #expect(await eventually { listed() })
         #expect(await earlier.delete([watched.uids[0]]))
-        #expect(await eventually { connection.trash.localUIDs == Set([watched.uids[0]]) })
+        #expect(await eventually { connection.excludedTiles.map(\.item.uid) == [watched.uids[0]] })
         let favorite = PendingSourceKey(kind: .photoLibraryAsset, identifier: "local-favorite").localUID
         #expect(await earlier.setFavorite([favorite], favorite: true))
         #expect(await eventually { connection.favoriteRevision == 1 })
@@ -1098,14 +1104,14 @@ import UploadCore
         let shown = { uids.allSatisfy { uid in session.pendingSnapshot.tiles.contains { $0.item.uid == uid } } }
         #expect(await eventually { shown() })
         #expect(await session.delete([uids[0]]))
-        #expect(await eventually { connection.trash.localUIDs == Set([uids[0]]) })
+        #expect(await eventually { connection.excludedTiles.map(\.item.uid) == [uids[0]] })
         _ = connection.retire()
         #expect(connection.trash.isEmpty)
         let revision = connection.favoriteRevision
 
         // The retired session still works until it is closed: its next change reaches its own callbacks.
         #expect(await session.delete([uids[1]]))
-        #expect(await eventually { session.trash.localUIDs.count == 2 }, "the retired session lists both files")
+        #expect(await eventually { session.excludedTiles.count == 2 }, "the retired session lists both files")
         #expect(connection.trash.isEmpty, "a retired session does not fill the lists of the connection")
         #expect(connection.excludedTiles.isEmpty)
         let favorite = PendingSourceKey(kind: .photoLibraryAsset, identifier: "local-favorite").localUID

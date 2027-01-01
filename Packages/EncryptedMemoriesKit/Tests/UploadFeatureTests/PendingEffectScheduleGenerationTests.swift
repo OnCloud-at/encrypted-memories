@@ -58,7 +58,6 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
             effects: effects,
             recorder: recorder,
             replacementJournal: nil,
-            identities: nil,
             relations: nil,
             configuration: .init(
                 membershipInterval: .zero,
@@ -94,17 +93,17 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
     /// An included source that owes a queue sync only after `dueIn` seconds.
     private func includedParked(_ id: String, dueIn: TimeInterval) {
         XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key(id), presentation: nil, remote: nil)], at: date))
+            store.exclude([PendingExclusionRequest(key: key(id), presentation: nil)], at: date))
         XCTAssertNotNil(store.include([key(id)], at: date))
         XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + dueIn)", of: id, at: storeURL))
     }
 
-    /// An excluded source with a Proton photo whose remote trash is owed only after `dueIn` seconds.
+    /// Reopen an older confirmed move whose compensation is due after the supplied interval.
     @discardableResult
-    private func excludedOwed(_ id: String, nodeID: String, dueIn: TimeInterval) -> PhotoUID {
+    private func oweRestore(_ id: String, nodeID: String, dueIn: TimeInterval) throws -> PhotoUID {
         let remote = PhotoUID(volumeID: "vol", nodeID: nodeID)
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key(id), presentation: nil, remote: remote)], at: date))
+        try store.seedLegacy(key(id), .removed(remote), at: date)
+        XCTAssertNotNil(store.include([key(id)], at: date))
         XCTAssertTrue(
             Self.setColumns(
                 "needs_queue_sync=0, next_attempt_at=\(date.timeIntervalSince1970 + dueIn)", of: id, at: storeURL))
@@ -158,7 +157,7 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
 
     /// Control: an ordinary readable owed source parks the timer at its stored next effect date.
     func testAReadableOwedSourceParksTheReconcileTimerAtItsStoredDate() async throws {
-        excludedOwed("healthy", nodeID: "healthy-link", dueIn: 30)
+        try oweRestore("healthy", nodeID: "healthy-link", dueIn: 30)
         let clock = ScheduleClock(date)
         defer { clock.releaseAll() }
         try await startClocked(clock)
@@ -175,7 +174,7 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         includedParked("write", dueIn: 10)
         let remote = favoriteFixture("write")
         XCTAssertTrue(store.setFavoriteIntent(key("write"), favorite: true, at: date))
-        excludedOwed("healthy", nodeID: "healthy-link", dueIn: 30)
+        try oweRestore("healthy", nodeID: "healthy-link", dueIn: 30)
         let failure = KeyedWriteInterrupt(matching: "DELETE FROM pending_action")
         try failure.install(on: store)
         defer { failure.remove(from: store) }
@@ -207,7 +206,7 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         includedParked("write", dueIn: 10)
         let remote = favoriteFixture("write")
         XCTAssertTrue(store.setFavoriteIntent(key("write"), favorite: true, at: date))
-        excludedOwed("healthy", nodeID: "healthy-link", dueIn: 30)
+        try oweRestore("healthy", nodeID: "healthy-link", dueIn: 30)
 
         let clock = ScheduleClock(date)
         defer { clock.releaseAll() }
@@ -222,22 +221,14 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
 
     // MARK: - Case 2: a retained defer delays a later generation of the same key
 
-    /// Issue #909: the retained defer was created for the excluded decision whose remote is `link-write`. Its trash
-    /// ran and answered "retry", so the defer write was the only thing left, and that write was interrupted. While
-    /// it waits unsaved, a real newer decision lands on the same key (`new-link`, generation +1) and parks its fresh
-    /// trash at +600 seconds. The retained defer must not apply to that generation; today it overwrites the fresh
-    /// schedule with its own backoff.
+    /// A retry write interrupted during the earlier restore must never replace a newer schedule.
     func testARetainedDeferCannotDelayALaterGenerationOfTheSameKey() async throws {
-        let remote = PhotoUID(volumeID: "vol", nodeID: "link-write")
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key("write"), presentation: nil, remote: remote)], at: date))
-        // The first reconcile owes only the remote trash of that decision.
-        XCTAssertTrue(Self.setColumns("needs_queue_sync=0", of: "write", at: storeURL))
-        effects.trashRetry = [remote]
-        // Control on an unrelated key: its parked trash must stay untouched by everything below.
-        excludedOwed("other", nodeID: "other-link", dueIn: 700)
+        let remote = try oweRestore("write", nodeID: "link-write", dueIn: 0)
+        effects.restoreRetry = [remote]
+        // Control on an unrelated key: its parked restore must stay untouched by everything below.
+        try oweRestore("other", nodeID: "other-link", dueIn: 700)
         let otherBefore = try XCTUnwrap(store.sourceState(for: key("other")))
-        // Only the defer write is interrupted. The trash itself runs and answers "retry".
+        // Only the defer write is interrupted. The restore itself runs and answers "retry".
         let failure = KeyedWriteInterrupt(matching: "UPDATE source_state SET attempts")
         try failure.install(on: store)
         defer { failure.remove(from: store) }
@@ -251,23 +242,16 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
             try KeyedWriteInterrupt.connection(of: store).failuresAreTransient,
             "an interruption is a transient failure")
         XCTAssertEqual(clock.waits, [.seconds(60)], "the unsaved defer hides the key from the timer")
-        XCTAssertEqual(effects.trashBatches.flatMap { $0 }, [remote], "the trash of that decision ran")
+        XCTAssertEqual(effects.restoreBatches.flatMap { $0 }, [remote], "the restore of that decision ran")
         let original = try XCTUnwrap(store.sourceState(for: key("write")))
         XCTAssertEqual(original.attempts, 0, "the interrupted defer write never raised the attempt count")
         XCTAssertEqual(original.nextAttemptAt, date, "the interrupted defer write never moved the stored date")
 
         failure.remove(from: store)
-        let laterRemote = PhotoUID(volumeID: "vol", nodeID: "new-link")
-        let newer = try XCTUnwrap(
-            store.exclude(
-                [PendingExclusionRequest(key: key("write"), presentation: nil, remote: laterRemote)],
-                at: date.addingTimeInterval(1))?.first)
-        XCTAssertEqual(newer.generation, original.generation + 1)
+        let laterRemote = try oweRestore("write", nodeID: "new-link", dueIn: 600)
+        let newer = try XCTUnwrap(store.sourceState(for: key("write")))
+        XCTAssertGreaterThan(newer.generation, original.generation)
         XCTAssertEqual(newer.attempts, 0)
-        XCTAssertTrue(
-            Self.setColumns(
-                "needs_queue_sync=0, next_attempt_at=\(date.timeIntervalSince1970 + 600)",
-                of: "write", at: storeURL))
 
         clock.advance(by: .seconds(60))
         try await pollWhileFalse { clock.waits.count >= 2 }
@@ -282,8 +266,8 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         XCTAssertEqual(
             kept.nextAttemptAt, date.addingTimeInterval(600),
             "the newer decision keeps its own schedule")
-        XCTAssertTrue(kept.needsRemoteTrash, "the newer trash stays owed")
-        XCTAssertEqual(effects.trashBatches.count, 1, "the newer trash is not due yet, so nothing else ran")
+        XCTAssertTrue(kept.needsRemoteRestore, "the newer restore stays owed")
+        XCTAssertEqual(effects.restoreBatches.count, 1, "the newer restore is not due yet, so nothing else ran")
         XCTAssertEqual(
             clock.waits, [.seconds(60), .seconds(540)],
             "the next reconcile follows the newer decision's date, not the retained defer's backoff")
@@ -297,11 +281,8 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
 
     /// Control: the same retained defer still applies when the row keeps the generation it was created for.
     func testARetainedDeferStillAppliesToItsOwnGeneration() async throws {
-        let remote = PhotoUID(volumeID: "vol", nodeID: "link-write")
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key("write"), presentation: nil, remote: remote)], at: date))
-        XCTAssertTrue(Self.setColumns("needs_queue_sync=0", of: "write", at: storeURL))
-        effects.trashRetry = [remote]
+        let remote = try oweRestore("write", nodeID: "link-write", dueIn: 0)
+        effects.restoreRetry = [remote]
         let failure = KeyedWriteInterrupt(matching: "UPDATE source_state SET attempts")
         try failure.install(on: store)
         defer { failure.remove(from: store) }
@@ -311,7 +292,7 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         try await startClocked(clock)
         XCTAssertEqual(failure.count, 1)
         XCTAssertEqual(clock.waits, [.seconds(60)])
-        XCTAssertEqual(effects.trashBatches.flatMap { $0 }, [remote], "the trash of that decision ran")
+        XCTAssertEqual(effects.restoreBatches.flatMap { $0 }, [remote], "the restore of that decision ran")
 
         failure.remove(from: store)
         clock.advance(by: .seconds(60))
@@ -325,20 +306,14 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         XCTAssertEqual(
             kept.nextAttemptAt, date.addingTimeInterval(120),
             "the retained defer applies its own backoff to its own generation")
-        XCTAssertTrue(kept.needsRemoteTrash, "the trash stays owed for the next due pass")
+        XCTAssertTrue(kept.needsRemoteRestore, "the restore stays owed for the next due pass")
     }
 
-    /// Issue #909, natural coordinator path: a newer decision arrives through `coordinator.exclude` while a prior
-    /// defer for an earlier generation is retained. The newer decision's trash is due at once, but today the
-    /// stale defer stamps it first, so the trash waits for the stale defer's backoff.
-    func testARetainedDeferDelaysTheNewerDecisionOfItsKeyThroughTheCoordinator() async throws {
-        let remote = PhotoUID(volumeID: "vol", nodeID: "link-write")
-        XCTAssertNotNil(
-            store.exclude([PendingExclusionRequest(key: key("write"), presentation: nil, remote: remote)], at: date))
-        // The first decision owes only its remote trash, due at once.
-        XCTAssertTrue(Self.setColumns("needs_queue_sync=0", of: "write", at: storeURL))
-        effects.trashRetry = [remote]
-        // The trash runs and answers "retry". The subsequent defer write is interrupted (limit = 1), leaving a
+    /// Re-excluding a file while its retry write is outstanding releases the new queue removal at once.
+    func testARetainedDeferCannotDelayANewerExclusionThroughTheCoordinator() async throws {
+        let remote = try oweRestore("write", nodeID: "link-write", dueIn: 0)
+        effects.restoreRetry = [remote]
+        // The restore runs and answers "retry". The subsequent defer write is interrupted (limit = 1), leaving a
         // retained pending write.
         let failure = KeyedWriteInterrupt(matching: "UPDATE source_state SET attempts")
         try failure.install(on: store)
@@ -348,12 +323,12 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         defer { clock.releaseAll() }
         try await startClocked(clock)
 
-        // Retained defer: trash ran, retry answered, defer write pending.
+        // Retained defer: restore ran, retry answered, defer write pending.
         XCTAssertEqual(failure.count, 1)
         XCTAssertTrue(
             try KeyedWriteInterrupt.connection(of: store).failuresAreTransient,
             "an interruption is a transient failure")
-        XCTAssertEqual(effects.trashBatches.flatMap { $0 }, [remote], "the first decision's trash ran")
+        XCTAssertEqual(effects.restoreBatches.flatMap { $0 }, [remote], "the first decision's restore ran")
         let retained = try XCTUnwrap(store.sourceState(for: key("write")))
         XCTAssertEqual(retained.attempts, 0)
         XCTAssertEqual(retained.nextAttemptAt, date, "the interrupted defer never moved the stored date")
@@ -362,26 +337,16 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
 
         // The person deletes the photo again: a real newer decision through the public coordinator path.
         let excluded = await coordinator.exclude([PhotoUID(localPending: .photoLibrary, identifier: "write")])
-        XCTAssertTrue(excluded, "the second delete stores its decision")
+        XCTAssertTrue(excluded, "the new exclusion stores its decision")
 
         let newer = try XCTUnwrap(store.sourceState(for: key("write")))
-        XCTAssertEqual(newer.generation, retained.generation + 1, "the second delete is a newer generation")
-        XCTAssertEqual(newer.remote, remote, "the store still knows the photo that the trash owes")
-
-        // RED assertions (correct behavior: the newer decision's due effects run immediately):
-        XCTAssertEqual(
-            effects.trashBatches.flatMap { $0 }.filter { $0 == remote }.count, 2,
-            "the newer decision's trash is due at once, so it must dispatch during the delete")
-        XCTAssertFalse(
-            newer.needsQueueSync,
-            "the newer generation's queue sync runs at once when the stale defer does not block it")
-        // Stabilizers that hold in both the fixed and the current broken state (they lock the single-stamp behavior):
-        XCTAssertEqual(
-            newer.attempts, 1,
-            "exactly one defer was applied to the newer generation — the fresh one or the retained one")
-        XCTAssertEqual(
-            clock.waits.last, .seconds(60),
-            "the reconcile timer parks at the +60 seconds backoff (fresh defer or retained defer)")
+        XCTAssertEqual(newer.generation, retained.generation + 1, "the new exclusion is a newer generation")
+        XCTAssertEqual(newer.remote, remote, "a later return still restores the photo")
+        XCTAssertEqual(effects.restoreBatches.flatMap { $0 }, [remote])
+        XCTAssertEqual(effects.removed, [["write"]])
+        XCTAssertFalse(newer.needsQueueSync)
+        XCTAssertEqual(newer.attempts, 0)
+        XCTAssertNil(store.nextEffectDate())
     }
 
     // MARK: - deferEffects on absent and unreadable rows
@@ -395,7 +360,7 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
 
     /// A defer for a row the store cannot decode is not handled; the write stays pending.
     func testADeferForAnUnreadableKeyKeepsTheWrite() async throws {
-        excludedOwed("bad", nodeID: "bad-link", dueIn: 0)
+        try oweRestore("bad", nodeID: "bad-link", dueIn: 0)
         try setDesiredRaw("invalid", of: "bad")
         XCTAssertFalse(
             store.deferEffects(for: key("bad"), at: date),
@@ -520,26 +485,26 @@ private final class EffectScheduleMetadata: PendingSourceMetadataProviding, @unc
 private final class EffectScheduleEffects: PendingBackupEffects, @unchecked Sendable {
     private let lock = NSLock()
     private var _removed: [[String]] = []
-    private var _trashed: [[PhotoUID]] = []
+    private var _restored: [[PhotoUID]] = []
     private var _favorites: [PhotoUID] = []
     private var _favoriteValues: [Bool] = []
     private var _removeSucceeds = true
     private var _favoriteResult = PendingEffectResult.done
     private var _volumeID: String? = "photos-volume"
-    private var _trashRetry = Set<PhotoUID>()
+    private var _restoreRetry = Set<PhotoUID>()
 
     var removed: [[String]] { lock.withLock { _removed } }
-    var trashBatches: [[PhotoUID]] { lock.withLock { _trashed } }
+    var restoreBatches: [[PhotoUID]] { lock.withLock { _restored } }
     var favorites: [PhotoUID] { lock.withLock { _favorites } }
     var favoriteValues: [Bool] { lock.withLock { _favoriteValues } }
     var favoriteResult: PendingEffectResult {
         get { lock.withLock { _favoriteResult } }
         set { lock.withLock { _favoriteResult = newValue } }
     }
-    /// Photos that the fake Proton trash leaves without an answer.
-    var trashRetry: Set<PhotoUID> {
-        get { lock.withLock { _trashRetry } }
-        set { lock.withLock { _trashRetry = newValue } }
+    /// Photos that the fake Proton restore leaves without an answer.
+    var restoreRetry: Set<PhotoUID> {
+        get { lock.withLock { _restoreRetry } }
+        set { lock.withLock { _restoreRetry = newValue } }
     }
 
     func removeFromBackup(kind: UploadSourceIdentity.Kind, identifiers: [String]) async -> Bool {
@@ -564,15 +529,11 @@ private final class EffectScheduleEffects: PendingBackupEffects, @unchecked Send
         lock.withLock { _volumeID }
     }
 
-    func trashRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-        lock.withLock {
-            _trashed.append(uids)
-            return PendingBatchEffectResult(retry: _trashRetry.intersection(uids))
-        }
-    }
-
     func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-        .done
+        lock.withLock {
+            _restored.append(uids)
+            return PendingBatchEffectResult(retry: _restoreRetry.intersection(uids))
+        }
     }
 
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult {

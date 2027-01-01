@@ -14,11 +14,11 @@ final class SeriesFavoritesSelectionTests: XCTestCase {
         )
     }
 
-    private func selection(focused: String? = "b", canKeepOnlyFavorites: Bool = true) -> SeriesFavoritesSelection {
+    private func selection(focused: String? = "b", canSaveFavorites: Bool = true) -> SeriesFavoritesSelection {
         SeriesFavoritesSelection(
             items: ["a", "b", "c", "d"].map(item),
             focusedUID: focused.map { PhotoUID(volumeID: "v", nodeID: $0) },
-            canKeepOnlyFavorites: canKeepOnlyFavorites
+            canSaveFavorites: canSaveFavorites
         )
     }
 
@@ -32,19 +32,17 @@ final class SeriesFavoritesSelectionTests: XCTestCase {
         XCTAssertEqual(model.confirmation, .close, "a second tap removes the mark")
     }
 
-    func testTheFinalStepKeepsTheRecordedChoiceWhenReopened() {
+    func testReopeningStartsAnEditableSelectionInSeriesOrder() {
         var model = selection()
         model.toggleFavorite(item("a").uid)
-        model.lockFavorites([item("b").uid])
-        model.toggleFavorite(item("b").uid)
-        model.toggleFavorite(item("c").uid)
-        XCTAssertEqual(model.orderedFavoriteUIDs, [item("b").uid])
+        XCTAssertTrue(model.isFavorite(item("a").uid))
+        model = selection()
+        XCTAssertEqual(model.confirmation, .close)
         XCTAssertTrue(model.focus(index: 3))
-        XCTAssertEqual(model.confirmation, .choose(favoriteCount: 1))
-        model.lockFavorites([item("b").uid, item("missing").uid])
-        XCTAssertEqual(model.confirmation, .unavailable)
-        model.lockFavorites([])
-        XCTAssertEqual(model.confirmation, .unavailable)
+        model.toggleFavorite(item("d").uid)
+        model.toggleFavorite(item("b").uid)
+        XCTAssertEqual(model.orderedFavoriteUIDs, [item("b").uid, item("d").uid])
+        XCTAssertEqual(model.confirmation, .choose(favoriteCount: 2))
     }
 
     func testPhotoOutsideTheSeriesCannotBecomeAFavorite() {
@@ -55,11 +53,11 @@ final class SeriesFavoritesSelectionTests: XCTestCase {
     }
 
     func testSeriesOutsideTheOwnLibraryIsBrowseOnly() {
-        var model = selection(canKeepOnlyFavorites: false)
+        var model = selection(canSaveFavorites: false)
         model.toggleFavorite(item("a").uid)
 
         XCTAssertTrue(model.favoriteUIDs.isEmpty, "a shared-album series accepts no marks")
-        XCTAssertEqual(model.confirmation, .close, "and it never offers Keep Only Favorites")
+        XCTAssertEqual(model.confirmation, .close, "and it never offers a save")
         XCTAssertTrue(model.focus(index: 2), "browsing still works")
     }
 }
