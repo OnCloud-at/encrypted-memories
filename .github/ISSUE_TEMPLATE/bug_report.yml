@@ -11,7 +11,7 @@ body:
 
         GitHub Issues are only for reproducible bugs. For setup or usage questions, read the [Encrypted Memories Wiki](https://github.com/OnCloud-at/encrypted-memories/wiki).
 
-        Before you continue, [search open and closed issues](https://github.com/OnCloud-at/encrypted-memories/issues?q=is%3Aissue) for the same problem. Never include personal, confidential, or sensitive data.
+        Before you continue, [search open and closed issues](https://github.com/OnCloud-at/encrypted-memories/issues?q=is%3Aissue) for the same problem. Never include personal, confidential, or sensitive data in this public issue.
 
   - type: checkboxes
     id: checks

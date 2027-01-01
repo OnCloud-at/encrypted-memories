@@ -11,7 +11,7 @@ body:
 
         GitHub Issues are for concrete feature proposals, not setup or usage questions. Read the [Encrypted Memories Wiki](https://github.com/OnCloud-at/encrypted-memories/wiki) first.
 
-        Before you continue, [search open and closed issues](https://github.com/OnCloud-at/encrypted-memories/issues?q=is%3Aissue) for the same need. Never include personal, confidential, or sensitive data.
+        Before you continue, [search open and closed issues](https://github.com/OnCloud-at/encrypted-memories/issues?q=is%3Aissue) for the same need. Never include personal, confidential, or sensitive data in this public issue.
 
   - type: checkboxes
     id: checks
