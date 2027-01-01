@@ -23,11 +23,16 @@ public final class BulkPhotoActionRunner {
         public let completed: Int
         public let stayed: Int
         public let cancelled: Bool
+        package let originalUnavailable: Bool
     }
 
     public private(set) var confirmation: Confirmation?
     public private(set) var action: Action?
-    public var showsResult: Bool { summary != nil && (action == .restore || (action == .backUpAgain && total > 1)) }
+    public var showsResult: Bool {
+        guard let summary else { return false }
+        return summary.action == .restore
+            || (summary.action == .backUpAgain && (summary.total > 1 || (!summary.cancelled && summary.stayed > 0)))
+    }
     public private(set) var summary: Summary?
     public private(set) var isRunning = false
     public private(set) var failed = false
@@ -112,6 +117,7 @@ public final class BulkPhotoActionRunner {
         failed = false
         task = Task {
             let action = confirmation.action
+            var originalUnavailable = false
             while processed < total, !Task.isCancelled, !stopRequested {
                 let size = action == .keepDeleted ? 16 : action == .hide || action == .show ? 200 : 1
                 let range = processed..<min(total, processed + size)
@@ -153,6 +159,9 @@ public final class BulkPhotoActionRunner {
                     }
                     processed = range.upperBound
                     await Task.yield()
+                } catch UploadError.sourceUnavailable {
+                    originalUnavailable = total == 1
+                    processed = range.upperBound
                 } catch {
                     failed = true
                     break
@@ -161,7 +170,8 @@ public final class BulkPhotoActionRunner {
             if completed > 0 { didChange() }
             summary = Summary(
                 action: confirmation.action, total: confirmation.count, completed: completed,
-                stayed: confirmation.count - completed, cancelled: Task.isCancelled || stopRequested)
+                stayed: confirmation.count - completed, cancelled: Task.isCancelled || stopRequested,
+                originalUnavailable: originalUnavailable)
             isRunning = false
             task = nil
         }

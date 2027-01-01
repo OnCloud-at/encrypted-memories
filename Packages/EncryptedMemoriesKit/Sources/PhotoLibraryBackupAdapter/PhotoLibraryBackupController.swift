@@ -1208,8 +1208,8 @@ public final class PhotoLibraryBackupController {
             bulkPhotoActions.stopAfterCurrentPhoto()
             return false
         } catch {
-            // The summary reports this photo as unchanged; its existing decision remains available.
-            return false
+            guard !Task.isCancelled, !UploadError.isCancellation(error) else { return false }
+            throw UploadError.sourceUnavailable(entry.originalFilename)
         }
     }
 

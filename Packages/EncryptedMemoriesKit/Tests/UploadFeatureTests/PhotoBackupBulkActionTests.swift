@@ -473,6 +473,31 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         await fixture.controller.shutdown()
     }
 
+    func testAnUnreadableSingleOriginalShowsTheUnqueuedResultAndCanBeRetried() async throws {
+        let resolver = ScriptedBackupResolver(defaultModified: date)
+        resolver.set(.transientFailure(times: 1), for: "photo")
+        let fixture = try makeFixture(resolver)
+        defer { fixture.cleanup() }
+        try fixture.park("photo", at: date)
+
+        let first = try await fixture.requirePrepared()
+        XCTAssertTrue(fixture.controller.startProblemAction(first))
+        await fixture.controller.bulkPhotoActions.waitUntilFinished()
+        XCTAssertTrue(fixture.controller.bulkPhotoActions.showsResult)
+        XCTAssertTrue(fixture.controller.bulkPhotoActions.summary?.originalUnavailable == true)
+        XCTAssertEqual(fixture.controller.bulkPhotoActions.summary?.completed, 0)
+        XCTAssertEqual(fixture.entry("photo", at: date)?.state, .failedPermanent)
+        XCTAssertTrue(fixture.journal.entry(for: fixture.source("photo")).isEmpty)
+
+        fixture.controller.bulkPhotoActions.dismissSummary()
+        let retry = try await fixture.requirePrepared()
+        XCTAssertTrue(fixture.controller.startProblemAction(retry))
+        await fixture.controller.bulkPhotoActions.waitUntilFinished()
+        XCTAssertEqual(fixture.entry("photo", at: date)?.state, .discovered)
+        XCTAssertEqual(fixture.journal.entry(for: fixture.source("photo")).backUpAgainRevision, .init(date: date))
+        await fixture.controller.shutdown()
+    }
+
     func testANewerDecisionAfterConfirmationNeverReceivesTheEarlierConsent() async throws {
         let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
         defer { fixture.cleanup() }
