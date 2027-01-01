@@ -266,7 +266,7 @@ import UploadCore
         fixture.runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
         try await fixture.waitUntil { admissions == 2 }
         let runID = try #require(fixture.controller.activeExecutionRunID)
-        #expect(first.runID == runID && second.runID == runID)
+        #expect(first.lastRunID == runID && second.lastRunID == runID)
         #expect(!fixture.controller.isRunnerStopPendingForTesting, "the other resumed window still protects this run")
         #expect(protection.isProtected(owner: fixture.controller, runID: runID))
         fixture.scan.release()
