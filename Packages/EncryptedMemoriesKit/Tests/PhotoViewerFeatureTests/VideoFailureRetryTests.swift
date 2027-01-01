@@ -71,16 +71,17 @@ final class VideoFailureRetryTests: XCTestCase {
                     runtime.update { $0.network = .init(isReachable: false) }
                     runtime.update { $0.network = .init() }
                 }
+            },
+            attempt: {
+                attempts += 1
+                if attempts == 1 {
+                    runtime.update { $0.network = .init() }
+                    throw URLError(.notConnectedToInternet)
+                }
+                if attempts == 2 { throw URLError(.networkConnectionLost) }
+                return "played"
             }
-        ) {
-            attempts += 1
-            if attempts == 1 {
-                runtime.update { $0.network = .init() }
-                throw URLError(.notConnectedToInternet)
-            }
-            if attempts == 2 { throw URLError(.networkConnectionLost) }
-            return "played"
-        }
+        )
 
         XCTAssertEqual(result, "played")
         XCTAssertEqual(attempts, 3)
