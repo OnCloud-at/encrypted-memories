@@ -1013,9 +1013,6 @@
                 scheduleInsetFollowUp()
             }
             let resizePosition = captureViewportResizePositionIfNeeded()
-            let resizeStartedAtNewest =
-                fillOrder == .library && resizePosition != nil && placement != .fitted && !isSelectionBarSwap
-                && abs(scrollView.contentOffset.y - maxContentOffsetY) <= 2
             super.layoutSubviews()
             metalView.frame = bounds
             scrollView.frame = bounds
@@ -1033,7 +1030,7 @@
             {
                 refreshContentSize()
             }
-            restoreViewportResizePosition(placement == .fitted && resizeStartedAtNewest ? .newest : resizePosition)
+            restoreViewportResizePosition(resizePosition)
             lastLaidOutViewportSize = bounds.size
             lastLaidOutSafeAreaInsets = safeAreaInsets
             reservedRegionLayout = currentReservedRegionLayout()
@@ -1775,15 +1772,11 @@
                 viewportGeometryChangedSinceLastLayout
             else { return nil }
 
-            let oldMaximumY = max(
-                0,
-                scrollView.contentSize.height - lastLaidOutViewportSize.height
-                    + lastLaidOutSafeAreaInsets.bottom
-            )
             if !isSelectionBarSwap {
                 if placement == .fitted {
                     if case .newest? = resizeAnchor { return .newest }
-                } else if abs(scrollView.contentOffset.y - oldMaximumY) <= 2 {
+                } else if abs(scrollView.contentOffset.y - maxContentOffsetY) <= 2 {
+                    // Only a bottom tab bar adds a bottom inset; the safe area alone is not part of this limit.
                     return .newest
                 }
             }
