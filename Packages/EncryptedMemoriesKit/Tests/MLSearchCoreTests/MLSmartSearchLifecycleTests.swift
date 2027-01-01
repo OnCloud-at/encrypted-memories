@@ -3915,7 +3915,8 @@ import Vision
         #expect(!results.isEmpty)
     }
 
-    @MainActor @Test func similarPhotosResumeAfterTheIndexLosesAdmission() async throws {
+    @MainActor @Test(arguments: [1, 3])
+    func similarPhotosBoundRestartsAfterTheIndexLosesAdmission(interruptions: Int) async throws {
         let payload = Data("model-similar-photos".utf8)
         let (entry, url) = downloadableEntry(id: "model-a", payload: payload)
         let source = uid("a")
@@ -3935,25 +3936,25 @@ import Vision
         let library = TimelineSnapshot(orderedItems: photos)
         let controller = MLSmartSearchController(lifecycle: harness.lifecycle)
         let attempts = CommitCounter()
-        let (interruption, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let lookup = Task {
-            defer { signal.finish() }
-            return try await InMemoryMLIndexStore.$checkVectorAdmission.withValue({ check in
-                guard attempts.value == 0 else { return check() }
+        func lookup() async throws -> [PhotoUID] {
+            try await InMemoryMLIndexStore.$checkVectorAdmission.withValue({ check in
+                guard attempts.value < interruptions else { return check() }
                 attempts.increment()
                 runtime.update { $0.memoryPressure = .critical }
+                defer { runtime.update { $0.memoryPressure = .normal } }
                 let admitted = check()
                 #expect(!admitted)
-                signal.yield()
                 return admitted
             }) {
                 try await controller.similarPhotoUIDs(to: source, in: library)
             }
         }
-        var events = interruption.makeAsyncIterator()
-        #expect(await events.next() != nil)
-        runtime.update { $0.memoryPressure = .normal }
-        #expect(try await lookup.value == [match])
+        if interruptions == 1 {
+            #expect(try await lookup() == [match])
+        } else {
+            await #expect(throws: CancellationError.self) { try await lookup() }
+        }
+        #expect(attempts.value == min(interruptions, 2))
         await harness.lifecycle.shutdown()
     }
 
