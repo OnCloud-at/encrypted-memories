@@ -216,6 +216,7 @@ public final class LibraryRuntimeState: @unchecked Sendable {
     /// this lock, never `lock`, so neither side waits for the other.
     private let subscribersLock = NSLock()
     private var continuations: [UUID: AsyncStream<LibraryRuntimeSnapshot>.Continuation] = [:]
+    private var storageSubscribers: [UUID: AsyncStream<Int64>.Continuation] = [:]
     /// When the last known connection went away. Nil when no path was reachable before. Guarded by `lock`.
     private var connectionLostAt: UInt64?
     private let uptimeNanoseconds: @Sendable () -> UInt64
@@ -385,6 +386,23 @@ public final class LibraryRuntimeState: @unchecked Sendable {
                 self.subscribersLock.withLock { self.continuations[id] = nil }
             }
         }
+    }
+
+    /// Capacity samples are independent of resource snapshots, including repeated values.
+    public func storageCapacitySamples() -> (stream: AsyncStream<Int64>, finish: @Sendable () -> Void) {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Int64>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        subscribersLock.withLock { storageSubscribers[id] = continuation }
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            self.subscribersLock.withLock { self.storageSubscribers[id] = nil }
+        }
+        return (stream, { continuation.finish() })
+    }
+
+    public func publishStorageCapacity(_ bytes: Int64) {
+        let subscribers = subscribersLock.withLock { Array(storageSubscribers.values) }
+        for subscriber in subscribers { subscriber.yield(bytes) }
     }
 
     private func subscribers() -> [AsyncStream<LibraryRuntimeSnapshot>.Continuation] {

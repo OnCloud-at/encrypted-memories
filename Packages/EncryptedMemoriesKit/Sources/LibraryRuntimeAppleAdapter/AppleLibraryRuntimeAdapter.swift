@@ -104,6 +104,7 @@ public final class AppleLibraryRuntimeAdapter {
             $0.storagePressure = LibraryStoragePressure.next(
                 after: $0.storagePressure, availableBytes: available, policy: DiskCacheBudgetPolicy())
         }
+        if let available { runtimeState.publishStorageCapacity(available) }
     }
 
     private func installNetworkMonitor() {

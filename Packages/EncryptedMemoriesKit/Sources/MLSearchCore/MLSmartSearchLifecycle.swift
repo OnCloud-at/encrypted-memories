@@ -232,6 +232,7 @@ public actor MLSmartSearchLifecycle {
     /// A verified catalog is present: a read in this process or the last verified copy on disk.
     private var isCatalogVerified = false
     private var catalogRefreshTask: Task<Void, Never>?
+    private var storageRecoveryTask: Task<Void, Never>?
     private var activationGeneration: UInt64 = 0
     /// The preferred languages of a switch-on that waits for the model list; a retry resumes it, and turning
     /// Smart Search off before the list arrives drops it.
@@ -678,6 +679,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func emit() {
+        observeStorageWhileBlocked()
         let snapshot = makeSnapshot()
         for continuation in observers.values {
             continuation.yield(snapshot)
@@ -820,6 +822,8 @@ public actor MLSmartSearchLifecycle {
     public func shutdown() async {
         guard !isShutDown else { return }
         isShutDown = true
+        storageRecoveryTask?.cancel()
+        storageRecoveryTask = nil
         peopleRevision.invalidate()
         revokeAllPeopleAccess()
         resumeStateRestoreWaiters()
@@ -1082,6 +1086,10 @@ public actor MLSmartSearchLifecycle {
             return
         }
         begin(operation)
+        if failure.kind == .insufficientStorage, failure.requiredBytes != nil {
+            phase = .preparingModel
+            emit()
+        }
         startCatalogRefreshLoopIfNeeded()
         await prepare(intent: intent, refresh: failure.kind == .catalog)
     }
@@ -1175,6 +1183,37 @@ public actor MLSmartSearchLifecycle {
     public func noteConditionsChanged() async {
         kick()
         await wake()
+    }
+
+    private func observeStorageWhileBlocked() {
+        guard case .failed(let failure) = phase, failure.kind == .insufficientStorage,
+            failure.requiredBytes != nil, !isShutDown
+        else {
+            storageRecoveryTask?.cancel()
+            storageRecoveryTask = nil
+            return
+        }
+        guard storageRecoveryTask == nil else { return }
+        let samples = deps.runtime.storageCapacitySamples()
+        storageRecoveryTask = Task { [weak self] in
+            defer { samples.finish() }
+            for await available in samples.stream {
+                guard let self, !Task.isCancelled else { return }
+                if await self.resumeAfterStorageSample(available, finish: samples.finish) { return }
+            }
+        }
+    }
+
+    private func resumeAfterStorageSample(_ available: Int64, finish: @Sendable () -> Void) async -> Bool {
+        guard !Task.isCancelled, case .failed(let failure) = phase, failure.kind == .insufficientStorage,
+            let required = failure.requiredBytes, available >= required,
+            canPrepare(.automatic), canTransfer(.automatic)
+        else { return false }
+        finish()
+        storageRecoveryTask = nil
+        await resume(intent: .automatic)
+        observeStorageWhileBlocked()
+        return true
     }
 
     public func observeConnectionInSettings() async {

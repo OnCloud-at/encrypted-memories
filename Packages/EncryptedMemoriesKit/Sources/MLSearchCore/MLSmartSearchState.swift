@@ -71,7 +71,7 @@ public enum MLSmartSearchPhase: Sendable, Equatable {
     case downloading(MLModelTransferProgress)
     case verifying
     case installing
-    /// Model artifacts installed; the runtime session (CoreML compile/load) is being prepared.
+    /// Preparing the selected model and runtime session.
     case preparingModel
     case indexing(MLIndexProgress)
     /// Installed but catch-up is paused by resource policy or a transient failure.
