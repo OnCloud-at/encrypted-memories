@@ -45,7 +45,8 @@ extension AlbumPhotoPickerModel {
         from library: any AlbumPhotoPickerLibrarySource, isOnline: () -> Bool
     ) async {
         libraryReloadRequests?.finish()
-        let (requests, continuation) = AsyncStream<LibraryReloadRequest>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (requests, continuation) = AsyncStream<LibraryReloadRequest>.makeStream(
+            bufferingPolicy: .bufferingNewest(1))
         libraryReloadRequests = continuation
         defer { continuation.finish() }
 
