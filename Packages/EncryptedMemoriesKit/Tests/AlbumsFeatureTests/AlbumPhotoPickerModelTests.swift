@@ -117,25 +117,16 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
 
     // MARK: Library source
 
-    func testReconnectionRestoresTheGridOnlyAfterANetworkFailure() async {
+    func testAReachableConnectionDoesNotRepeatAPermissionRefusal() async {
         let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
         let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
-
         library.failure = .init(message: "", cause: .permission)
-        await model.loadLibrary(from: library)
-        await model.connectionRestored(from: library)
-        await model.update(from: library, albumItems: [])
-        XCTAssertEqual(model.content, .failed(.init(message: "", cause: .permission)))
 
-        library.failure = .init(message: "", cause: .network)
-        await model.loadLibrary(from: library)
+        await model.loadLibrary(from: library, isOnline: { true })
         await model.update(from: library, albumItems: [])
-        XCTAssertEqual(model.content, .failed(.init(message: "", cause: .network)))
-        library.failure = nil
-        await model.connectionRestored(from: library)
-        await model.update(from: library, albumItems: [])
-        XCTAssertEqual(model.content, .choose)
-        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("photo")])
+
+        XCTAssertEqual(library.reads, 1)
+        XCTAssertEqual(model.content, .failed(.init(message: "", cause: .permission)))
     }
 
     func testProviderAbortWhileThePickerIsOpenKeepsAUsefulRetry() async {
@@ -151,26 +142,44 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
         XCTAssertTrue(retry.canRetry)
     }
 
-    func testReconnectDuringAReadRecoversFromItsLateNetworkFailure() async {
+    func testASecondReconnectRecoversTheNetworkFailureOfTheFirstReload() async {
+        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
+        let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
+        library.failure = .init(message: "", cause: .network)
+        library.beforeReturn = { [weak library] in
+            guard let library, library.reads <= 2 else { return }
+            model.connectionRestored()
+            if library.reads == 2 { library.failure = nil }
+        }
+
+        await model.loadLibrary(from: library, isOnline: { true })
+        await model.update(from: library, albumItems: [])
+
+        XCTAssertEqual(library.reads, 3)
+        XCTAssertEqual(model.content, .choose)
+        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("photo")])
+    }
+
+    func testClosingThePickerCancelsTheLoadOwnerAndRefusesLateRetry() async {
         let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
         let library = PickerLibrary(item: pickerItem(pickerUID("photo")))
         library.failure = .init(message: "", cause: .network)
         let (entered, entry) = AsyncStream<Void>.makeStream()
-        let (returned, release) = AsyncStream<Void>.makeStream()
-        library.beforeFirstReturn = {
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        library.beforeReturn = {
             entry.finish()
-            for await _ in returned {}
+            for await _ in pending {}
         }
-        let load = Task { await model.loadLibrary(from: library) }
+        let owner = Task { await model.observeLibrary(from: library, isOnline: { true }) }
         for await _ in entered {}
-        library.failure = nil
-        await model.connectionRestored(from: library)
-        release.finish()
-        await load.value
-        await model.update(from: library, albumItems: [])
+        owner.cancel()
+        await owner.value
+        model.connectionRestored()
+        model.libraryReloadRequests?.yield(.manual)
 
-        XCTAssertEqual(model.content, .choose)
-        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("photo")])
+        XCTAssertEqual(library.reads, 1)
+        XCTAssertNil(model.libraryLoadFailure)
     }
 
     func testARejectedSessionUsesTheExistingSignInSentenceWithoutRetry() async {
@@ -313,7 +322,8 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
 @MainActor private final class PickerLibrary: AlbumPhotoPickerLibrarySource {
     let item: PhotoItem
     var failure: WholeLibraryLoadFailure?
-    var beforeFirstReturn: (() async -> Void)?
+    var beforeReturn: (() async -> Void)?
+    private(set) var reads = 0
     var wholeLibraryGridItems: [PhotoItem] = []
     var wholeLibraryInventoryAuthority: SourceInventoryAuthority = .hydrating
     var wholeLibraryContentRevision: UInt64 = 0
@@ -323,11 +333,9 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
     init(item: PhotoItem) { self.item = item }
 
     func loadWholeLibraryIfNeeded() async -> WholeLibraryLoadFailure? {
+        reads += 1
         let failure = failure
-        if let beforeFirstReturn {
-            self.beforeFirstReturn = nil
-            await beforeFirstReturn()
-        }
+        await beforeReturn?()
         if let failure { return failure }
         wholeLibraryGridItems = [item]
         wholeLibraryInventoryAuthority = .authoritative

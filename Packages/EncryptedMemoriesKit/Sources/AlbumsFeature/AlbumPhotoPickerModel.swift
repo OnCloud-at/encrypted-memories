@@ -45,6 +45,8 @@ public final class AlbumPhotoPickerModel {
     /// The failure of the picker's last whole-library load, shown with Retry while the library is not known.
     public internal(set) var libraryLoadFailure: WholeLibraryLoadFailure?
     @ObservationIgnored var libraryLoadGeneration: UInt64 = 0
+    enum LibraryReloadRequest { case manual, reconnect }
+    @ObservationIgnored var libraryReloadRequests: AsyncStream<LibraryReloadRequest>.Continuation?
     @ObservationIgnored var libraryReconnectGeneration: UInt64 = 0
     let coordinator: AlbumActionCoordinator
     @ObservationIgnored private var candidateUIDs: Set<PhotoUID> = []
