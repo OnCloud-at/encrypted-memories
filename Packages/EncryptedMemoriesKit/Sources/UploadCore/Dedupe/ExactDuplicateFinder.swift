@@ -1556,27 +1556,16 @@ public struct ExactDuplicateFinder: Sendable {
                     plans.flatMap {
                         $0.plan.candidates.flatMap(\.links) + $0.plan.relatedCopies.flatMap(\.links)
                     }))
-            var copied = [[CopiedRelatedFiles]](repeating: [], count: plans.count)
-            var settled: Set<Int> = []
-            let settle = { (position: Int, error: any Error) in
-                settled.insert(position)
-                results[plans[position].index].result = .failure(error)
-            }
             for position in plans.indices {
                 do {
-                    copied[position] = try await preserveRelatedFiles(
+                    // A group that copies files runs alone. Prove all its twins again after the last upload.
+                    let copied = try await preserveRelatedFiles(
                         in: &plans[position].plan, owners: owners, run: run, stagingClear: stagingClear)
+                    try await proveCopies(copied, in: &plans[position].plan, run: run)
+                } catch is CheckDeferred {
+                    return []
                 } catch {
-                    settle(position, error)
-                }
-            }
-            // Every upload of the batch has ended. A source can have changed while a later copy ran, so each copied
-            // member proves its twins once more; only a member that passes can reach the trash.
-            for position in plans.indices where !settled.contains(position) {
-                do {
-                    try await proveCopies(copied[position], in: &plans[position].plan, run: run)
-                } catch {
-                    settle(position, error)
+                    results[plans[position].index].result = .failure(error)
                     continue
                 }
                 // Copy work awaited remote changes; re-read local owners for those groups before deciding moves.
@@ -1695,7 +1684,9 @@ public struct ExactDuplicateFinder: Sendable {
         var spansTrashRequests = false
         var mergesOnlyAsWhole: Bool { spansTrashRequests || detailRule.mergesOnlyAsWhole }
         /// One submitted copy stays, so every one of them stays.
-        var keepsWholeGroup: Bool { mergesOnlyAsWhole && submitted.contains { keptDuplicates[$0] != nil } }
+        var keepsWholeGroup: Bool {
+            mergesOnlyAsWhole && !keptDuplicates.isEmpty && submitted.contains { keptDuplicates[$0] != nil }
+        }
 
         /// Report stopped file copies separately. The admission check also blocks every unsent trash.
         func excludingStoppedCopies(in run: ExactDuplicateMergeRun) -> PlannedMerge {
@@ -2051,7 +2042,9 @@ public struct ExactDuplicateFinder: Sendable {
             let copy = proven[index].copy
             do {
                 let snapshot = plan
-                proven[index].twins = try await run.copying { try await self.verifiedTwins(copy, under: snapshot) }
+                proven[index].twins = try await run.copying {
+                    try await self.verifiedTwins(copy, under: snapshot, in: run)
+                }
             } catch {
                 failed.insert(copy.member)
                 try keepSource(copy.member, after: error, in: &plan, run: run)
@@ -2081,7 +2074,9 @@ public struct ExactDuplicateFinder: Sendable {
             plan.keptDuplicates[member] = .copyStopped
             return
         }
-        if error is CancellationError || ConnectionLossWait.isConnectionFailure(error) { throw error }
+        if error is CheckDeferred || error is CancellationError || ConnectionLossWait.isConnectionFailure(error) {
+            throw error
+        }
         // The transfer names no cause, so the network state does.
         if error as? ExactDuplicateRelatedFileTransferError == .copyFailed(.transfer),
             !copyNetwork().isReachable
@@ -2110,7 +2105,7 @@ public struct ExactDuplicateFinder: Sendable {
             guard let tags = file.copyTags else {
                 throw ExactDuplicateRelatedFileTransferError.copyFailed(.integrity)
             }
-            let current = try await copyContext(copy, under: plan)
+            let current = try await copyContext(copy, under: plan, in: run)
             guard Self.missingRelated(copy.source, under: current).contains(where: { $0.linkID == file.linkID }) else {
                 continue
             }
@@ -2119,18 +2114,18 @@ public struct ExactDuplicateFinder: Sendable {
                 folder: BackupLocalDataPurge.relatedFileStagingDirectory(temporaryDirectory: relatedFileStagingParent),
                 checkNetwork: checkCopyNetwork, progress: run.transfer
             ) {
-                let fresh = try await copyContext(copy, under: plan)
+                let fresh = try await copyContext(copy, under: plan, in: run)
                 return Self.missingRelated(copy.source, under: fresh).contains { $0.linkID == file.linkID }
             }
         }
-        return try await verifiedTwins(copy, under: plan)
+        return try await verifiedTwins(copy, under: plan, in: run)
     }
 
     /// A fresh read of both compounds; every related file of the source needs its own twin under the kept photo.
     private func verifiedTwins(
-        _ copy: RelatedCopy, under plan: PlannedMerge
+        _ copy: RelatedCopy, under plan: PlannedMerge, in run: ExactDuplicateMergeRun
     ) async throws -> [String: UploadRemoteCompound.File] {
-        let verified = try await copyContext(copy, under: plan)
+        let verified = try await copyContext(copy, under: plan, in: run)
         guard let twins = UploadRemoteReplacementSafety.relatedTwins(of: copy.source, under: verified) else {
             throw ExactDuplicateRelatedFileTransferError.copyFailed(.integrity)
         }
@@ -2140,8 +2135,12 @@ public struct ExactDuplicateFinder: Sendable {
 
     /// Both mains, sharing, source membership and key epoch must still support this additive copy.
     /// Read the kept compound last, immediately before the caller's upload decision or final verification.
-    private func copyContext(_ copy: RelatedCopy, under plan: PlannedMerge) async throws -> UploadRemoteCompound {
+    private func copyContext(
+        _ copy: RelatedCopy, under plan: PlannedMerge, in run: ExactDuplicateMergeRun
+    ) async throws -> UploadRemoteCompound {
+        await waitForDevice(in: run)
         try Task.checkCancellation()
+        guard admits(run) else { throw CheckDeferred() }
         guard try await checker.hashKeyEpoch() == plan.epoch else {
             throw ExactDuplicateRelatedFileTransferError.copyFailed(.integrity)
         }

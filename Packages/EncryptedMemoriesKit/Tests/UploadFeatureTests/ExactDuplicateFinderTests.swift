@@ -914,9 +914,55 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(unstarted.isEmpty)
         XCTAssertEqual(state(of: groups[8][1]), .active)
 
+        device.update { $0.memoryPressure = .normal }
+        // One upload covers every other copy. Even a read to skip the next upload must wait.
+        for stop in [false, true] {
+            let library = EditScenarioServer()
+            server = library
+            let copies = library.seedLinks(digests: Array(repeating: digest("with video"), count: 52))
+            library.setStoredDetails([orientation], of: copies[0])
+            let files = CopyingDuplicateRemote(base: library)
+            copyRemotes.append((files, 1, 1))
+            for copy in copies.dropFirst() {
+                _ = try files.seed(Data("video".utf8), under: copy, in: directory)
+            }
+            indexServer()
+            let large = try await marked(try await onlyGroup())
+            let reads = VisibilityReadLog()
+            let checker = CopyBoundaryChecker(
+                base: library,
+                visibilityRead: { if !device.snapshot().allowsDuplicateCheck { reads.record($0) } })
+            files.afterUpload = { _ in
+                device.update { if stop { $0.memoryPressure = .critical } else { $0.thermalLevel = .serious } }
+            }
+            var paced = finder(remote: files, checker: checker)
+            paced.runtimeState = device
+            let steady = ExactDuplicateMergeRun(members: copies)
+            let ended = CopyEvidenceSwitch()
+            let continued = Task { [paced] in
+                defer { ended.set() }
+                return await paced.merge(large, in: steady)
+            }
+            while !steady.waitingForDevice && !ended.isSet { await Task.yield() }
+            XCTAssertTrue(steady.waitingForDevice)
+            XCTAssertTrue(steady.hasRegisteredCopies, "Wait inside the current copy without restarting the group")
+            if stop { steady.stopCopies() } else { steady.setPaused(true) }
+            let held = await continued.value
+            XCTAssertFalse(steady.hasRegisteredCopies)
+            XCTAssertEqual(reads.calls.count, 0)
+            XCTAssertTrue(files.trashes.isEmpty)
+            device.update { $0.memoryPressure = .normal }
+            if !stop {
+                XCTAssertTrue(held.isEmpty, "A pause leaves the group pending")
+                device.update { $0.thermalLevel = .nominal }
+                steady.setPaused(false)
+                _ = await paced.merge(large, in: steady)
+                XCTAssertEqual(files.trashes.map(\.count), [50, 1])
+            }
+        }
+
         // Heat between the journal entry and the trash of a later request holds a large group. It continues once the
         // library confirms that the held copies stayed.
-        device.update { $0.memoryPressure = .normal }
         for confirms in [true, false] {
             let library = EditScenarioServer()
             server = library
