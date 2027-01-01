@@ -176,11 +176,7 @@ final class MacMemorySharePresenter: NSObject, @MainActor NSSharingServicePicker
     }
 
     private func makePicker(for request: Request) -> NSSharingServicePicker {
-        // AppKit can read these files as soon as the picker receives them. From that point the
-        // existing cold-launch purge owns cleanup, since a callback cannot prove a receiver is done.
-        let urls = request.stagedURLs
-        request.stagedURLs = []
-        let picker = NSSharingServicePicker(items: urls)
+        let picker = NSSharingServicePicker(items: request.stagedURLs)
         picker.delegate = self
         request.picker = picker
         return picker
@@ -199,6 +195,10 @@ final class MacMemorySharePresenter: NSObject, @MainActor NSSharingServicePicker
     func sharingServicePicker(_ sharingServicePicker: NSSharingServicePicker, didChoose service: NSSharingService?) {
         guard let request, request.picker === sharingServicePicker else { return }
         request.picker = nil
+        if service != nil {
+            // The chosen service may read the files after the callback returns.
+            request.stagedURLs.removeAll()
+        }
         cancel()
     }
 
@@ -215,13 +215,13 @@ final class MacMemorySharePresenter: NSObject, @MainActor NSSharingServicePicker
         self.request = nil
         isPreparing = false
         request.task?.cancel()
-        exporter.cleanup(request.stagedURLs)
         request.lockObservation?.invalidate()
         for observer in request.windowObservations { NotificationCenter.default.removeObserver(observer) }
         if let alert = request.alert, let window = request.window, window.attachedSheet === alert.window {
             window.endSheet(alert.window, returnCode: .cancel)
         }
         request.picker?.close()
+        exporter.cleanup(request.stagedURLs)
     }
 
     isolated deinit { cancel() }
