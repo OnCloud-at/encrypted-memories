@@ -223,13 +223,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "„%@“ konnte nicht vollständig gelesen werden." } }
       }
     },
-    "settings.backup_status_section": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Backup status" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Backup-Status" } }
-      }
-    },
     "settings.backup_unavailable": {
       "extractionState": "manual",
       "comment": "Shown when the duplicate-protection store could not be opened; backup is disabled rather than risking double uploads.",
@@ -287,13 +280,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Cover Not Changed" } },
         "de": { "stringUnit": { "state": "translated", "value": "Cover nicht geändert" } }
-      }
-    },
-    "albums.cover_failed_message %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The album cover couldn't be changed. Your selection is still available.\n\n%@" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Das Albumcover konnte nicht geändert werden. Deine Auswahl ist weiterhin verfügbar.\n\n%@" } }
       }
     },
     "alert.trash_action_failed_title": {
@@ -513,24 +499,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Keine Alben"
-          }
-        }
-      }
-    },
-    "export.button": {
-      "extractionState": "manual",
-      "comment": "Confirmation button in the export-folder chooser.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Export"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exportieren"
           }
         }
       }
@@ -1103,24 +1071,6 @@
         }
       }
     },
-    "status.offline": {
-      "extractionState": "manual",
-      "comment": "Offline indicator pill shown when the device has no network.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline"
-          }
-        }
-      }
-    },
     "toolbar.favorite_selected": {
       "extractionState": "manual",
       "comment": "Toolbar action: favorite all selected photos.",
@@ -1242,13 +1192,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Export Failed" } },
         "de": { "stringUnit": { "state": "translated", "value": "Export fehlgeschlagen" } }
-      }
-    },
-    "export.failed_message %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The original couldn't be exported. No incomplete file was kept.\n\n%@" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Das Original konnte nicht exportiert werden. Es wurde keine unvollständige Datei behalten.\n\n%@" } }
       }
     },
     "export.low_disk_message": {
