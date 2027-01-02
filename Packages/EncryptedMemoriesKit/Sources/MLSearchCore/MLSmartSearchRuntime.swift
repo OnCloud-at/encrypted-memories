@@ -36,6 +36,16 @@ public struct MLAssetInventorySnapshot: Sendable, Equatable {
         self.sourceRevision = sourceRevision
     }
 
+    /// A later state of the same library source. The callers check the authority that they need.
+    func follows(_ previous: MLAssetInventorySnapshot) -> Bool {
+        guard previous.sourceEpoch == sourceEpoch else { return false }
+        switch (previous.sourceRevision, sourceRevision) {
+        case (.none, .none): return true
+        case (.some(let previous), .some(let current)): return current >= previous
+        default: return false
+        }
+    }
+
     public static let hydrating = MLAssetInventorySnapshot(uids: [], isAuthoritative: false)
 
     public static func authoritative(_ uids: [PhotoUID]) -> MLAssetInventorySnapshot {

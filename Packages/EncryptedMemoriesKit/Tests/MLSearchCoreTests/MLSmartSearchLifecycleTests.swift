@@ -2823,9 +2823,10 @@ import Vision
             await faces.removeMissingPhotos(from: empty, library: 0) { empty }
             #expect(try store.analyzedPhotos().isEmpty)
             guard case .rest = await next(empty),
-                case .removal = await next(.authoritative(library))
+                case .rest = await next(.authoritative(library)),
+                case .removal = await next(empty)
             else {
-                Issue.record("Only the current inventory is clean")
+                Issue.record("Gained photos need no walk, and a departure after them does")
                 return
             }
             await faces.close()
@@ -2843,6 +2844,64 @@ import Vision
         #expect(result == (rest == .zero ? .complete : .deferred))
         #expect(try await faces.read { try $0.analyzedPhotos() } == expected)
         await harness.lifecycle.shutdown()
+    }
+
+    @Test func gainedPhotosNeedNoWalkAfterAWalkWithoutRefusals() async throws {
+        let payload = Data("model".utf8)
+        let (face, url) = faceEntry(payload: payload)
+        let harness = try makeHarness(
+            catalog: .init(entries: [face]), payloads: [url: payload], assets: [],
+            restBetweenFaceSweeps: .seconds(60),
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
+        let index = try #require(harness.faces)
+        index.access.enable()
+        await index.open()
+        let store = try #require(await index.store)
+        let start = MLSmartSearchLifecycle.Configuration().retryNow()
+        let (first, second) = (LibrarySourceGraph().runtimeEpoch, LibrarySourceGraph().runtimeEpoch)
+        var library: UInt64 = 0
+        /// One turn of the host after a library change: the work that is due at this time, and its name.
+        func turn(_ photos: [PhotoUID], at seconds: Int, source: LibrarySourceEpoch) async throws -> String {
+            let inventory = MLAssetInventorySnapshot(uids: photos, isAuthoritative: true, sourceEpoch: source)
+            library += 1
+            let generation = library
+            let time = start + .seconds(seconds)
+            switch await index.need(
+                model: face, allowsInstallation: false, permitsWork: true, library: generation, inventory: inventory,
+                now: time, installed: {})
+            {
+            case .removal:
+                await index.removeMissingPhotos(
+                    from: inventory, library: generation, now: { time }, current: { inventory })
+                return "walk"
+            case .analysis:
+                _ = try await index.runStep(
+                    model: face, inventory: inventory, libraryGeneration: generation, maximumPhotos: 10,
+                    isCurrent: { true }, shouldContinue: { true })
+                return "analysis"
+            case .rest(let delay): return "rest \(delay?.components.seconds ?? -1)"
+            default: return "other"
+            }
+        }
+        let (a, b, c, d) = (uid("a"), uid("b"), uid("c"), uid("d"))
+        #expect(try await turn([a], at: 0, source: first) == "walk")
+        #expect(try await turn([a], at: 0, source: first) == "analysis")
+        #expect(try await turn([a, b], at: 1, source: first) == "analysis", "A gained photo needs no walk")
+        #expect(try await turn([a], at: 30, source: first) == "rest 30", "The skip did not move the bundling time")
+        #expect(try await turn([a, b], at: 31, source: first) == "rest 29", "Only a walk clears a departure")
+        #expect(try await turn([a], at: 60, source: first) == "walk")
+        #expect(try store.analyzedPhotos() == [a])
+        #expect(try await turn([a, c], at: 120, source: second) == "walk", "Another source needs its own walk")
+
+        var db: OpaquePointer?
+        try #require(sqlite3_open(harness.layout.faceDatabaseURL.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_exec(db, "UPDATE face_photos SET photo_identity=x'00'", nil, nil, nil) == SQLITE_OK)
+        #expect(try await turn([a], at: 180, source: second) == "walk")
+        #expect(try await turn([a, c, d], at: 181, source: second) == "walk", "A refused entry leaves no clean walk")
+        await index.close()
     }
 
     @Test func photosWhoseFaceAnalysisFailsWaitAndDoNotStopTheOthers() async throws {
