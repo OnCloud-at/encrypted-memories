@@ -237,7 +237,7 @@ public struct PeopleScreen: View {
         .buttonStyle(.plain)
         .focusable()
         .accessibilityLabel(name)
-        .accessibilityValue(L10n.string("albums.photo_count \(person.photoCount)"))
+        .accessibilityValue(L10n.photoCount(person.photoCount))
         .accessibilityHint(person.isHidden ? L10n.string("people.unhide") : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("people.person")

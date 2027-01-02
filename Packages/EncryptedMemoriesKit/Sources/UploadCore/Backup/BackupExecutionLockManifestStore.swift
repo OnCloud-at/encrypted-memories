@@ -120,13 +120,9 @@ public final class BackupExecutionLockManifestStore: BackupExecutionLockStore, @
                 guard row.runID == runID else { return .lost }
                 existing = row
             }
-            var stmt: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
-                    db,
-                    "UPDATE backup_execution_lock SET heartbeat_at=?, phase=? WHERE lock_name=? AND run_id=?;",
-                    -1, &stmt, nil
-                ) == SQLITE_OK
+                let stmt = SQLiteStoreConnection.prepare(
+                    db, "UPDATE backup_execution_lock SET heartbeat_at=?, phase=? WHERE lock_name=? AND run_id=?;")
             else { return .unavailable }
             defer { sqlite3_finalize(stmt) }
             do {
@@ -148,13 +144,9 @@ public final class BackupExecutionLockManifestStore: BackupExecutionLockStore, @
     @discardableResult
     public func release(runID: String) -> Bool {
         connection.withLock {
-            var stmt: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
-                    db,
-                    "DELETE FROM backup_execution_lock WHERE lock_name=? AND run_id=?;",
-                    -1, &stmt, nil
-                ) == SQLITE_OK
+                let stmt = SQLiteStoreConnection.prepare(
+                    db, "DELETE FROM backup_execution_lock WHERE lock_name=? AND run_id=?;")
             else { return false }
             defer { sqlite3_finalize(stmt) }
             do {
@@ -171,13 +163,9 @@ public final class BackupExecutionLockManifestStore: BackupExecutionLockStore, @
     public func recoverStaleLocks(olderThan cutoff: Date) -> [BackupExecutionLock] {
         connection.withLock {
             guard let existing = readLock(), existing.heartbeatAt < cutoff else { return [] }
-            var stmt: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
-                    db,
-                    "DELETE FROM backup_execution_lock WHERE lock_name=? AND heartbeat_at < ?;",
-                    -1, &stmt, nil
-                ) == SQLITE_OK
+                let stmt = SQLiteStoreConnection.prepare(
+                    db, "DELETE FROM backup_execution_lock WHERE lock_name=? AND heartbeat_at < ?;")
             else { return [] }
             defer { sqlite3_finalize(stmt) }
             guard (try? connection.bindText(stmt, 1, lockName)) != nil else { return [] }
@@ -207,13 +195,9 @@ public final class BackupExecutionLockManifestStore: BackupExecutionLockStore, @
             else {
                 return []
             }
-            var stmt: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
-                    db,
-                    "DELETE FROM backup_execution_lock WHERE lock_name=? AND run_id=?;",
-                    -1, &stmt, nil
-                ) == SQLITE_OK
+                let stmt = SQLiteStoreConnection.prepare(
+                    db, "DELETE FROM backup_execution_lock WHERE lock_name=? AND run_id=?;")
             else { return [] }
             defer { sqlite3_finalize(stmt) }
             do {
@@ -243,16 +227,13 @@ public final class BackupExecutionLockManifestStore: BackupExecutionLockStore, @
     /// A failed bind is always a failed read: a lock name that does not bind is no proof that the lock is free (#1194).
     /// `strict` also treats an unreadable run identifier as a failed read; the heartbeat uses it.
     private func readLockResult(strict: Bool = false) -> LockReadResult {
-        var stmt: OpaquePointer?
         guard
-            sqlite3_prepare_v2(
+            let stmt = SQLiteStoreConnection.prepare(
                 db,
                 """
                 SELECT owner, run_id, acquired_at, heartbeat_at, phase, process_context
                 FROM backup_execution_lock WHERE lock_name=?;
-                """,
-                -1, &stmt, nil
-            ) == SQLITE_OK
+                """)
         else { return .failed }
         defer { sqlite3_finalize(stmt) }
         guard (try? connection.bindText(stmt, 1, lockName)) != nil else { return .failed }
@@ -272,9 +253,8 @@ public final class BackupExecutionLockManifestStore: BackupExecutionLockStore, @
     }
 
     private func writeLock(_ lock: BackupExecutionLock) -> Bool {
-        var stmt: OpaquePointer?
         guard
-            sqlite3_prepare_v2(
+            let stmt = SQLiteStoreConnection.prepare(
                 db,
                 """
                 INSERT INTO backup_execution_lock(
@@ -287,9 +267,7 @@ public final class BackupExecutionLockManifestStore: BackupExecutionLockStore, @
                   heartbeat_at=excluded.heartbeat_at,
                   phase=excluded.phase,
                   process_context=excluded.process_context;
-                """,
-                -1, &stmt, nil
-            ) == SQLITE_OK
+                """)
         else { return false }
         defer { sqlite3_finalize(stmt) }
         do {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Stable feature identity shared by capability checks, product access and UI composition.
+/// Stable feature identity shared by capability checks and UI composition.
 public struct AppFeatureID: RawRepresentable, Hashable, Sendable, Codable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -18,14 +18,6 @@ public struct AppCapabilityID: RawRepresentable, Hashable, Sendable, Codable {
     public static let metal3 = AppCapabilityID(rawValue: "metal3")
 }
 
-public struct AppProductTier: RawRepresentable, Hashable, Sendable, Codable {
-    public let rawValue: String
-    public init(rawValue: String) { self.rawValue = rawValue }
-
-    public static let free = AppProductTier(rawValue: "free")
-    public static let premium = AppProductTier(rawValue: "premium")
-}
-
 public struct AppDeviceCapabilities: Sendable, Equatable {
     public var available: Set<AppCapabilityID>
     public var physicalMemoryBytes: UInt64
@@ -39,28 +31,23 @@ public struct AppDeviceCapabilities: Sendable, Equatable {
 public struct AppFeatureRequirement: Sendable, Equatable {
     public var requiredCapabilities: Set<AppCapabilityID>
     public var minimumPhysicalMemoryBytes: UInt64
-    public var allowedTiers: Set<AppProductTier>
 
     public init(
         requiredCapabilities: Set<AppCapabilityID> = [],
-        minimumPhysicalMemoryBytes: UInt64 = 0,
-        allowedTiers: Set<AppProductTier> = [.free, .premium]
+        minimumPhysicalMemoryBytes: UInt64 = 0
     ) {
         self.requiredCapabilities = requiredCapabilities
         self.minimumPhysicalMemoryBytes = minimumPhysicalMemoryBytes
-        self.allowedTiers = allowedTiers
     }
 }
 
 public enum AppFeatureAvailability: Sendable, Equatable {
     /// Unsupported device/build: omit the feature and its settings entirely.
     case unavailable
-    /// Supported but not included in the current product tier: UI may present an upgrade affordance.
-    case locked
     case available
 }
 
-/// Pure Core evaluator. Platform adapters report capabilities; billing adapters report a tier.
+/// Pure Core evaluator. Platform adapters report capabilities.
 public struct AppFeaturePolicy: Sendable {
     private let requirements: [AppFeatureID: AppFeatureRequirement]
 
@@ -70,8 +57,7 @@ public struct AppFeaturePolicy: Sendable {
 
     public func availability(
         of feature: AppFeatureID,
-        device: AppDeviceCapabilities,
-        tier: AppProductTier
+        device: AppDeviceCapabilities
     ) -> AppFeatureAvailability {
         guard let requirement = requirements[feature],
             requirement.requiredCapabilities.isSubset(of: device.available),
@@ -79,7 +65,7 @@ public struct AppFeaturePolicy: Sendable {
         else {
             return .unavailable
         }
-        return requirement.allowedTiers.contains(tier) ? .available : .locked
+        return .available
     }
 
     public static let production = AppFeaturePolicy(requirements: [
@@ -87,11 +73,7 @@ public struct AppFeaturePolicy: Sendable {
         // semantic model is dispatched to whatever compute device Core ML picks. The feature
         // must not be gated on a Neural Engine inventory snapshot.
         .smartSearch: AppFeatureRequirement(),
-        .peopleRecognition: AppFeatureRequirement(
-            requiredCapabilities: [.neuralEngine], allowedTiers: [.premium]
-        ),
-        .petRecognition: AppFeatureRequirement(
-            requiredCapabilities: [.neuralEngine], allowedTiers: [.premium]
-        ),
+        .peopleRecognition: AppFeatureRequirement(requiredCapabilities: [.neuralEngine]),
+        .petRecognition: AppFeatureRequirement(requiredCapabilities: [.neuralEngine]),
     ])
 }

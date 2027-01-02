@@ -126,15 +126,6 @@ public enum BackupLocalDataPurge {
                     widgetFolder: OnThisDayWidgetLocation.writtenFolder(defaults: defaults, folder: widgetFolder)))
     }
 
-    /// If a sign-out purge is armed, run it now and disarm. Idempotent and safe to call from both the
-    /// post-teardown path (stores already closed) and at launch (before any store opens). Returns
-    /// whether a purge actually ran.
-    @discardableResult
-    public static func purgeIfSignOutRequested(defaults: UserDefaults = .standard, roots: [URL]? = nil) -> Bool {
-        guard let claim = claimSignOutPurge(defaults: defaults, roots: roots) else { return false }
-        return claim.perform(defaults: defaults).succeeded
-    }
-
     /// The on-disk roots that hold account data or caches derived from it. `Application Support` holds
     /// the durable account containers; `Caches` holds regenerable thumbnail/byte caches.
     public static func localDataRoots(widgetFolder: URL?) -> [URL] {

@@ -127,40 +127,6 @@
         }
       }
     },
-    "albums.detail_empty": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Leeres Album"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Empty album"
-          }
-        }
-      }
-    },
-    "albums.empty_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keine Alben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No albums"
-          }
-        }
-      }
-    },
     "albums.load_failed": {
       "extractionState": "manual",
       "localizations": {
@@ -421,98 +387,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Delete Offline Copies"
-          }
-        }
-      }
-    },
-    "settings.library_loading": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mediathek wird geladen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading library"
-          }
-        }
-      }
-    },
-    "settings.library_still_loading": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vorschauen werden geladen …"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading previews…"
-          }
-        }
-      }
-    },
-    "settings.library_previews_checking": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vorschauen werden geprüft …"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checking previews…"
-          }
-        }
-      }
-    },
-    "settings.previews_remaining %lld": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Noch %lld Vorschau"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Noch %lld Vorschauen"
-                }
-              }
-            }
-          }
-        },
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld preview remaining"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld previews remaining"
-                }
-              }
-            }
           }
         }
       }
@@ -993,47 +867,6 @@
         }
       }
     },
-    "settings.item_count %lld": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld Objekt"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld Objekte"
-                }
-              }
-            }
-          }
-        },
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld item"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld items"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "settings.photos_backup_denied_ios": {
       "extractionState": "manual",
       "localizations": {
@@ -1200,23 +1033,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Couldn’t Save the Favorites"
-          }
-        }
-      }
-    },
-    "series.failed_recovery": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Es ging kein Foto verloren. Bereits gesicherte Favoriten werden beim nächsten Versuch nicht erneut hochgeladen."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No photo was lost. Favorites that are already saved do not upload again on the next attempt."
           }
         }
       }

@@ -1087,69 +1087,42 @@ fileprivate extension AppleVisionPipelineExecutor {
         _ observations: [AnimalBodyPoseObservation],
         context: MLNativeResultContext
     ) throws -> MLDerivedPipelineOutput? {
-        let regions = observations.prefix(MLNativeArtifactLimits.libraryIndexing.maximumRegions).compactMap {
-            observation -> MLDetectedRegion? in
-            let landmarks = observation.allJoints().values.sorted { $0.jointName < $1.jointName }
-                .prefix(MLNativeArtifactLimits.libraryIndexing.maximumLandmarksPerRegion)
-                .compactMap { joint in
-                    try? MLRegionLandmark(
-                        identifier: joint.jointName,
-                        x: Double(joint.location.x),
-                        y: Double(joint.location.y),
-                        confidence: joint.confidence
-                    )
-                }
-            return poseRegion(
-                label: "animal-pose",
-                species: nil,
-                confidence: observation.confidence,
-                landmarks: landmarks
-            )
+        try jointPoseOutput(observations, context: context, label: "animal-pose", species: nil) {
+            Array($0.allJoints().values)
         }
-        guard !regions.isEmpty else { return nil }
-        return try encodedOutput(
-            MLRegionDetectionArtifact(context: context, regions: regions),
-            searchableText: []
-        )
     }
 
     static func humanPoseOutput(
         _ observations: [HumanBodyPoseObservation],
         context: MLNativeResultContext
     ) throws -> MLDerivedPipelineOutput? {
-        let regions = observations.prefix(MLNativeArtifactLimits.libraryIndexing.maximumRegions).compactMap {
-            observation -> MLDetectedRegion? in
-            let landmarks = observation.allJoints().values.sorted { $0.jointName < $1.jointName }
-                .prefix(MLNativeArtifactLimits.libraryIndexing.maximumLandmarksPerRegion)
-                .compactMap { joint in
-                    try? MLRegionLandmark(
-                        identifier: joint.jointName,
-                        x: Double(joint.location.x),
-                        y: Double(joint.location.y),
-                        confidence: joint.confidence
-                    )
-                }
-            return poseRegion(
-                label: "human-pose",
-                species: .human,
-                confidence: observation.confidence,
-                landmarks: landmarks
-            )
+        try jointPoseOutput(observations, context: context, label: "human-pose", species: .human) {
+            Array($0.allJoints().values)
         }
-        guard !regions.isEmpty else { return nil }
-        return try encodedOutput(
-            MLRegionDetectionArtifact(context: context, regions: regions),
-            searchableText: []
-        )
     }
 
     static func handPoseOutput(
         _ observations: [HumanHandPoseObservation],
         context: MLNativeResultContext
     ) throws -> MLDerivedPipelineOutput? {
+        try jointPoseOutput(
+            observations, context: context, label: "hand-pose", species: .human,
+            metrics: { observation in
+                observation.chirality.map { ["leftChirality": $0 == .left ? 1 : 0] } ?? [:]
+            }, joints: { Array($0.allJoints().values) })
+    }
+
+    private static func jointPoseOutput<Observation: VisionObservation>(
+        _ observations: [Observation],
+        context: MLNativeResultContext,
+        label: String,
+        species: MLRegionSpecies?,
+        metrics: (Observation) -> [String: Float] = { _ in [:] },
+        joints: (Observation) -> [Joint]
+    ) throws -> MLDerivedPipelineOutput? {
         let regions = observations.prefix(MLNativeArtifactLimits.libraryIndexing.maximumRegions).compactMap {
             observation -> MLDetectedRegion? in
-            let landmarks = observation.allJoints().values.sorted { $0.jointName < $1.jointName }
+            let landmarks = joints(observation).sorted { $0.jointName < $1.jointName }
                 .prefix(MLNativeArtifactLimits.libraryIndexing.maximumLandmarksPerRegion)
                 .compactMap { joint in
                     try? MLRegionLandmark(
@@ -1159,16 +1132,12 @@ fileprivate extension AppleVisionPipelineExecutor {
                         confidence: joint.confidence
                     )
                 }
-            var metrics: [String: Float] = [:]
-            if let chirality = observation.chirality {
-                metrics["leftChirality"] = chirality == .left ? 1 : 0
-            }
             return poseRegion(
-                label: "hand-pose",
-                species: .human,
+                label: label,
+                species: species,
                 confidence: observation.confidence,
                 landmarks: landmarks,
-                metrics: metrics
+                metrics: metrics(observation)
             )
         }
         guard !regions.isEmpty else { return nil }
