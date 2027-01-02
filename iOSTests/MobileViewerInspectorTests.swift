@@ -75,6 +75,8 @@ final class MobileViewerInspectorTests: XCTestCase {
         try await Task.sleep(for: .seconds(2))
         _ = try await pollUntil { root.presentedViewController != nil }
         let viewer = try XCTUnwrap(root.presentedViewController, "SETUP: viewer presented")
+        // A side inset before the injection is the vertical bar of iPhone Duo. The media extends under it (#2109).
+        let hasTrailingBar = viewer.view.safeAreaInsets.right > 0
         viewer.additionalSafeAreaInsets.right = 80
         viewer.view.setNeedsLayout()
         viewer.view.layoutIfNeeded()
@@ -89,7 +91,11 @@ final class MobileViewerInspectorTests: XCTestCase {
         let frame = player.view.convert(player.view.bounds, to: viewer.view)
         XCTAssertGreaterThan(viewer.view.bounds.maxX - safe.maxX, 50, "SETUP: horizontal safe area is required")
         print("issue924 video frame=\(frame) safe=\(safe)")
-        XCTAssertLessThanOrEqual(frame.maxX, safe.maxX + 1, "Video must remain inside the horizontal safe area")
+        if hasTrailingBar {
+            XCTAssertEqual(frame.maxX, viewer.view.bounds.maxX, accuracy: 1, "Video must extend under the vertical bar")
+        } else {
+            XCTAssertLessThanOrEqual(frame.maxX, safe.maxX + 1, "Video must remain inside the horizontal safe area")
+        }
         XCTAssertGreaterThanOrEqual(frame.minX, safe.minX - 1)
     }
 
@@ -496,6 +502,8 @@ final class MobileViewerInspectorTests: XCTestCase {
 
         if UIDevice.current.userInterfaceIdiom == .phone {
             let originalOrientation = scene.interfaceOrientation
+            // iPhone Duo keeps a vertical bar at one side, and the photo extends under it (#2109).
+            let hasVerticalBar = window.safeAreaInsets.left > 0 || window.safeAreaInsets.right > 0
             func rotate(to orientation: UIInterfaceOrientation) async throws {
                 let mask: UIInterfaceOrientationMask =
                     switch orientation {
@@ -521,7 +529,7 @@ final class MobileViewerInspectorTests: XCTestCase {
                 XCTAssertTrue(try zoomableViewport() === initialViewport)
                 XCTAssertEqual(initialViewport.zoomScale, zoom, accuracy: 0.01, "rotation preserves the photo zoom")
                 try verifyEdgeEffects("rotated")
-                let usable = window.safeAreaLayoutGuide.layoutFrame
+                let usable = hasVerticalBar ? window.bounds : window.safeAreaLayoutGuide.layoutFrame
                 let media = initialViewport.convert(initialViewport.bounds, to: window)
                 XCTAssertEqual(
                     media.width, usable.width, accuracy: 1, "the photo uses the width between device safe areas")

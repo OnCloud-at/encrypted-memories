@@ -48,6 +48,7 @@ struct MobilePhotoViewer: View {
     @State private var pages: TimelineSnapshot
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.self) private var environment
     private let openPerson: (FacePersonID) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -246,9 +247,7 @@ struct MobilePhotoViewer: View {
                     )
                     .id(item.uid)
                 }
-                // The media keeps the full height whether the controls show or not, so a tap never changes its size. The
-                // sides stay in the safe area, because the inspector column is part of it.
-                .ignoresSafeArea(edges: isDivided ? [] : .vertical)
+                .ignoresSafeArea(edges: mediaSafeAreaEdges)
             }
             // The Live Photo status sits on the media inside the safe area, below the navigation bar.
             .overlay(alignment: .topLeading) {
@@ -509,6 +508,19 @@ struct MobilePhotoViewer: View {
             if let dividedArrangementForTesting { return dividedArrangementForTesting }
         #endif
         return arrangementSideBySide
+    }
+
+    private var mediaSafeAreaEdges: Edge.Set {
+        guard !isDivided else { return [] }
+        // Only media extends under the vertical bar; a regular Info column keeps its own space.
+        #if canImport(SwiftUI, _version: 8.0.85)
+            if #available(iOS 27.1, *), UIDevice.current.userInterfaceIdiom == .phone,
+                let edge = environment.toolbarVerticalEdge, !(showInfo && horizontalSizeClass == .regular)
+            {
+                return [.vertical, edge == .leading ? .leading : .trailing]
+            }
+        #endif
+        return .vertical
     }
 
     /// A notice stays above the filmstrip and the time line. In the folded layout the lower part fills its region.
