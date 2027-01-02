@@ -5,7 +5,7 @@ The Library is the primary chronological photo and video timeline.
 ## What you can do
 
 - Browse photos and videos in a Metal-rendered grid.
-- Change grid density and choose square or original-aspect thumbnails.
+- Change the grid size and choose square or original-shape previews. The photo you were looking at stays in view.
 - Filter by Favorites, photos, or videos.
 - Select multiple items for sharing, album actions, favorite changes, or deletion.
 - Open any item in the [[Photo and Video Viewer|Photo-and-Video-Viewer]].
@@ -34,10 +34,10 @@ With backup turned off, the Library shows only uploaded photos.
 
 ## iPhone and iPad
 
-Open the **Photos** tab. Use the account button for [[Settings, Cache, and Privacy|Settings-Cache-and-Privacy]], the options menu for filters and display settings, and **Select** for bulk actions.
+Open the **Library** tab. Use the account button for [[Settings, Cache, and Privacy|Settings-Cache-and-Privacy]], the options menu for filters and display settings, and **Select** for bulk actions. Tap the date at the top to jump to a year. The grid follows the device appearance.
 
 ## Mac
 
-Choose **All Photos** or a filter in the sidebar. The toolbar owns display, selection, upload, and library controls. The Mac can also upload selected photos or a folder directly.
+Choose **All Photos** or a filter in the sidebar. Drag the sidebar edge to resize it. The toolbar has display, selection, and upload controls. The Mac can also upload selected photos or a folder directly.
 
 Offline or reconnecting states appear as library status, not as a second library. Cached media remains available; the app sizes the cache automatically.

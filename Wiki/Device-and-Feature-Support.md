@@ -44,6 +44,7 @@ Unsupported hardware receives a localized in-app explanation before the main lib
 | On This Day widget | Yes | iOS, iPadOS, and macOS 26.0 or later. Off by default; the **Widgets** switch in Settings under **Privacy**. The Lock Screen widget exists only on iPhone and iPad. |
 | OCR and document-text indexing | Usually | Apple Vision support is checked at runtime. The visible Text scope appears only when its local index is available. |
 | Smart Search model | Model-dependent | Core ML can use CPU, GPU, or Neural Engine. A compatible signed catalog model and enough free space for its download must be available. |
+| People | Device- and model-dependent | Requires Smart Search and a compatible face model. Face recognition runs on this device. |
 | Neural Engine | No | It is not a requirement for the app or generic Apple Vision search requests. |
 
 Encrypted Memories does not use VisionKit’s live Data Scanner as an app requirement. Apple documents a Neural Engine requirement for that separate component, not for Apple Vision as a whole.

@@ -2,11 +2,11 @@
 
 ## iPhone and iPad
 
-Open the **Photos** tab and select the account button. Settings shows your account and storage, optional tips, and the **Features** Smart Search, Backup, and Album Sync. Each feature opens its own page. Its row shows the current state, for example **On**, **Paused**, or **3 albums**. Below follow **Privacy**, **Labs**, the cache controls, support-report export, sign out, and build information.
+Open the **Library** tab and select the account button. Settings shows your account, storage, and sign out, then **Support**, **Backup** (including Album Sync), **Library** (hidden memories and cache), **Smart Search**, **Privacy**, and **About**. Feature rows show their current status.
 
 ## Mac
 
-Open **Encrypted Memories → Settings…**. Native tabs separate Proton Account, Support, Library, Smart Search, Backup, Privacy, and Labs.
+Open **Encrypted Memories → Settings…**. The tabs are **Proton Account**, **Support**, **Backup**, **Library**, **Smart Search**, **Privacy**, and **About**.
 
 ## Privacy
 
@@ -19,9 +19,7 @@ The **Privacy** page (iPhone and iPad) or tab (Mac) has these switches:
 | **Blur App Preview** | On | iPhone and iPad only. Hides app content in the App Switcher. |
 | **Widgets** | Off | iPhone, iPad and Mac. When on, widgets show photos from your library, also while the app is locked. Small copies are stored on this device outside the end-to-end encryption. They are deleted when you turn this off. See [[Widgets]] for details. |
 
-The page also links to the Privacy Policy.
-
-On the Mac, **Report a problem** is at the bottom of the Privacy tab. It exports the support report.
+**About** has the version, **Release Notes**, **Privacy Policy**, **Report a Problem** with the support report, and **Labs**.
 
 **Use Cellular Data** for backups is on the Backup page. It is off by default. See [[Backup and Photo Library Sync|Backup-and-Album-Sync]].
 
@@ -45,14 +43,14 @@ When the device is almost full, the app stops saving new offline copies of origi
 
 - Proton authentication happens through the browser flow.
 - Credentials use the platform Keychain with device-only accessibility.
-- Local photo and search data is encrypted at rest.
+- Local photos and search data are encrypted at rest. In People, face positions and descriptions, assignments, names, birthdays, and the link from each face to its photo are encrypted. Group numbers, capture quality, and model versions are readable. Each photo also has a pseudonymous key that is readable and shows which faces belong to the same photo. Face data and copied contact details stay on this device.
 - Widgets read only their own small copies. They are stored on this device outside the end-to-end encryption of the library and sealed with a key of this device. They are excluded from backups. On iPhone and iPad their key can be part of a device backup but cannot be restored to another device; on the Mac their key is kept in this device's keychain and is not synced to other devices. A tap or click on a widget photo opens a link with a keyed, opaque token, never a photo identity.
 - Search queries are not sent to a separate search service.
 - Place names in the viewer, on the Map, and in search suggestions come from Apple MapKit. The app sends location coordinates to Apple for this. For search suggestions, it sends only the rounded center of a group of photos, precise to about 1 km. These requests contain no photos, file names, or search text. Turn off **Map and Places** to stop these requests.
 - Release builds do not write file debug logs. Runtime-gated unified logging is disabled unless explicitly enabled for a local investigation.
 - Support reports must be reviewed before sharing. Never attach passwords, API keys, private links, or photo content to GitHub.
 
-Signing out removes account-scoped local state after active work has stopped. Remote Proton Drive content remains unchanged.
+Signing out removes local data for this account, including names and corrections in People. Your photos in Proton Drive and your contacts stay as they were.
 
 ## Widget copies
 

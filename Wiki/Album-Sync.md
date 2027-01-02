@@ -4,7 +4,7 @@ Album Sync mirrors selected local Apple Photos albums into Proton albums. It use
 
 ## iPhone and iPad
 
-Open Settings, choose **Album Sync**, and select local albums in the searchable picker.
+Open Settings, then **Album Sync** in the **Backup** section, and select local albums in the searchable picker.
 
 ## Mac
 

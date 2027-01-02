@@ -14,14 +14,14 @@ Check [[Device and Feature Support|Device-and-Feature-Support]] before installat
 
 Open Encrypted Memories and select **Sign in with Proton**. Authentication continues in Proton’s browser flow. The app does not ask for or store your Proton password.
 
-After the browser returns to the app, wait for the initial library load. Large libraries can continue preparing thumbnails and search indexes in the background.
+After the browser returns to the app, wait for the initial library load. On your first sign-in, a short tour introduces the library. After an update with a new tour, it shows what’s new. Large libraries can continue preparing thumbnails and search indexes in the background.
 
 ## 3. Learn the native layout
 
 | Area | iPhone and iPad | Mac |
 |---|---|---|
-| Main navigation | Photos, Collections, Map, and Search tabs | Sidebar with library filters, albums, shared albums, Map, Duplicates, and Recently Deleted |
-| Settings | Account button in the Photos toolbar | **Encrypted Memories → Settings…** |
+| Main navigation | Library, Collections, Map, and Search tabs | Sidebar with library filters, albums, shared albums, Map, Duplicates, and Recently Deleted |
+| Settings | Account button in the Library toolbar | **Encrypted Memories → Settings…** |
 | Multi-select | Select button and native bottom actions | Selection controls in the library toolbar |
 | Viewer | Full-screen swipe and native touch gestures | Full-window viewer with keyboard, mouse, trackpad, and toolbar controls |
 
@@ -30,11 +30,11 @@ The layout differs, but the library, albums, viewer, map, backup, cache, and sea
 ## 4. Browse and protect your library
 
 - Open [[Library|Library]] to browse photos and videos.
-- Use [[Collections|Collections]] for Favorites, media types such as Videos, Live Photos, or Screenshots, albums, and Recently Deleted.
-- Open [[Duplicates|Duplicates]] to find identical copies and merge them.
+- Use [[Collections|Collections]] for Favorites, People, albums, Smart Collections, media types, and Recently Deleted.
+- Open [[Duplicates|Duplicates]] to merge identical copies or compare similar photos.
 - Enable [[Backup and Photo Library Sync|Backup-and-Album-Sync]] if you want to back up the Apple Photos library.
 - Use [[Album Sync|Album-Sync]] if you want to mirror selected Apple Photos albums.
-- Open [[Smart Search|Smart-Search]] to build a private on-device search index.
+- Open [[Smart Search|Smart-Search]] to search your library on this device and find photos of people by name.
 
 ## 5. Check the privacy defaults
 

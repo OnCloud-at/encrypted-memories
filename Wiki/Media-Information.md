@@ -12,6 +12,8 @@ Available fields can include:
 - Album memberships
 - Video or Live Photo details
 
+With Smart Search on, photo info can show recognized faces. Select a face to open People. **Similar Photos** opens matching photos in the viewer when there are matches.
+
 Missing fields stay absent instead of being guessed. Location appears only when the app has location data for the item.
 
 - The information panel (Mac) and the information sheet (iPhone and iPad) show the same location block: the place name, a small map, and the coordinates.

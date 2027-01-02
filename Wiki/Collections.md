@@ -10,7 +10,7 @@ Every device offers Favorites, Screenshots, Videos, Live Photos, Motion Photos, 
 
 Open the **Collections** tab. It shows these sections in this order:
 
-1. **Favorites**
+1. **Favorites** and **People**, when People is available
 2. **Albums**
 3. **Shared with Me**, while albums are shared with you
 4. **Smart Collections**, with **Cats & Dogs** and **Documents & Receipts**
@@ -22,6 +22,10 @@ Open the **Collections** tab. It shows these sections in this order:
 **Shared with Me** shows up to three rows of albums, and **See All** opens the page with every one. Touch and hold a shared album to see who shares it or to leave it.
 
 Each collection opens the same shared timeline, filtered to its photos. Use the add menu to create an album when the account supports album creation.
+
+## People
+
+Open **People** in Collections on iPhone and iPad, or next to **Favorites** in the Mac sidebar. It groups photos of the same person on this device. See [[People in Smart Search|Smart-Search#people]].
 
 ## Smart Collections
 
