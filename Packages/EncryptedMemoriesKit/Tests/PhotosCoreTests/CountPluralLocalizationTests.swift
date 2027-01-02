@@ -42,6 +42,10 @@ final class CountPluralLocalizationTests: XCTestCase {
         try assertRows([
             ("en", 1, "1 photo"), ("en", 2, "2 photos"), ("de", 1, "1 Foto"), ("de", 2, "2 Fotos"),
         ]) { String(localized: "backup.detail_photos \($0)", bundle: $1, locale: $2) }
+        try assertRows([
+            ("en", 1, "1 file backed up."), ("en", 1_200, "All 1,200 files backed up."),
+            ("de", 1, "1 Datei gesichert."), ("de", 1_200, "Alle 1.200 Dateien gesichert."),
+        ]) { String(localized: "backup.detail_first_completed \($0)", bundle: $1, locale: $2) }
     }
 
     func testSmartSearchPendingDetailAgreesWithItsCount() throws {

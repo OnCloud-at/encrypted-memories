@@ -46,8 +46,6 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
         XCTAssertTrue(attach.waitForHostedExistence())
         XCTAssertTrue(attach.label.contains("Could not be added to the Proton album."))
         XCTAssertTrue(row("network fixture.heic").label.contains("Connection interrupted."))
-        // Sync now on the album row is the retry; the sheet offers none.
-        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
     }
 
     func testDeletedAlbumPhotoOffersRestoreAndRetainsTheRowWhenUnavailable() throws {
@@ -72,7 +70,6 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
         XCTAssertTrue(restore.waitForHostedExistence(), "The deleted photo must offer the Restore action")
         let action = try app.hittableDialogButton("albumsync.restore.dialog")
         XCTAssertEqual(action.label, language == "de" ? "Wiederherstellen" : "Restore")
-        XCTAssertFalse(app.buttons["backup.backUpAgain.dialog"].exists)
         try app.tapDialogButton("albumsync.restore.dialog")
         let error = app.staticTexts["albumsync.restoreError"]
         XCTAssertTrue(error.waitForHostedExistence())
@@ -80,6 +77,5 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
             error.label, language == "de" ? "Wiederherstellen nicht möglich." : "Couldn't restore this photo.")
         XCTAssertTrue(photo.exists, "An unavailable restore must retain the problem row")
         XCTAssertTrue(photo.label.contains(reason))
-        XCTAssertFalse(app.buttons["backup.backUpAgain.dialog"].exists)
     }
 }

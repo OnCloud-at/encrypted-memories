@@ -1,4 +1,5 @@
 import SQLite3
+import SQLiteTestSupport
 import XCTest
 
 @testable import PhotosCore
@@ -7,7 +8,7 @@ final class TimelineMetadataReadFailureTests: TimelineMetadataReadFixture {
     func testFailedPreparationDoesNotReturnZeroWithAReadableToken() throws {
         let fixture = try makeFixture()
         defer { fixture.store.close() }
-        try execute("ALTER TABLE photos RENAME TO fixture_photos;", at: fixture.url)
+        try sqliteExecute("ALTER TABLE photos RENAME TO fixture_photos;", at: fixture.url)
         XCTAssertEqual(fixture.store.validationToken(), "matching-token")
         XCTAssertThrowsError(try fixture.store.load(), "A failed query cannot prove zero known photos")
         XCTAssertThrowsError(try fixture.store.cachedTimelineSnapshot())
@@ -17,7 +18,7 @@ final class TimelineMetadataReadFailureTests: TimelineMetadataReadFixture {
     func testFailedStepDoesNotReturnPartialPhotosWithAReadableToken() throws {
         let fixture = try makeFixture()
         defer { fixture.store.close() }
-        try execute(
+        try sqliteExecute(
             """
             ALTER TABLE photos RENAME TO fixture_photos;
             CREATE VIEW photos AS SELECT vol, node, t,
@@ -34,7 +35,7 @@ final class TimelineMetadataReadFailureTests: TimelineMetadataReadFixture {
     func testMissingPhotoIdentityCannotReturnACompleteInventory() throws {
         let fixture = try makeFixture()
         defer { fixture.store.close() }
-        try execute(
+        try sqliteExecute(
             """
             ALTER TABLE photos RENAME TO fixture_photos;
             CREATE VIEW photos AS SELECT NULL AS vol, node, t, mime, live, relvid, dur FROM fixture_photos;
@@ -78,13 +79,6 @@ class TimelineMetadataReadFixture: XCTestCase {
             }
         XCTAssertTrue(store.save(photos, validationToken: "matching-token").succeeded)
         return Fixture(store: store, url: url)
-    }
-
-    func execute(_ sql: String, at url: URL) throws {
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
-        defer { sqlite3_close(handle) }
-        XCTAssertEqual(sqlite3_exec(handle, sql, nil, nil, nil), SQLITE_OK)
     }
 
     func assertPartialReadFails(at url: URL) throws {

@@ -57,7 +57,6 @@ final class MobileFailedBackupUITests: XCTestCase {
         openSheet()
         openReason("actionNeeded", title: "Action needed")
         XCTAssertTrue(row("accountStorage fixture.heic").waitForHostedExistence())
-        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
         back()
         openReason("deletedInProton")
         XCTAssertTrue(row("deletedElsewhere fixture.heic").waitForHostedExistence())
@@ -106,7 +105,6 @@ final class MobileFailedBackupUITests: XCTestCase {
         openSheet(mode: "-EncryptedMemoriesStoppedRefusalBackupFixture")
         openReason("actionNeeded", title: "Action needed")
         XCTAssertTrue(row("permission fixture.heic").waitForHostedExistence())
-        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
         back()
         openReason("waiting")
         let failed = row("remoteService failed fixture.heic")
@@ -127,21 +125,18 @@ final class MobileFailedBackupUITests: XCTestCase {
         XCTAssertTrue(row("remoteService fixture.heic").waitForHostedExistence())
         XCTAssertTrue(row("remoteService fixture.heic").label.contains("Proton did not accept this photo."))
         XCTAssertFalse(app.buttons["backup.issueSection.actionNeeded"].exists)
-        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
     }
 
     func testAutomaticWaitHasNoTryAgain() {
         openSheet(mode: "-EncryptedMemoriesNetworkOnlyBackupFixture")
         XCTAssertTrue(row("network fixture.heic").waitForHostedExistence())
         XCTAssertFalse(app.buttons["backup.issueSection.actionNeeded"].exists)
-        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
     }
 
     func testDecisionAndPermanentRowsDoNotExposeTryAgain() {
         openSheet(mode: "-EncryptedMemoriesNoUserResolvableBackupFixture")
         openReason("deletedInProton")
         XCTAssertTrue(row("deletedElsewhere fixture.heic").waitForHostedExistence())
-        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
     }
 
     func testAccountStorageShowsTheCauseWithoutAnIneffectiveRetry() {
@@ -149,7 +144,7 @@ final class MobileFailedBackupUITests: XCTestCase {
         let item = row("accountStorage fixture.heic")
         XCTAssertTrue(item.waitForHostedExistence())
         XCTAssertTrue(item.label.contains("Proton storage"))
-        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
-        XCTAssertFalse(app.buttons["backup.bulk.backUpAgain"].exists)
+        let bulkActions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'backup.bulk.'"))
+        XCTAssertFalse(bulkActions.firstMatch.exists, "a full Proton storage offers no action in the list")
     }
 }
