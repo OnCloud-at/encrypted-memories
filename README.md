@@ -116,7 +116,7 @@ These defaults apply whenever no choice is saved, including existing installatio
 **Network**
 
 - The app connects to Proton for sign-in and for Proton Drive.
-- While Smart Search is off, the app downloads the signed model catalog from `models.oncloud.at` only when the Smart Search settings are open. With Smart Search on, it also checks the catalog on launch and periodically, and downloads the search model it needs. It downloads the face model only with Face Recognition on as well. These requests contain no photos, search text, face data, or names. Search and face recognition run on the device.
+- While Smart Search is off, the app downloads the signed model catalog from the project's model server only when the Smart Search settings are open. With Smart Search on, it also checks the catalog on launch and periodically, and downloads the search model it needs. It downloads the face model only with Face Recognition on as well. These requests contain no photos, search text, face data, or names. Search and face recognition run on the device.
 - Map tiles and place names come from Apple Maps. Place names in the viewer and on the map send the photo's coordinates. Search suggestions send a location rounded to about 1 km. Turn off Map and Places in Settings > Privacy to stop these requests. The Map tab (iPhone and iPad) and the Map item (Mac) disappear. Location data stays encrypted on the device.
 - There is no analytics, crash reporting, or tracking. The Proton Drive SDK's telemetry callback discards all events.
 
