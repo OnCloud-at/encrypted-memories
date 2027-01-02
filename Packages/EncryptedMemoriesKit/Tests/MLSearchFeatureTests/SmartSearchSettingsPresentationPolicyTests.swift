@@ -53,6 +53,15 @@ struct SmartSearchSettingsPresentationPolicyTests {
         }
     #endif
 
+    @MainActor @Test func aRetainedPeopleOverviewClaimsNoSearchOnceItCannotBeConfirmed() {
+        let model = PeopleModel()
+        model.present(PeopleDirectory([], progress: 0.4))
+        #expect(model.directory?.finding == true)
+        model.present(PeopleDirectory([], progress: nil, isAuthoritative: false))
+        let retained = model.directory
+        #expect(retained?.isAuthoritative == true && retained?.finding == false && retained?.progress == nil)
+    }
+
     @Test func theSwitchTurnsOnOnlyWithAVerifiedCatalogThatDoesNotPauseSmartSearch() {
         #expect(
             SmartSearchSettingsPolicy.content(

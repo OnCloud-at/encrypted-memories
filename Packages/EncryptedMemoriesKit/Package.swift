@@ -203,6 +203,7 @@ let package = Package(
             name: "MediaFeedCoreTests",
             dependencies: [
                 "MediaFeedCore", "PhotosCore", "MediaByteCache", "MediaDecodingCore", "MLSearchAppleAdapter",
+                "MLSearchCore",
             ],
             swiftSettings: disableDynamicActorIsolation),
         .target(name: "MediaLocationCore", dependencies: ["PhotosCore"], swiftSettings: disableDynamicActorIsolation),

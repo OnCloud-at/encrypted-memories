@@ -65,7 +65,7 @@ public struct PeopleScreen: View {
                     Label(L10n.string("people.unavailable"), systemImage: "person.2")
                 }
             } else {
-                ProgressView().accessibilityLabel(L10n.string("people.finding"))
+                ProgressView()
             }
         }
         .navigationTitle(title)
@@ -149,11 +149,12 @@ public struct PeopleScreen: View {
                     } actions: {
                         Button(MLSmartSearchPresentation.productName, action: openSettings)
                     }
-                } else if directory.visible.isEmpty && directory.progress != 1 {
+                } else if directory.visible.isEmpty && directory.finding {
                     progress(directory)
                 } else if directory.visible.isEmpty {
+                    let complete = directory.isAuthoritative && directory.progress == 1
                     ContentUnavailableView {
-                        Label(L10n.string("people.empty"), systemImage: "person.2")
+                        Label(complete ? L10n.string("people.empty") : title, systemImage: "person.2")
                     } description: {
                         Text(L10n.string("people.empty_detail"))
                     }
@@ -162,7 +163,7 @@ public struct PeopleScreen: View {
                     Text(L10n.string("people.first")).foregroundStyle(.secondary)
                 }
                 grid(directory.visible, geometry: gridGeometry)
-                if !directory.visible.isEmpty && directory.progress != 1,
+                if !directory.visible.isEmpty && directory.finding,
                     directory.availability == .pending || directory.availability == .awaitingDownload
                 {
                     progress(directory)

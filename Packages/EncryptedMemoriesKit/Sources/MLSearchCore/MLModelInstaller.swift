@@ -150,7 +150,7 @@ public actor MLModelInstaller {
         let artifacts: [MLModelArtifactSpec]
     }
 
-    private struct InstallDestinationKey: Hashable {
+    struct InstallDestinationKey: Hashable, Sendable {
         let modelID: MLModelID
         let revision: String
     }
@@ -615,6 +615,29 @@ public actor MLModelInstaller {
 
     // MARK: - Install pipeline (static: no actor hops during I/O)
 
+    nonisolated func spaceForResuming(
+        _ entry: MLModelCatalogEntry, plan: MLModelDownloadPlan
+    )
+        -> (required: Int64, available: Int64?)
+    {
+        let staging = layout.stagingDirectory(for: entry.id, revision: plan.revision)
+        let remaining = Self.remainingBytes(in: staging, plan: plan)
+        return (remaining + Self.storageReserveBytes, availableCapacity(staging))
+    }
+
+    private static func remainingBytes(
+        in staging: URL, plan: MLModelDownloadPlan, replacing invalidFile: URL? = nil
+    )
+        -> Int64
+    {
+        plan.items.reduce(Int64(0)) { total, item in
+            let destination = staging.appendingPathComponent(item.artifact.relativePath)
+            let stagedBytes = destination == invalidFile ? 0 : (try? fileSize(of: destination)) ?? 0
+            let partialBytes = (try? fileSize(of: destination.appendingPathExtension("partial"))) ?? 0
+            return total + max(0, item.artifact.byteCount - max(stagedBytes, partialBytes))
+        }
+    }
+
     private static func performInstall(
         entry: MLModelCatalogEntry,
         plan: MLModelDownloadPlan,
@@ -668,12 +691,7 @@ public actor MLModelInstaller {
         }
         // Resumed bytes already occupy the disk; only the rest of the transfer needs new space.
         func insufficientStorage(replacing invalidFile: URL? = nil) -> MLModelInstallError? {
-            let remainingBytes = plan.items.reduce(Int64(0)) { total, item in
-                let destination = staging.appendingPathComponent(item.artifact.relativePath)
-                let stagedBytes = destination == invalidFile ? 0 : (try? fileSize(of: destination)) ?? 0
-                let partialBytes = (try? fileSize(of: destination.appendingPathExtension("partial"))) ?? 0
-                return total + max(0, item.artifact.byteCount - max(stagedBytes, partialBytes))
-            }
+            let remainingBytes = Self.remainingBytes(in: staging, plan: plan, replacing: invalidFile)
             let requiredBytes = remainingBytes + storageReserveBytes
             guard invalidFile != nil || remainingBytes > 0,
                 let available = availableCapacity(staging), available < requiredBytes

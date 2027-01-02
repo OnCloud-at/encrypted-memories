@@ -27,6 +27,14 @@ public struct PeopleDirectory: Sendable {
         return mergeCandidates.count(where: visibility.includes)
     }
     public internal(set) var progress: Double?
+    /// False when no face work can go on: the photos that are left wait for something.
+    package var searching = true
+    package var finding: Bool { searching && progress != 1 }
+    /// The library can no longer be confirmed: claim neither a running search nor a finished one.
+    package mutating func suspendProgress() {
+        searching = false
+        progress = nil
+    }
     public enum Availability: Equatable, Sendable {
         case pending, awaitingDownload, unavailable
         case insufficientStorage(requiredBytes: Int64?)

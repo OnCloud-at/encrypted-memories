@@ -1,7 +1,7 @@
 import PhotosCore
 
 public enum FacePreviewFailure: Error {
-    case undecodable(version: String)
+    case undecodable
 }
 
 /// Finds the faces of one photo and turns each face into a vector.
@@ -10,10 +10,7 @@ public protocol FaceAnalyzer: Sendable {
 
     /// The faces of the photo, or nil without a readable image on this device: such a photo keeps the faces that it has.
     /// Check authorization after every suspension, before starting another operation.
-    func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]?
-
-    /// Checks the cached preview identity without decoding it.
-    func previewHasChanged(for uid: PhotoUID, since version: String) -> Bool
+    func faces(in input: FaceAnalysisInput, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]?
 
     /// Drops what the next call can load again.
     func releaseMemory() async
@@ -25,118 +22,102 @@ public actor FacePass {
     private let store: SQLiteFaceStore
     private let analyzer: any FaceAnalyzer
     private let access: FaceRecognitionAccess
-    /// The photos without a current analysis, next one last.
-    private var due: [PhotoUID] = [] {
-        didSet { revision &+= 1 }
-    }
+    private let clock: @Sendable () -> ContinuousClock.Instant
+    private var queue: FacePhotoQueue
     private var revision: UInt64 = 0
-    private var pending: ArraySlice<PhotoUID> = []
-    private var libraryUIDs: Set<PhotoUID> = []
-    /// Photos of the library that wait for a step.
-    var remaining: Int { due.count + pending.count }
-    private var deferred: [PhotoUID] = []
-    private var rejectedPreviews: [PhotoUID: String] = [:]
-    var deferredPhotos: Int { deferred.count }
+    var remaining: Int { queue.remaining }
+    var deferredPhotos: Int { queue.deferred }
+    var nextCheck: ContinuousClock.Instant? { queue.nextCheck }
     private(set) var interrupted: PhotoUID?
+    private(set) var inputError: (any Error)?
     private var batchLimit: Int?
 
-    package init(store: SQLiteFaceStore, analyzer: any FaceAnalyzer, access: FaceRecognitionAccess) {
+    package init(
+        store: SQLiteFaceStore, analyzer: any FaceAnalyzer, access: FaceRecognitionAccess,
+        delay: Duration = .seconds(60), retryDelay: Duration = .seconds(120),
+        clock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) {
         self.store = store
         self.analyzer = analyzer
         self.access = access
+        self.clock = clock
+        queue = FacePhotoQueue(delay: delay, retryDelay: retryDelay)
     }
 
-    /// Keep a cursor into the immutable inventory. A step opens at most one page of markers.
     public func prepare(library: [PhotoUID]) throws {
         try Task.checkCancellation()
-        pending = library[...]
-        libraryUIDs = Set(library)
-        rejectedPreviews = rejectedPreviews.filter { libraryUIDs.contains($0.key) }
-        due = []
-        deferred = []
+        revision &+= 1
+        queue.prepare(library, now: clock())
         batchLimit = nil
-    }
-
-    /// The caller has verified that the model and the complete library are unchanged.
-    func retryDeferred() {
-        due = deferred.reversed()
-        deferred = []
     }
 
     private struct Stopped: Error {}
 
     /// One bounded transaction per turn. Only an authoritative, unchanged inventory may start or commit work.
-    /// Deferred photos wait for the next sweep. Cancellation and a failed commit keep all uncommitted inputs.
+    /// Cancellation and a failed commit keep all uncommitted inputs.
     public func runStep(
-        maximumPhotos: Int, isCurrent: @Sendable () async -> Bool = { true }, shouldContinue: @Sendable () -> Bool
+        maximumPhotos: Int, now: ContinuousClock.Instant? = nil,
+        isCurrent: @Sendable () async -> Bool = { true }, shouldContinue: @Sendable () -> Bool
     ) async throws -> Bool {
         interrupted = nil
+        inputError = nil
+        let initial = revision
         @Sendable func check() async throws {
             try Task.checkCancellation()
             guard await isCurrent(), shouldContinue() else { throw Stopped() }
             try access.check()
         }
-        if due.isEmpty && !pending.isEmpty {
-            let initial = revision
-            guard await isCurrent(), shouldContinue(), initial == revision else { return true }
-            try Task.checkCancellation()
-            let page = pending.prefix(SQLiteFaceStore.photosPerRemoval)
-            let current = try store.current(page, version: analyzer.version)
-            due = page.reversed().filter { !current.contains($0) }
-            pending.removeFirst(page.count)
+        guard await isCurrent(), shouldContinue(), initial == revision else { return true }
+        try access.check()
+        try queue.fill(at: now ?? clock(), previews: access.previews) {
+            try store.current($0, version: analyzer.version)
         }
-        let queue = revision
-        let count = min(maximumPhotos, batchLimit ?? maximumPhotos, due.count)
+        revision &+= 1
+        let turn = revision
+        let slots = queue.slots(min(maximumPhotos, batchLimit ?? maximumPhotos))
         var batch: [FaceAnalysis] = []
-        var skipped: [PhotoUID] = []
-        var failure: (any Error)?
+        var skipped: [PhotoUID: FacePhotoQueue.Hold] = [:]
         var tried = 0
         var sampling = false
         do {
-            for _ in 0..<count {
+            for slot in slots {
                 try await check()
-                guard queue == revision else { return remaining > 0 }
-                let uid = due[due.count - tried - 1]
+                guard turn == revision else { return remaining > 0 }
+                let uid = slot.uid
                 tried += 1
                 guard try store.canAnalyze(uid) else {
-                    skipped.append(uid)
+                    skipped[uid] = .later
                     continue
                 }
                 do {
-                    if let rejected = rejectedPreviews[uid], !analyzer.previewHasChanged(for: uid, since: rejected) {
-                        skipped.append(uid)
-                        continue
-                    }
-                    rejectedPreviews.removeValue(forKey: uid)
-                    let found = try await analyzer.faces(in: uid, check: check)
+                    let found = try await analyzer.faces(in: access.previews.begin(uid), check: check)
                     if let found, found.allSatisfy({ $0.normalized(for: analyzer.version) != nil }) {
                         batch.append(FaceAnalysis(uid: uid, faces: found))
                     } else {
-                        skipped.append(uid)
+                        skipped[uid] = found == nil ? .missed : .failed
                     }
-                } catch FacePreviewFailure.undecodable(let version) {
-                    rejectedPreviews[uid] = version
-                    skipped.append(uid)
+                } catch FacePreviewFailure.undecodable {
+                    skipped[uid] = .parked
                 } catch let stop as Stopped {
                     throw stop
                 } catch is CancellationError {
-                    // A purge can interrupt the model load. Leave this photo due and recheck the step before writing.
+                    // A purge can interrupt the model load. Leave this photo due and recheck before writing.
                     interrupted = uid
                     tried -= 1
                     break
                 } catch {
-                    skipped.append(uid)
-                    failure = error
-                    break
+                    skipped[uid] = .failed
+                    if inputError == nil { inputError = error }
                 }
             }
             repeat {
                 try await check()
-                guard queue == revision else { return remaining > 0 }
+                guard turn == revision else { return remaining > 0 }
                 if batch.isEmpty { break }
-                if let damaged = try store.writeBatch(batch, version: analyzer.version, in: libraryUIDs, access: access)
+                if let damaged = try store.writeBatch(
+                    batch, version: analyzer.version, in: queue.library, access: access)
                 {
-                    skipped += damaged
+                    for uid in damaged { skipped[uid] = .later }
                     break
                 }
                 sampling = true
@@ -144,30 +125,26 @@ public actor FacePass {
             } while true
         } catch is Stopped {
             // Sampling retains its cursor. Only expire inputs while the same library is still authorized.
-            guard tried > 0, !sampling, await isCurrent(), queue == revision, !Task.isCancelled else {
+            guard tried > 0, !sampling, await isCurrent(), turn == revision, !Task.isCancelled else {
                 return remaining > 0
             }
-            if count == 1, batchLimit == 1 {
-                deferred.append(due.removeLast())
-                if remaining == 0 { await releaseAnalysisMemory() }
-            } else {
-                batchLimit = max(1, count / 2)
+            guard slots.count == 1, batchLimit == 1 else {
+                batchLimit = max(1, slots.count / 2)
+                return remaining > 0
             }
-            return remaining > 0
+            skipped[slots[0].uid] = .later
         }
-        deferred += skipped
-        due.removeLast(tried)
-        if let failure { throw failure }
-        if remaining == 0 { await releaseAnalysisMemory() }
+        for slot in slots.prefix(tried) {
+            let hold = skipped[slot.uid]
+            if hold == nil { access.previews.committed(slot.uid) }
+            queue.retire(slot, hold: hold)
+        }
+        queue.finish(clock())
+        if remaining == 0 { await releaseMemory() }
         return remaining > 0
     }
 
     public func releaseMemory() async {
-        rejectedPreviews.removeAll()
-        await releaseAnalysisMemory()
-    }
-
-    private func releaseAnalysisMemory() async {
         store.releaseMemory()
         await analyzer.releaseMemory()
     }

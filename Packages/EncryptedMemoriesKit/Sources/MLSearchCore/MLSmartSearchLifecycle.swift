@@ -424,6 +424,7 @@ public actor MLSmartSearchLifecycle {
         } else {
             status = .unavailable
         }
+        let gaveUp = await deps.faces?.gaveUp == true
         guard !permission.work.isClosed, model == catalog.faceModel else { throw FaceStoreError.changed }
         let library = libraryGeneration
         let checkpoint = lastFaceStep?.directoryCheckpoint.map {
@@ -451,6 +452,9 @@ public actor MLSmartSearchLifecycle {
             )
         }
         var directory = answer
+        // The search is over when the pass only has photos that it has to wait for.
+        directory.searching =
+            directory.isAuthoritative && !gaveUp && lastFaceStep.map { $0.remaining > $0.deferred } != false
         if let newPeople { directory.visibility = visibility(for: newPeople) }
         return directory
     }
@@ -2327,6 +2331,7 @@ public actor MLSmartSearchLifecycle {
             let need = await deps.faces?.need(
                 model: faceModel, allowsInstallation: isNotPaused, permitsWork: indexingExecutionIsAllowed,
                 library: observedLibraryGeneration, inventory: faceInventory,
+                closedGateDelay: configuration.closedGateRecheckDelay,
                 admitted: { [deps, indexTask] in
                     permission?.work.isClosed == false && indexTask?.isCancelled == false
                         && deps.governor.permitsPreparation(in: deps.runtime)
@@ -2963,7 +2968,7 @@ public actor MLSmartSearchLifecycle {
 
     // MARK: - Kick / wait
 
-    private func kick() {
+    package func kick() {
         kickGeneration &+= 1
         for id in Array(kickWaiters.keys) { resumeKickWaiter(id) }
     }

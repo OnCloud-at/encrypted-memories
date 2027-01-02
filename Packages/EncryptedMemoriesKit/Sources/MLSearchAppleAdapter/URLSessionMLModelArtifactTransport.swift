@@ -2,7 +2,7 @@ import Foundation
 import MLSearchCore
 import PhotosCore
 
-public enum MLArtifactTransportError: Error, Equatable {
+public enum MLArtifactTransportError: Error, Equatable, FailureClassifiable {
     case httpStatus(Int)
     case notHTTPS
     case invalidContentRange
@@ -10,6 +10,20 @@ public enum MLArtifactTransportError: Error, Equatable {
     case responseTooLarge
     case responseTooSmall
     case unexpectedResponseURL
+
+    public var failureCause: FailureCause {
+        switch self {
+        case .httpStatus(404), .httpStatus(410): .sourceGone
+        case .notHTTPS: .permanent
+        default: .unknown
+        }
+    }
+}
+
+/// A foreground range may have to stop even when a new range is already eligible in the background.
+private func policyInterruption(_ access: FaceRecognitionAccess?) -> any Error {
+    if access?.isEnabled == true { return FaceTransferPause.policy }
+    return CancellationError()
 }
 
 /// Resumable HTTPS transport for immutable model artifacts.
@@ -84,14 +98,14 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
 
             let (chunk, start) = (request, offset)
             let (temporaryURL, response) = try await ConnectionLossWait(state: runtimeState).read {
-                if automaticWork?() == false { throw CancellationError() }
+                if automaticWork?() == false { throw policyInterruption(access) }
                 return try await downloadClient.download(
                     for: chunk, startingOffset: start, expectedByteCount: expectedByteCount,
                     rangeByteCount: end - start + 1, runtime: runtimeState, access: access, progress: progress)
             }
             defer { try? fm.removeItem(at: temporaryURL) }
             try Task.checkCancellation()
-            if automaticWork?() == false { throw CancellationError() }
+            if automaticWork?() == false { throw policyInterruption(access) }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard MLModelRequestIdentity.isExactEndpoint(http.url, expected: url) else {
                 throw MLArtifactTransportError.unexpectedResponseURL
@@ -247,9 +261,14 @@ private final class RangeTask: @unchecked Sendable {
     private var isStarted = false
     private var isCancelled = false
 
-    init(_ task: URLSessionTask) { self.task = task }
+    private let access: FaceRecognitionAccess?
 
-    func start(access: FaceRecognitionAccess?) {
+    init(_ task: URLSessionTask, access: FaceRecognitionAccess?) {
+        self.task = task
+        self.access = access
+    }
+
+    func start() {
         let refused: URLSessionTask? = lock.withLock {
             isStarted = true
             guard !isCancelled else { return task }
@@ -279,8 +298,11 @@ private final class RangeTask: @unchecked Sendable {
         task?.cancel()
     }
 
-    func checkCancellation() throws {
-        if lock.withLock({ isCancelled }) { throw CancellationError() }
+    /// How a background range without a range answer ends.
+    var refusal: any Error { access?.isEnabled == true ? FaceTransferPause.foreground : CancellationError() }
+
+    var interruption: (any Error)? {
+        lock.withLock { isCancelled } ? policyInterruption(access) : nil
     }
 }
 
@@ -316,7 +338,7 @@ private final class RangeDownloadClient: @unchecked Sendable {
     ) async throws -> (URL, URLResponse) {
         try Task.checkCancellation()
         let snapshot = runtime.snapshot()
-        guard LibraryResourcePolicy.lanes(for: .modelDownload, snapshot) > 0 else { throw CancellationError() }
+        guard LibraryResourcePolicy.lanes(for: .modelDownload, snapshot) > 0 else { throw policyInterruption(access) }
         let isBackground = snapshot.executionOpportunity >= .backgroundPermitted
         var request = request
         if isBackground {
@@ -327,7 +349,7 @@ private final class RangeDownloadClient: @unchecked Sendable {
         // Check the response before the system downloads a body for a background range.
         let task: URLSessionTask = isBackground ? session.dataTask(with: request) : session.downloadTask(with: request)
         task.delegate = RedirectRefusingTaskDelegate.shared
-        let control = RangeTask(task)
+        let control = RangeTask(task, access: access)
         let watch = Task {
             for await snapshot in runtime.updates() {
                 if LibraryResourcePolicy.lanes(for: .modelDownload, snapshot) == 0
@@ -350,7 +372,7 @@ private final class RangeDownloadClient: @unchecked Sendable {
                         control: control, byteLimit: isBackground ? rangeByteCount : nil,
                         allowsFullResponse: startingOffset == 0 && expectedByteCount <= rangeByteCount)
                 )
-                control.start(access: access)
+                control.start()
             }
         } onCancel: {
             control.cancel()
@@ -359,8 +381,8 @@ private final class RangeDownloadClient: @unchecked Sendable {
             let current = runtime.snapshot()
             guard LibraryResourcePolicy.lanes(for: .modelDownload, current) > 0,
                 isBackground || current.executionOpportunity < .backgroundPermitted
-            else { throw CancellationError() }
-            try control.checkCancellation()
+            else { throw policyInterruption(access) }
+            if let error = control.interruption { throw error }
             return result
         } catch {
             try? FileManager.default.removeItem(at: result.0)
@@ -422,6 +444,7 @@ private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDe
         case 200 where download.allowsFullResponse: break
         case 200:
             // Leave any saved ranges for a foreground request.
+            download.fileError = download.control.refusal
             return completionHandler(.cancel)
         default:
             download.fileError = MLArtifactTransportError.httpStatus(http.statusCode)
@@ -452,11 +475,11 @@ private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDe
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        let download = lock.withLock { pending[downloadTask.taskIdentifier] }
         if automaticWork?() == false {
-            downloadTask.cancel()
+            download?.control.cancel()
             return
         }
-        let download = lock.withLock { pending[downloadTask.taskIdentifier] }
         if let limit = download?.byteLimit, totalBytesWritten > limit {
             download?.fileError = MLArtifactTransportError.responseTooLarge
             downloadTask.cancel()
@@ -496,7 +519,7 @@ private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDe
                     try? FileManager.default.removeItem(at: downloadedURL)
                 }
                 if FailureCancellation.isCancellation(error) {
-                    download.continuation.resume(throwing: CancellationError())
+                    download.continuation.resume(throwing: download.control.interruption ?? CancellationError())
                 } else {
                     download.continuation.resume(throwing: error)
                 }

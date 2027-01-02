@@ -193,6 +193,9 @@ public enum AppleSmartSearchBootstrap {
         workGate.setIndexingWake { [weak lifecycle] in
             Task { await lifecycle?.noteConditionsChanged() }
         }
+        workGate.observePreviews(of: feed, access: access) { [weak lifecycle] in
+            Task { await lifecycle?.kick() }
+        }
         return lifecycle
     }
 }

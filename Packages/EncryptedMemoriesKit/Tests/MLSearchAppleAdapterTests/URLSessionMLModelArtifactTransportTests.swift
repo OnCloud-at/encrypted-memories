@@ -420,8 +420,14 @@ import Testing
         #expect(try Data(contentsOf: destination) == payload)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [(false, false), (false, true), (true, false)])
-    func aNetworkOrExecutionChangeCancelsAnInFlightRange(startedInForeground: Bool, lowDataMode: Bool) async throws {
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: [
+            (false, false, false), (false, true, false), (true, false, false), (true, false, true),
+        ])
+    func aNetworkOrExecutionChangeCancelsAnInFlightRange(
+        startedInForeground: Bool, lowDataMode: Bool, recognizingFaces: Bool
+    ) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("model-lost-wifi-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -440,8 +446,11 @@ import Testing
                 network: LibraryNetworkState(usedInterfaces: [.wifi]),
                 executionOpportunity: startedInForeground ? .foregroundActive : .backgroundPermitted,
                 backgroundTurns: [.searchIndex]))
+        let access = recognizingFaces ? FaceRecognitionAccess() : nil
+        access?.enable()
         let transport = URLSessionMLModelArtifactTransport(
-            session: URLSession(configuration: configuration), runtimeState: runtime)
+            session: URLSession(configuration: configuration), runtimeState: runtime, access: access, automaticWork: nil
+        )
         let transfer = Task {
             try await transport.download(
                 from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!,
@@ -459,7 +468,11 @@ import Testing
             }
         }
 
-        await #expect(throws: CancellationError.self) { try await transfer.valueUntilCancelled() }
+        if recognizingFaces {
+            await #expect(throws: FaceTransferPause.self) { try await transfer.valueUntilCancelled() }
+        } else {
+            await #expect(throws: CancellationError.self) { try await transfer.valueUntilCancelled() }
+        }
         #expect(try Data(contentsOf: destination) == saved)
         #expect(RangeProtocol.requests.count == 1)
         #expect(RangeProtocol.requests.first?.allowsCellularAccess == startedInForeground)
@@ -489,6 +502,16 @@ import Testing
 
         await #expect(throws: CancellationError.self) {
             try await transport.download(
+                from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!,
+                to: destination, expectedByteCount: Int64(payload.count), progress: { _, _ in })
+        }
+        let access = FaceRecognitionAccess()
+        access.enable()
+        let faces = URLSessionMLModelArtifactTransport(
+            session: URLSession(configuration: configuration), runtimeState: runtime, access: access,
+            automaticWork: nil)
+        await #expect(throws: FaceTransferPause.self) {
+            try await faces.download(
                 from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!,
                 to: destination, expectedByteCount: Int64(payload.count), progress: { _, _ in })
         }

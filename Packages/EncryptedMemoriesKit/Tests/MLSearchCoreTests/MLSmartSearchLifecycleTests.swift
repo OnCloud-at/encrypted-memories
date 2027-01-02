@@ -2,7 +2,6 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import Observation
-import PhotosCore
 import SQLite3
 import Synchronization
 import Testing
@@ -10,6 +9,7 @@ import Vision
 
 @testable import MLSearchAppleAdapter
 @testable import MLSearchCore
+@testable import PhotosCore
 
 /// Universal lifecycle state machine: enable/download/activate/index, transactional model
 /// switching, epoch isolation, crash recovery, and complete purge. Everything runs on real
@@ -928,7 +928,12 @@ import Vision
         var failing: Set<PhotoUID> = []
         var weights: URL?
         var duringAnalysis: @Sendable () async throws -> Void = {}
-        func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
+        var read: @Sendable (FaceAnalysisInput) async throws -> Void = { _ in }
+        func faces(
+            in input: FaceAnalysisInput, check: @Sendable () async throws -> Void
+        ) async throws -> [DetectedFace]? {
+            let uid = input.uid
+            try await read(input)
             try await duringAnalysis()
             if let weights { _ = try Data(contentsOf: weights) }
             if failing.contains(uid) { throw URLError(.cannotOpenFile) }
@@ -937,7 +942,6 @@ import Vision
                     box: try MLNormalizedRect(x: 0, y: 0, width: 0.5, height: 0.5), quality: 1, vector: [1, 0, 0, 0])
             ]
         }
-        func previewHasChanged(for uid: PhotoUID, since version: String) -> Bool { true }
         func releaseMemory() async {}
     }
 
@@ -1464,6 +1468,7 @@ import Vision
         let faces = makeFaceAnalyzer.map { makeAnalyzer in
             FaceIndex(
                 layout: layout, installer: installer, retryDelay: .zero, restBetweenSweeps: restBetweenFaceSweeps,
+                runtime: runtime, clock: retryNow ?? { .now },
                 permitsDownload: permitsFaceDownload,
                 makeStore: {
                     SQLiteFaceStore(
@@ -1624,8 +1629,8 @@ import Vision
         await pending.lifecycle.shutdown()
     }
 
-    private func faceEntry(payload: Data) -> (MLModelCatalogEntry, URL) {
-        let (model, url) = downloadableEntry(id: "face-model", payload: payload)
+    private func faceEntry(payload: Data, revision: String = "rev1") -> (MLModelCatalogEntry, URL) {
+        let (model, url) = downloadableEntry(id: "face-model", payload: payload, revision: revision)
         return (
             MLModelCatalogEntry(
                 id: model.id, displayName: "", family: "", role: .regionEmbedder, capabilities: [.regionEmbedding],
@@ -1649,7 +1654,7 @@ import Vision
         index.access.enable()
         await index.open()
         let store = try #require(await index.store)
-        let detected = try #require(try await analyzer.faces(in: photo, check: {}))
+        let detected = try #require(try await analyzer.faces(in: index.access.previews.begin(photo), check: {}))
         let otherFaces =
             separated
             ? detected : detected.map { DetectedFace(box: $0.box, quality: $0.quality, vector: [0, 1, 0, 0]) }
@@ -1851,6 +1856,8 @@ import Vision
         #expect(try await lifecycle.searchUIDs("receipt", scope: .text) == [photo])
         await lifecycle.setFaceRecognition(true, intent: 3)
         await held.waitForEntry()
+        let directory = try await lifecycle.peopleDirectory()
+        #expect(directory.finding)
         let snapshots = await lifecycle.snapshots()
         let stop = Task { await lifecycle.setFaceRecognition(false, intent: 4) }
         for await state in snapshots where state.faceIntent == 4 {
@@ -1868,8 +1875,116 @@ import Vision
         await restart.value
         #expect(await lifecycle.performBackgroundCatchUp() == .complete)
         #expect(calls.value == 2, "The late result must not have marked this photo as completed")
+        #expect(try await !lifecycle.peopleDirectory().finding)
         #expect(try await lifecycle.people(in: photo).count == 1)
         await lifecycle.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func thePeopleSearchStaysShownWhileOtherWorkTakesItsTurn(similarity: Bool) async throws {
+        let payload = Data("model".utf8)
+        let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
+        let (face, url) = faceEntry(payload: payload)
+        let photos = (0..<200).map { uid("claim-\($0)") }
+        let looked = Mutex(false)
+        let embedder = Mutex<CountingEmbedder?>(nil)
+        let suspended = ContinuationGate()
+        let native = RecordingNativeSearch(
+            results: [], unfinishedQuanta: .max,
+            afterProgressReport: { if looked.withLock({ $0 }) { await suspended.wait() } })
+        let harness = try makeHarness(
+            catalog: .init(entries: [face, search]), payloads: [url: payload, searchURL: payload], assets: photos,
+            nativeSearch: similarity ? nil : native, nativeAnalysisQuantumAssets: 1,
+            makeFaceAnalyzer: {
+                OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) {
+                    let first = looked.withLock {
+                        defer { $0 = true }
+                        return !$0
+                    }
+                    if first, similarity { await embedder.withLock({ $0 })?.blockNextEmbedding() }
+                }
+            })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        embedder.withLock { $0 = harness.provider.embedder }
+        _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
+        let faces = try #require(harness.faces)
+        try harness.stateStore.save(.init(isEnabled: true, faceRecognitionEnabled: true))
+        await harness.lifecycle.start()
+        if similarity { await harness.lifecycle.enable(with: search.id) }
+
+        if similarity {
+            await harness.provider.embedder.waitUntilEmbeddingStarted()
+        } else {
+            await suspended.waitForEntry()
+        }
+        #expect(try await harness.lifecycle.peopleDirectory().finding)
+        harness.governor.set(false)
+        suspended.release()
+        await harness.provider.embedder.releaseEmbedding()
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func aParkedPreviewWakesOnlyForItsOwnChanges() async throws {
+        let payload = Data("weights".utf8)
+        let local = localModelEntry()
+        let (face, url) = faceEntry(payload: payload)
+        let photo = uid("portrait")
+        let other = uid("other")
+        let readings = Mutex<[PhotoUID]>([])
+        let inputs = Mutex<FacePreviewInputs?>(nil)
+        let harness = try makeHarness(
+            catalog: .init(entries: [local, face]), payloads: [url: payload], assets: [photo, other],
+            nativeSearch: RecordingNativeSearch(results: [photo]),
+            makeFaceAnalyzer: { model in
+                OneFaceAnalyzer(
+                    version: .init(detectorRevision: "r", model: model.entry.descriptor),
+                    read: { input in
+                        let visit = readings.withLock {
+                            $0.append(input.uid)
+                            return $0.count(where: { $0 == input.uid })
+                        }
+                        if visit == 1 { input.reject(payload) }
+                        if visit == 2 {
+                            #expect(input.rejected == payload)
+                            // A repair after the read must survive settlement of the older rejection.
+                            #expect(inputs.withLock { $0?.arrived(photo) } == true)
+                        }
+                        if visit < 3 { throw FacePreviewFailure.undecodable }
+                    })
+            })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let index = try #require(harness.faces)
+        inputs.withLock { $0 = index.access.previews }
+        _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
+        await harness.lifecycle.start()
+        await harness.lifecycle.setFaceRecognition(true, intent: 1)
+        await harness.lifecycle.enable(with: local.id)
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        guard case .waiting(let idle) = await harness.lifecycle.currentSnapshot().indexingState else {
+            Issue.record("Parked photos are unfinished")
+            return
+        }
+        #expect(!idle.hasUnknownWork && idle.deferredWorkUnits == 2)
+        let waiting = try await harness.lifecycle.peopleDirectory()
+        #expect(!waiting.finding && waiting.progress != 1, "Only unreadable previews are left")
+        await harness.lifecycle.releaseMemory()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        harness.governor.set(false)
+        #expect(index.access.previews.arrived(photo))
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        #expect(readings.withLock { $0 } == [photo, other])
+        let snapshots = await harness.lifecycle.snapshots()
+        harness.governor.set(true)
+        // Only the ordinary wake. There is no timer, second library catch-up or catalog refresh.
+        await harness.lifecycle.kick()
+        for await state in snapshots {
+            if case .waiting(let progress) = state.indexingState, progress.deferredWorkUnits == 1 { break }
+        }
+        #expect(readings.withLock { $0 } == [photo, other, photo, photo])
+        #expect(try await index.read { try $0.analyzedPhotos() } == [photo])
+        #expect(try await harness.lifecycle.peopleDirectory().progress == 0.5)
+        #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text) == [photo])
+        await harness.lifecycle.shutdown()
     }
 
     @Test func aPendingFaceDownloadKeepsCompletedNativeWorkBelowFullProgress() async throws {
@@ -1908,9 +2023,13 @@ import Vision
         await harness.lifecycle.shutdown()
 
         let layout = harness.layout
-        let transport = ScriptedTransport(payloads: [url: payload], failFirst: [url: 1], failure: CancellationError())
+        let (replacement, newURL) = faceEntry(payload: payload, revision: "next")
+        let transport = ScriptedTransport(
+            payloads: [url: payload, newURL: payload], failFirst: [url: 1], failure: CancellationError())
+        let gate = AppleSmartSearchWorkGate(visibleMediaDemandActive: { false }, runtimeState: runtime)
+        let installer = MLModelInstaller(layout: layout, transport: transport)
         let index = FaceIndex(
-            layout: layout, installer: MLModelInstaller(layout: layout, transport: transport),
+            layout: layout, installer: installer, permitsDownload: { gate.permitsAutomaticDownload() },
             makeStore: {
                 SQLiteFaceStore(
                     url: layout.faceDatabaseURL, accountIdentifier: "fixture", cipher: TestDerivedCipher(key: 1))
@@ -1921,11 +2040,20 @@ import Vision
         index.access.enable()
         await index.open(now: start)
         await index.removeMissingPhotos(from: inventory, library: 0) { inventory }
-        func request() async -> FaceIndex.Need {
+        func request(_ entry: MLModelCatalogEntry = face) async -> FaceIndex.Need {
             await index.need(
-                model: face, allowsInstallation: true, permitsWork: true, library: 0,
+                model: entry, allowsInstallation: true, permitsWork: true, library: 0,
                 inventory: inventory, now: start, installed: {})
         }
+        runtime.update {
+            $0.executionOpportunity = .backgroundPermitted
+            $0.backgroundTurns = [.searchIndex]
+            $0.network = .init(usedInterfaces: [])
+        }
+        _ = await request()
+        await index.installation?.value
+        #expect(transport.downloadCount == 0, "A background transfer needs confirmed Wi-Fi")
+        runtime.update { $0.network = .init(usedInterfaces: [.wifi]) }
         _ = await request()
         await index.installation?.value
         _ = await request()
@@ -1934,6 +2062,221 @@ import Vision
             Issue.record("A cancelled download must be eligible again as soon as the conditions allow it")
             return
         }
+        #if DEBUG
+            let held = ContinuationGate()
+            let wait: @Sendable () async -> Void = { await held.wait() }
+            await MLModelInstaller.$afterPublishing.withValue(wait) {
+                _ = await request(replacement)
+            }
+            await held.waitForEntry()
+            _ = await request()
+            held.release()
+            await index.installation?.value
+            let revision = try #require(face.downloadPlan?.revision)
+            #expect(installer.installedRecord(for: face, revision: revision) != nil)
+        #endif
+        await index.close()
+    }
+
+    @Test func aFailedFaceTransferStopsUntilTheArtifactChanges() async throws {
+        let payload = Data("weights".utf8)
+        let (face, url) = faceEntry(payload: payload)
+        let (replacement, newURL) = faceEntry(payload: payload, revision: "rev2")
+        let inventory = MLAssetInventorySnapshot.authoritative([uid("a")])
+        let start = MLSmartSearchLifecycle.Configuration().retryNow()
+        let failures: [(any Error, Int)] = [
+            (MLArtifactTransportError.httpStatus(404), 1), (MLArtifactTransportError.httpStatus(410), 1),
+            (MLModelInstallError.ambiguousModelArtifact, 1), (URLError(.timedOut), 3), (CancellationError(), 3),
+            (FaceTransferPause.policy, 4),
+        ]
+        for (error, limit) in failures {
+            let paused = error is FaceTransferPause
+            let transport = ScriptedTransport(
+                payloads: [url: payload, newURL: payload], failFirst: [url: paused ? 3 : 50], failure: error)
+            let elapsed = Mutex(0)
+            let harness = try makeHarness(
+                catalog: .init(entries: [face]), payloads: [:], assets: inventory.uids,
+                retryNow: { start + .seconds(elapsed.withLock { $0 }) }, transportOverride: transport,
+                makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) }
+            )
+            defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+            let index = try #require(harness.faces)
+            index.access.enable()
+            await index.open()
+            await index.removeMissingPhotos(from: inventory, library: 0) { inventory }
+            func request(_ entry: MLModelCatalogEntry?, after seconds: Int) async {
+                elapsed.withLock { $0 = seconds }
+                _ = await index.need(
+                    model: entry, allowsInstallation: true, permitsWork: true, library: 0, inventory: inventory,
+                    now: start + .seconds(seconds), installed: {})
+                await index.installation?.value
+            }
+            transport.blockNextDownload()
+            async let first: Void = request(face, after: 0)
+            await transport.waitForBlockedDownload()
+            elapsed.withLock { $0 = 600 }
+            transport.releaseBlockedDownload()
+            await first
+            let immediate = error is CancellationError || paused
+            await request(face, after: 600)
+            #expect(transport.downloadCount == (immediate ? 2 : 1))
+            await request(face, after: 601)
+            #expect(transport.downloadCount == (paused ? 3 : min(2, limit)))
+            await request(face, after: 602)
+            #expect(transport.downloadCount == (paused ? 4 : immediate ? 3 : min(2, limit)))
+            for attempt in 1...4 { await request(face, after: attempt * 1_000) }
+            #expect(
+                await index.availability(for: face) == .pending, "Reconnecting cannot restart an exhausted transfer")
+            _ = index.access.revoke()
+            await index.stopRecognition()
+            index.access.enable()
+            await request(nil, after: 5_000)
+            await request(face, after: 6_000)
+            #expect(transport.downloadCount == limit)
+            await request(replacement, after: 7_000)
+            #expect(transport.downloadCount == limit + 1)
+            let step = try await index.runStep(
+                model: replacement, inventory: inventory, libraryGeneration: 0, maximumPhotos: 1,
+                isCurrent: { true }, shouldContinue: { true })
+            #expect(step.remaining == 0 && step.photos == 1)
+            #expect(try await index.read { try $0.analyzedPhotos() } == Set(inventory.uids))
+            await index.close()
+        }
+
+        // A download that gave up ends the search.
+        let gone = ScriptedTransport(
+            payloads: [url: payload], failFirst: [url: 1], failure: MLArtifactTransportError.httpStatus(404))
+        let stopped = try makeHarness(
+            catalog: .init(entries: [face]), payloads: [:], assets: inventory.uids, transportOverride: gone,
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        defer { try? FileManager.default.removeItem(at: stopped.layout.rootDirectory) }
+        try stopped.stateStore.save(.init(isEnabled: true, faceRecognitionEnabled: true))
+        await stopped.lifecycle.start()
+        _ = await stopped.lifecycle.performBackgroundCatchUp()
+        await stopped.faces?.installation?.value
+        #expect(gone.downloadCount == 1)
+        #expect(try await !stopped.lifecycle.peopleDirectory().finding)
+        await stopped.lifecycle.shutdown()
+
+        // A server without ranges: the background cannot continue, so it asks only once.
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+        let transport = ScriptedTransport(
+            payloads: [url: payload], failFirst: [url: 1], failure: FaceTransferPause.foreground)
+        let harness = try makeHarness(
+            catalog: .init(entries: [face]), payloads: [:], assets: inventory.uids, transportOverride: transport,
+            runtime: runtime,
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let index = try #require(harness.faces)
+        index.access.enable()
+        await index.open()
+        await index.removeMissingPhotos(from: inventory, library: 0) { inventory }
+        func requestAll() async {
+            for _ in 1...3 {
+                _ = await index.need(
+                    model: face, allowsInstallation: true, permitsWork: true, library: 0, inventory: inventory,
+                    now: start + .seconds(1_000), installed: {})
+                await index.installation?.value
+            }
+        }
+        await requestAll()
+        #expect(transport.downloadCount == 1)
+        runtime.update { $0.executionOpportunity = .foregroundActive }
+        await requestAll()
+        #expect(transport.downloadCount == 2)
+        #expect(await index.availability(for: face) == .pending)
+        await index.close()
+    }
+
+    @Test(arguments: [false, true])
+    func faceInstallationWaitsForEnoughSpaceToResumeItsPartial(duringTransfer: Bool) async throws {
+        let payload = Data("weights".utf8)
+        let (face, url) = faceEntry(payload: payload)
+        let inventory = MLAssetInventorySnapshot.authoritative([uid("portrait")])
+        let runtime = LibraryRuntimeState()
+        let required = MLModelInstaller.storageReserveBytes + Int64(payload.count - 2)
+        let space = FreeSpace(duringTransfer ? required + 2 : required - 1)
+        let transport = ScriptedTransport(
+            payloads: [url: payload], failFirst: [url: duringTransfer ? 4 : 0], failure: URLError(.timedOut))
+        let initial = MLSmartSearchLifecycle.Configuration().retryNow()
+        let elapsed = Mutex(0)
+        let harness = try makeHarness(
+            catalog: .init(entries: [face]), payloads: [:], assets: inventory.uids,
+            retryNow: { initial + .seconds(elapsed.withLock { $0 }) }, transportOverride: transport, runtime: runtime,
+            freeSpace: space,
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let index = try #require(harness.faces)
+        let staging = harness.layout.stagingDirectory(for: face.id, revision: try #require(face.downloadPlan).revision)
+        let partial = staging.appendingPathComponent("Model.mlmodelc/weights.bin.partial")
+        try FileManager.default.createDirectory(
+            at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let signals = AsyncStream<Void>.makeStream()
+        defer { signals.continuation.finish() }
+        index.access.enable()
+        await index.open()
+        await index.removeMissingPhotos(from: inventory, library: 0) { inventory }
+        func request(after seconds: Int) async {
+            elapsed.withLock { $0 = seconds }
+            _ = await index.need(
+                model: face, allowsInstallation: true, permitsWork: true, library: 0, inventory: inventory,
+                now: initial + .seconds(seconds), installed: { signals.continuation.yield() })
+            await index.installation?.value
+        }
+        if duringTransfer {
+            await request(after: 0)
+            #expect(transport.downloadCount == 1)
+            transport.blockNextDownload()
+            async let interrupted: Void = request(after: 1)
+            await transport.waitForBlockedDownload()
+            space.value = required - 1
+            try payload.prefix(2).write(to: partial)
+            transport.releaseBlockedDownload()
+            await interrupted
+        } else {
+            try payload.prefix(2).write(to: partial)
+            await request(after: 0)
+        }
+        let attempts = duringTransfer ? 2 : 0
+        #expect(await index.availability(for: face) == .insufficientStorage(requiredBytes: required))
+        #expect(transport.downloadCount == attempts)
+        for sample in 1...3 {
+            runtime.publishStorageCapacity(required - 1)
+            await request(after: sample * 100)
+        }
+        space.value = required
+        await request(after: 400)
+        try #require(transport.downloadCount == attempts, "A generic wake cannot stand in for a storage sample")
+        if duringTransfer {
+            _ = index.access.revoke()
+            await index.stopRecognition()
+            runtime.publishStorageCapacity(required)
+            await request(after: 450)
+            #expect(transport.downloadCount == attempts)
+            index.access.enable()
+            await request(after: 500)
+        }
+        runtime.publishStorageCapacity(required)
+        runtime.publishStorageCapacity(required)
+        for await _ in signals.stream {
+            await request(after: 500)
+            if transport.downloadCount > attempts { break }
+        }
+        #expect(transport.downloadCount == attempts + 1)
+        if duringTransfer {
+            await request(after: 501)
+            #expect(transport.downloadCount == 3)
+            await request(after: 502)
+            await request(after: 600)
+            #expect(transport.downloadCount == 4, "Only the three transfer failures exhaust the budget")
+            await index.close()
+            return
+        }
+        let step = try await index.runStep(
+            model: face, inventory: inventory, libraryGeneration: 0, maximumPhotos: 1,
+            isCurrent: { true }, shouldContinue: { true })
+        #expect(step.remaining == 0 && step.photos == 1)
         await index.close()
     }
 
@@ -1971,7 +2314,8 @@ import Vision
         await faces.open()
         let store = try #require(await faces.store)
         let first = photos[0]
-        let detected = try #require(try await OneFaceAnalyzer(version: version).faces(in: first, check: {}))
+        let detected = try #require(
+            try await OneFaceAnalyzer(version: version).faces(in: faces.access.previews.begin(first), check: {}))
         try store.replaceFaces([FaceAnalysis(uid: first, faces: detected)], version: version)
         try store.replaceFaces(photos[1..<19].map { FaceAnalysis(uid: $0, faces: []) }, version: version)
         let person = try #require(try store.faces(in: first).first?.person)
