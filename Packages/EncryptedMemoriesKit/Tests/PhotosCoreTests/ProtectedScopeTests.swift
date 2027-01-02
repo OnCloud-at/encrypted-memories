@@ -482,12 +482,13 @@ final class ProtectedScopeTests: XCTestCase {
 
     /// Declared only here: a second protected area needs this declaration and no new lock logic.
     private static let protectedArea = ProtectedScope(
-        id: ProtectedScopeID("test.protectedArea"), parent: .app, policy: .standardChild,
+        id: ProtectedScopeID("test.protectedArea"), parent: .app, policy: ProtectedScopePolicy(relocksOnLeave: true),
         enablement: testEnablement("protectedArea"))
 
     /// An area inside the test area: only a relock of the test area can close it while it has no window.
     private static let innerArea = ProtectedScope(
-        id: ProtectedScopeID("test.innerArea"), parent: protectedArea, policy: .standardChild,
+        id: ProtectedScopeID("test.innerArea"), parent: protectedArea,
+        policy: ProtectedScopePolicy(relocksOnLeave: true),
         enablement: testEnablement("innerArea"))
 
     func testAnAppUnlockLeavesAChildLocked() async {

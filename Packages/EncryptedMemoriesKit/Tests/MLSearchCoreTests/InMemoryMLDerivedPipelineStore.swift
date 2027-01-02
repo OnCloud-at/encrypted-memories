@@ -45,23 +45,11 @@ public final class InMemoryMLDerivedPipelineStore: MLDerivedPipelineStore, @unch
         guard !Self.enqueueFails else { return false }
         return lock.withLock {
             enqueued += assets.count
-            let existingArtifacts = Set(
-                records.compactMap { storedKey, record in
-                    storedKey.accountIdentifier == key.accountIdentifier
-                        && record.artifact.pipelineID == key.pipelineID
-                        ? record.artifact
-                        : nil
-                })
-            let staleArtifacts = MLDerivedArtifactInvalidationPolicy.staleArtifacts(
-                existing: existingArtifacts,
-                current: key.artifacts
-            )
-            let obsoleteKeys = records.compactMap { storedKey, record in
-                storedKey.accountIdentifier == key.accountIdentifier
-                    && staleArtifacts.contains(record.artifact)
-                    ? storedKey
-                    : nil
-            }
+            // A new epoch of a stage retires the old one.
+            let obsoleteKeys = records.filter { storedKey, record in
+                storedKey.accountIdentifier == key.accountIdentifier && record.artifact.pipelineID == key.pipelineID
+                    && key.artifacts.contains { $0.stageID == record.artifact.stageID && $0 != record.artifact }
+            }.map(\.key)
             for obsoleteKey in obsoleteKeys { records.removeValue(forKey: obsoleteKey) }
             var changed = !obsoleteKeys.isEmpty
             for asset in Set(assets) {

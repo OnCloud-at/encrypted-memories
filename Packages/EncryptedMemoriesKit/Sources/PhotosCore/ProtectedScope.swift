@@ -42,8 +42,6 @@ public struct ProtectedScopeGracePeriod: Equatable, Sendable {
 public struct ProtectedScopePolicy: Equatable, Sendable {
     /// The app.
     public static let standard = ProtectedScopePolicy()
-    /// An area inside the app: also locks when its last window leaves it.
-    public static let standardChild = ProtectedScopePolicy(relocksOnLeave: true)
 
     public var backgroundGracePeriod: ProtectedScopeGracePeriod
     /// Locks when the last window that shows the area leaves it.

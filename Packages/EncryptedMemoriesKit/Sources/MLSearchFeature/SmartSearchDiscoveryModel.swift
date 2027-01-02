@@ -555,14 +555,6 @@ public final class SmartSearchDiscoveryModel {
         return Array(rows.prefix(limit))
     }
 
-    /// Every displayable suggestion, without the menu limit.
-    public func displayableSuggestions(
-        content: SmartSearchContentIdentity,
-        snapshot: MLSmartSearchSnapshot?
-    ) -> [TimelineSearchSuggestion] {
-        textSuggestions(content: content, snapshot: snapshot, limit: .max)
-    }
-
     /// Every suggestion that can work for the current state, including the ones that the row limits left out.
     /// Hosts resolve a selected, recent or typed suggestion against it and never display it.
     public func resolvableSuggestions(
