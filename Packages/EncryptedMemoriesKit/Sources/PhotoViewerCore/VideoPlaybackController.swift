@@ -3,6 +3,27 @@ import Foundation
 import Observation
 import PhotosCore
 
+/// Interrupted videos stay paused in the open viewer until a person requests Play.
+@MainActor
+public final class VideoPlaybackStartPolicy {
+    private var requiresPlay: Set<PhotoUID> = []
+
+    public init() {}
+
+    public func shouldAutoplay(_ uid: PhotoUID) -> Bool { !requiresPlay.contains(uid) }
+
+    public func didRequestPlay(_ uid: PhotoUID) { requiresPlay.remove(uid) }
+
+    public func interrupted(
+        _ error: VideoPlaybackError, uid: PhotoUID, after token: ConnectionLossWait.RestorationToken?,
+        hasStartedPlayback: Bool, connection: ConnectionLossWait = .shared
+    ) -> (error: VideoPlaybackError, reconnect: ConnectionLossWait.PublishedFailure?) {
+        guard hasStartedPlayback, let token, connection.isOfflineOrRestored(since: token) else { return (error, nil) }
+        requiresPlay.insert(uid)
+        return (.networkUnavailable, .init(uid: uid, after: token))
+    }
+}
+
 public struct VideoPlaybackDiagnosticEvent: Equatable, Sendable {
     public let name: String
     public let fields: [String: String]
@@ -29,6 +50,7 @@ public typealias VideoPlaybackDiagnosticSink = @MainActor @Sendable (VideoPlayba
 public final class VideoPlaybackController {
     public private(set) var state: VideoViewerState = .idle
     public private(set) var reconnect: ConnectionLossWait.PublishedFailure?
+    public let startPolicy = VideoPlaybackStartPolicy()
     /// The single AVPlayer (streaming or local file). `nil` for images / before a video is attached.
     public private(set) var player: AVPlayer?
     /// True once the attached video played to its end, until the controller resets or another video attaches.
@@ -44,6 +66,8 @@ public final class VideoPlaybackController {
     private var currentUID: PhotoUID?
     private var isStreaming = false
     private var hasStartedPlayback = false
+    private var reconnectAfter: ConnectionLossWait.RestorationToken?
+    private let connection: ConnectionLossWait
     private var attachmentGeneration: UInt64 = 0
     /// The number of players that were ever attached. It only grows, so a test sees an attachment that a later
     /// teardown removed again.
@@ -65,6 +89,7 @@ public final class VideoPlaybackController {
         diagnostics: VideoPlaybackDiagnosticSink? = nil
     ) {
         startupDeadline = firstFrameDeadline
+        connection = ConnectionLossWait(state: runtimeState)
         playbackHold = LibraryRuntimeActivityHold(.videoPlayback, runtimeState: runtimeState)
         self.diagnostics = diagnostics
     }
@@ -82,16 +107,20 @@ public final class VideoPlaybackController {
 
     // MARK: - Playback entry points
 
-    /// Plays a range-streamed asset. Starts in `.buffering` and remains under the startup watchdog until
-    /// `AVPlayer.timeControlStatus` proves that playback actually started.
-    public func playStreaming(asset: AVURLAsset, retaining: AnyObject, uid: PhotoUID) {
+    /// Attaches a range-streamed asset. The startup watchdog runs once playback is requested.
+    public func playStreaming(
+        asset: AVURLAsset, retaining: AnyObject, uid: PhotoUID,
+        reconnectAfter: ConnectionLossWait.RestorationToken? = nil
+    ) {
         teardown()
-        setPlaysOrWaitsToPlay(true)
+        self.reconnectAfter = reconnectAfter
+        let autoplay = startPolicy.shouldAutoplay(uid)
+        setPlaysOrWaitsToPlay(autoplay)
         currentUID = uid
         isStreaming = true
         streamingAsset = retaining
         transition(.preparingStream)
-        attach(AVPlayerItem(asset: asset), uid: uid, initial: .buffering(nil))
+        attach(AVPlayerItem(asset: asset), uid: uid, autoplay: autoplay)
     }
 
     /// The host reports whether the scene that shows the video is active. Playback in a scene that is not active does
@@ -113,7 +142,7 @@ public final class VideoPlaybackController {
 
     // MARK: - Attach + observe
 
-    private func attach(_ item: AVPlayerItem, uid: PhotoUID, initial: VideoViewerState) {
+    private func attach(_ item: AVPlayerItem, uid: PhotoUID, autoplay: Bool) {
         hasStartedPlayback = false
         attachedPlayerCount += 1
         let player = AVPlayer(playerItem: item)
@@ -126,7 +155,7 @@ public final class VideoPlaybackController {
         )
         attachmentIdentity = identity
         self.player = player
-        transition(initial)
+        transition(.buffering(nil))
         logPlayer(item: item, player: player)
 
         let box = Weak(self)
@@ -149,7 +178,7 @@ public final class VideoPlaybackController {
             player.observe(\.timeControlStatus, options: [.new]) { observed, _ in
                 let raw = observed.timeControlStatus.rawValue
                 Task { @MainActor in
-                    box.value?.onTimeControl(raw, uid: uid, identity: identity)
+                    box.value?.onTimeControl(observedStatus: raw, uid: uid, identity: identity)
                 }
             })
 
@@ -180,8 +209,10 @@ public final class VideoPlaybackController {
                 }
             })
 
-        startWatchdogIfNeeded(uid: uid, identity: identity)
-        player.play()
+        if autoplay {
+            startWatchdogIfNeeded(uid: uid, identity: identity)
+            player.play()
+        }
     }
 
     // MARK: - Observation handlers
@@ -220,20 +251,26 @@ public final class VideoPlaybackController {
     /// `timeControlStatus` is authoritative for native play, pause, replay, and waiting. This handler only
     /// mirrors the native state. It never issues play or pause commands.
     private func onTimeControl(
-        _: Int,
+        observedStatus: Int,
         uid: PhotoUID,
         identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity), let player else { return }
         logPlayer(item: player.currentItem, player: player)
-        switch player.timeControlStatus {
+        let status = player.timeControlStatus
+        if status != .paused || observedStatus != AVPlayer.TimeControlStatus.paused.rawValue {
+            startPolicy.didRequestPlay(uid)
+        }
+        if status == .playing || observedStatus == AVPlayer.TimeControlStatus.playing.rawValue {
+            hasStartedPlayback = true
+        }
+        switch status {
         case .waitingToPlayAtSpecifiedRate:
             setPlaysOrWaitsToPlay(true)
             transition(.buffering(nil))
             startWatchdogIfNeeded(uid: uid, identity: identity)
         case .playing:
             setPlaysOrWaitsToPlay(true)
-            hasStartedPlayback = true
             cancelWatchdog()
             transition(.playing)
         case .paused:
@@ -292,8 +329,9 @@ public final class VideoPlaybackController {
         identity: VideoPlaybackAttachmentIdentity
     ) {
         guard isCurrent(uid: uid, identity: identity) else { return }
-        teardownKeepingState()
-        transition(.failed(error))
+        let failure = startPolicy.interrupted(
+            error, uid: uid, after: reconnectAfter, hasStartedPlayback: hasStartedPlayback, connection: connection)
+        fail(failure.error, uid: uid, reconnect: failure.reconnect)
     }
 
     // MARK: - Watchdog
@@ -329,6 +367,7 @@ public final class VideoPlaybackController {
     /// Full teardown: stops the player, removes observers, clears state owner.
     public func teardown() {
         reconnect = nil
+        reconnectAfter = nil
         hasPlayedToEnd = false
         attachmentGeneration &+= 1
         attachmentIdentity = nil

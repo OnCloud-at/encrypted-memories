@@ -28,12 +28,14 @@ import XCTest
 final class MobileViewerInspectorTests: XCTestCase {
     /// A library model over `fixture` whose video streams the local clip.
     @MainActor private func installedModel(
-        streaming clip: URL, from fixture: MobileSignedInFixture
+        streaming clip: URL, from fixture: MobileSignedInFixture, lifetime: ViewerVideoLifetimeProbe? = nil
     ) -> MobileLibraryModel {
         var backend = fixture.backend
-        backend.streamingAssetLoader = { _ in
+        backend.streamingAssetLoader = { uid in
+            lifetime?.recordLoad(uid)
             let asset = AVURLAsset(url: clip)
-            return StreamingVideoAsset(asset: asset, retaining: asset)
+            let owner = lifetime.map { $0 as AnyObject } ?? asset
+            return StreamingVideoAsset(asset: asset, retaining: owner)
         }
         let model = MobileLibraryModel()
         fixture.install(
@@ -143,6 +145,94 @@ final class MobileViewerInspectorTests: XCTestCase {
         }
         XCTAssertTrue(returned, "Uncovering must attach the same player again")
         XCTAssertEqual(player.rate, 0, "Uncovering alone must not resume playback")
+    }
+
+    @MainActor func testInterruptedPlaybackPreparesTheSameVideoWithoutPlayingIt() async throws {
+        let runtime = LibraryRuntimeState.shared
+        let previousNetwork = runtime.snapshot().network
+        runtime.update { $0.network = .init() }
+        defer { runtime.update { $0.network = previousNetwork } }
+        let clip = try await makeVideoClip(frameCount: 60)
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
+        let fixture = try await MobileSignedInFixture(itemsPerSection: 2, includesVideo: true)
+        defer { fixture.removeCache() }
+        let video = try XCTUnwrap(fixture.items.first(where: \.isVideo))
+        let lifetime = ViewerVideoLifetimeProbe()
+        let model = installedModel(streaming: clip, from: fixture, lifetime: lifetime)
+        let router = MobileViewerRouter()
+        let hosted = HostedTestWindow(scene: scene)
+        let window = hosted.window
+        let root = UIHostingController(rootView: ViewerPresentationHost(router: router, libraryModel: model))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            root.presentedViewController?.dismiss(animated: false)
+            hosted.close()
+        }
+        try presentVideo(of: fixture, in: router)
+        func player() -> AVPlayer? {
+            firstViewController(AVPlayerViewController.self, in: root.presentedViewController)?.player
+        }
+        try await waitForVideo("The video is playing before the loss") {
+            guard let video = player() else { return false }
+            return video.timeControlStatus == .playing && video.currentTime().seconds > 0
+        }
+        let original = try XCTUnwrap(player())
+        let item = try XCTUnwrap(original.currentItem)
+
+        runtime.update { $0.network = .init(isReachable: false) }
+        let interruption = NSError(
+            domain: "AVFoundationErrorDomain", code: -11800,
+            userInfo: [NSUnderlyingErrorKey: URLError(.networkConnectionLost)])
+        NotificationCenter.default.post(
+            name: .AVPlayerItemFailedToPlayToEndTime, object: item,
+            userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: interruption])
+        try await waitForVideo("The failed player is detached while offline") { original.currentItem == nil }
+        XCTAssertEqual(lifetime.loadedUIDs, [video.uid])
+
+        runtime.update { $0.network = .init() }
+        try await waitForVideo("A new player prepares the same video after the return") {
+            guard let replacement = player() else { return false }
+            return replacement !== original && replacement.currentItem?.status == .readyToPlay
+        }
+        let replacement = try XCTUnwrap(player())
+        XCTAssertEqual(replacement.timeControlStatus, .paused, "Reconnection must not start playback")
+        XCTAssertEqual(replacement.currentTime().seconds, 0, accuracy: 0.01)
+        XCTAssertEqual(lifetime.loadedUIDs, [video.uid, video.uid])
+        let pager = try XCTUnwrap(firstViewController(UIPageViewController.self, in: root.presentedViewController))
+        let videoPage = try XCTUnwrap(pager.viewControllers?.first)
+        let nextPage = pager.dataSource?.pageViewController(pager, viewControllerAfter: videoPage)
+        let photoPage = try XCTUnwrap(
+            nextPage ?? pager.dataSource?.pageViewController(pager, viewControllerBefore: videoPage))
+        let direction: UIPageViewController.NavigationDirection = nextPage == nil ? .reverse : .forward
+        func turn(
+            to page: UIViewController, from previous: UIViewController,
+            direction: UIPageViewController.NavigationDirection
+        ) {
+            pager.setViewControllers([page], direction: direction, animated: false)
+            pager.delegate?.pageViewController?(
+                pager, didFinishAnimating: true, previousViewControllers: [previous], transitionCompleted: true)
+        }
+        func pageAwayAndBack(from current: AVPlayer) async throws -> AVPlayer {
+            turn(to: photoPage, from: videoPage, direction: direction)
+            try await waitForVideo("The photo page detaches the video") { current.currentItem == nil }
+            turn(to: videoPage, from: photoPage, direction: direction == .forward ? .reverse : .forward)
+            try await waitForVideo("The video is ready after paging back") {
+                firstViewController(AVPlayerViewController.self, in: videoPage)?.player?.currentItem?.status
+                    == .readyToPlay
+            }
+            return try XCTUnwrap(firstViewController(AVPlayerViewController.self, in: videoPage)?.player)
+        }
+
+        let returned = try await pageAwayAndBack(from: replacement)
+        XCTAssertEqual(returned.timeControlStatus, .paused, "Paging back cannot replace the first Play request")
+        returned.play()
+        try await waitForVideo("The prepared video can play on request") {
+            returned.timeControlStatus == .playing && returned.currentTime().seconds > 0
+        }
+        let replayed = try await pageAwayAndBack(from: returned)
+        XCTAssertNotEqual(replayed.timeControlStatus, .paused, "Paging back starts the video after Play was requested")
     }
 
     @MainActor func testPausedVideoKeepsPlayerStreamAndSeekTimeAcrossResizes() async throws {

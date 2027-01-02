@@ -816,7 +816,7 @@ public final class PhotoViewerModel {
     /// MIME type, so the streaming probe performs a lightweight metadata check and rejects images before key
     /// setup. Videos then use byte-range streaming while images continue through the original-data path.
     private func resolveMedia(for item: PhotoItem, needsDisplayFallback: Bool) async {
-        let reconnectAfter = item.isVideo ? ConnectionLossWait.shared.restorationToken(for: item.uid) : nil
+        let reconnectAfter = ConnectionLossWait.shared.restorationToken(for: item.uid)
         var silentRetries = 0
         while let delay = await resolveMediaOnce(
             for: item, needsDisplayFallback: needsDisplayFallback, silentRetries: silentRetries,
@@ -858,7 +858,8 @@ public final class PhotoViewerModel {
             }
             isLoadingOriginal = false
             logViewer(item, strategy: "range", kind: .video)
-            video.playStreaming(asset: stream.asset, retaining: stream, uid: item.uid)
+            video.playStreaming(
+                asset: stream.asset, retaining: stream, uid: item.uid, reconnectAfter: reconnectAfter)
         } catch is VideoStreamError {
             // A non-video server MIME uses the image path.
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return nil }
@@ -1006,8 +1007,9 @@ public final class PhotoViewerModel {
     }
 
     /// Re-runs resolution for the current item (the "Retry" button in the failure overlay).
-    public func retry() {
+    public func retry(manually: Bool = true) {
         guard current.isVideo || videoState.error != nil else { return }
+        if manually { video.startPolicy.didRequestPlay(current.uid) }
         loadDisplayedItem(current)
     }
 
