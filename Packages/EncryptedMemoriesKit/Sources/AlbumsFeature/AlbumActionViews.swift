@@ -175,6 +175,7 @@ public struct AlbumDestinationPicker: View {
             async let memberships: Void = coordinator.loadMemberships(for: photoUIDs)
             _ = await (catalog, memberships)
         }
+        .reloadsAlbumsOnConnectionReturn(coordinator)
         .albumActionFailureAlert(coordinator)
         #if os(iOS)
             // A compact width turns the popover into the native sheet; a regular width, an iPad or a large iPhone in
@@ -417,5 +418,14 @@ public extension View {
         } message: { _ in
             Text(L10n.string("albums.leave_shared_message"))
         }
+    }
+}
+
+public extension View {
+    /// Reads a failed list of owned albums again when the connection returns.
+    func reloadsAlbumsOnConnectionReturn(_ coordinator: AlbumActionCoordinator?) -> some View {
+        retryOnConnectionReturn(
+            after: coordinator?.reconnect, current: { coordinator?.reconnect },
+            retry: { await coordinator?.refresh() })
     }
 }

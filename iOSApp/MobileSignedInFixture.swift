@@ -841,6 +841,7 @@ import os
         private let covered: [AlbumSummary]
         private var shared: [SharedAlbumSummary]
         private var failsNextAdd: Bool
+        private var listError: (any Error)?
         private var createdAlbums: [(id: AlbumID, title: String)] = []
         private var members: [AlbumID: Set<PhotoUID>] = [:]
 
@@ -873,15 +874,27 @@ import os
             lock.withLock { members[albumID] ?? [] }
         }
 
+        /// Both list reads throw `error` until it is nil again.
+        func failListing(with error: (any Error)?) {
+            lock.withLock { listError = error }
+        }
+
         func listAlbums() async throws -> [AlbumSummary] {
-            lock.withLock {
-                ((startsEmpty ? [] : [(id: "fixture-album", title: Self.albumTitle)]) + createdAlbums).map { album in
+            try lock.withLock {
+                if let listError { throw listError }
+                let first = startsEmpty ? [] : [(id: "fixture-album", title: Self.albumTitle)]
+                return (first + createdAlbums).map { album in
                     AlbumSummary(
                         id: album.id, title: album.title, photoCount: members[album.id]?.count ?? 0, coverPhotoID: nil)
                 } + covered
             }
         }
-        func listSharedWithMeAlbums() async throws -> [SharedAlbumSummary] { lock.withLock { shared } }
+        func listSharedWithMeAlbums() async throws -> [SharedAlbumSummary] {
+            try lock.withLock {
+                if let listError { throw listError }
+                return shared
+            }
+        }
         func leaveSharedAlbum(_ album: AlbumNodeIdentifier) async throws {
             lock.withLock { shared.removeAll { $0.node == album } }
         }

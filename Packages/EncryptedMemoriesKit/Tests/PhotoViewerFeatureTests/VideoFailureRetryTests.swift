@@ -56,8 +56,8 @@ final class VideoFailureRetryTests: XCTestCase {
         let failure = try XCTUnwrap(model.video.reconnect)
         let returned = await ConnectionLossWait.shared.waitForRestoration(after: failure.after)
         XCTAssertTrue(returned)
-        failure.retry(ifStillShown: model.video.reconnect) { model.retry() }
-        failure.retry(ifStillShown: model.video.reconnect) { XCTFail("the first failure is no longer shown") }
+        await failure.retry(ifStillShown: model.video.reconnect) { model.retry() }
+        await failure.retry(ifStillShown: model.video.reconnect) { XCTFail("the first failure is no longer shown") }
 
         for await count in Observations({ model.finishedLoadCount }) where count == 2 { break }
         XCTAssertEqual(model.videoState, .failed(.unsupportedCodec))

@@ -68,13 +68,13 @@ public extension View {
     func retryOnConnectionReturn(
         after failure: ConnectionLossWait.PublishedFailure?,
         current: @escaping @MainActor () -> ConnectionLossWait.PublishedFailure?,
-        retry: @escaping @MainActor () -> Void
+        retry: @escaping @MainActor () async -> Void
     ) -> some View {
         task(id: failure) { @MainActor in
             guard let failure, await ConnectionLossWait.shared.waitForRestoration(after: failure.after),
                 !Task.isCancelled
             else { return }
-            failure.retry(ifStillShown: current(), action: retry)
+            await failure.retry(ifStillShown: current(), action: retry)
         }
     }
 
