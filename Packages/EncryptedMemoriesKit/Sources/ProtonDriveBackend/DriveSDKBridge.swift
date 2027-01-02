@@ -86,6 +86,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// The answer of `editedOriginal(of:)` for each photo in this session, "no original" included. The bridge lives for
     /// one signed-in session, so a sign-out or another account starts empty.
     private var editedOriginals: [String: PhotoItem?] = [:]
+    /// The photos of `editedOriginals` whose related files the revert refuses, so they only show the original.
+    private var showOnlyOriginals: Set<String> = []
     /// The types of related files that chose the motion of a Live Photo, so a refresh reads no metadata again.
     private var livePhotoMotionLinks = LivePhotoMotionLinks()
     /// Account-scoped single flight for authoritative enumeration. Actor reentrancy alone does not serialize
@@ -2394,7 +2396,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             shareID: shareID, linkIDs: [item.uid.nodeID] + related)
         let files = try await Self.relatedFiles(
             in: links, rootKey: { try await keySource.nodeKey(ofLinkID: root.nodeID) }, crypto: crypto)
-        let linkID = Self.selectedOriginal(main: item.uid.nodeID, files: files)
+        let offer = Self.offeredOriginal(main: item.uid.nodeID, related: related, files: files)
+        if offer?.revertible == false {
+            showOnlyOriginals.insert(item.uid.nodeID)
+        } else {
+            showOnlyOriginals.remove(item.uid.nodeID)
+        }
+        let linkID = offer?.linkID
         let original = linkID.map {
             PhotoItem(
                 uid: PhotoUID(volumeID: root.volumeID, nodeID: $0), captureTime: item.captureTime,
@@ -2409,6 +2417,28 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return EditedPhotoOriginal.linkID(
             mainName: name, isVideo: type.hasPrefix("video/"),
             related: files.compactMap { id, file in id == main ? nil : .init(linkID: id, name: file.name) })
+    }
+
+    /// The original to show, and whether the revert takes these related files.
+    static func offeredOriginal(
+        main: String, related: [String], files: [String: BurstFrameVerdicts.RelatedFile]
+    ) -> (linkID: String, revertible: Bool)? {
+        guard let linkID = selectedOriginal(main: main, files: files), let name = files[main]?.name else { return nil }
+        do {
+            _ = try rawCompanion(mainName: name, original: linkID, related: related, files: files)
+            return (linkID, true)
+        } catch {
+            return (linkID, false)
+        }
+    }
+
+    private static func rawCompanion(
+        mainName: String, original: String, related: [String], files: [String: BurstFrameVerdicts.RelatedFile]
+    ) throws -> String? {
+        try EditedPhotoOriginal.rawCompanion(
+            mainName: mainName, original: original,
+            related: related.map { .init(linkID: $0, name: files[$0]?.name) },
+            isAdditionalRAW: { UTType(filenameExtension: $0)?.conforms(to: .rawImage) == true })
     }
 
     /// The viewer can be stale. Prove the original against every current name, including on resume.
@@ -2436,10 +2466,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let mainName = files[main.nodeID]?.name, let originalName = files[original.nodeID]?.name
         else { throw AlbumReadIncompleteError() }
         guard selected == original.nodeID else { return nil }
-        let raw = try EditedPhotoOriginal.rawCompanion(
-            mainName: mainName, original: selected,
-            related: related.map { .init(linkID: $0, name: files[$0]?.name) },
-            isAdditionalRAW: { UTType(filenameExtension: $0)?.conforms(to: .rawImage) == true })
+        let raw = try Self.rawCompanion(mainName: mainName, original: selected, related: related, files: files)
         return (.init(main: mainName, original: originalName), Set(related), raw)
     }
 
@@ -3420,6 +3447,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     // MARK: - EditedPhotoOriginalProviding
+
+    func canRevert(toOriginalOf item: PhotoItem) async -> Bool { !showOnlyOriginals.contains(item.uid.nodeID) }
 
     func editedOriginal(of item: PhotoItem) async throws -> PhotoItem? {
         guard item.mayHaveEditedOriginal else { return nil }

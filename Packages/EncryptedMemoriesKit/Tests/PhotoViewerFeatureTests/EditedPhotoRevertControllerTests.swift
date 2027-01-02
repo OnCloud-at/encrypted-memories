@@ -289,12 +289,12 @@ final class EditedPhotoRevertControllerTests: XCTestCase {
     /// and a shared album saves to the library, so neither offers the revert.
     func testTheCommandNeedsAProvenOriginalTheOwnLibraryAndAReverter() {
         typealias C = EditedPhotoRevertController
-        XCTAssertTrue(C.isAvailable(canShowOriginal: true, mutationAction: .moveToTrash, hasReverter: true))
-        XCTAssertFalse(C.isAvailable(canShowOriginal: false, mutationAction: .moveToTrash, hasReverter: true))
-        XCTAssertFalse(C.isAvailable(canShowOriginal: true, mutationAction: .restore, hasReverter: true))
-        XCTAssertFalse(C.isAvailable(canShowOriginal: true, mutationAction: .saveToLibrary, hasReverter: true))
-        XCTAssertFalse(C.isAvailable(canShowOriginal: true, mutationAction: nil, hasReverter: true))
-        XCTAssertFalse(C.isAvailable(canShowOriginal: true, mutationAction: .moveToTrash, hasReverter: false))
+        XCTAssertTrue(C.isAvailable(canRevert: true, mutationAction: .moveToTrash, hasReverter: true))
+        XCTAssertFalse(C.isAvailable(canRevert: false, mutationAction: .moveToTrash, hasReverter: true))
+        XCTAssertFalse(C.isAvailable(canRevert: true, mutationAction: .restore, hasReverter: true))
+        XCTAssertFalse(C.isAvailable(canRevert: true, mutationAction: .saveToLibrary, hasReverter: true))
+        XCTAssertFalse(C.isAvailable(canRevert: true, mutationAction: nil, hasReverter: true))
+        XCTAssertFalse(C.isAvailable(canRevert: true, mutationAction: .moveToTrash, hasReverter: false))
     }
 }
 
