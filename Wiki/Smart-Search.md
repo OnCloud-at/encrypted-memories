@@ -40,7 +40,7 @@ Then open **People** in Collections on iPhone and iPad or in the sidebar on the 
 - **iPhone and iPad:** The app continues the index and the search suggestions in the background only while the device charges and the system gives the app time.
 - **Mac:** The app continues them while it runs, also behind other apps.
 
-On iPhone and iPad, a search model download in the background waits for Wi-Fi. While the app is open, it can also use mobile data. The face model downloads only with Face Recognition on. It waits for a connection without mobile data, Personal Hotspot, or Low Data Mode.
+While the app is open, search and face model downloads can use mobile data. In the background on iPhone and iPad, they wait for Wi-Fi. The face model downloads only with Face Recognition on.
 
 ## Search suggestions
 
