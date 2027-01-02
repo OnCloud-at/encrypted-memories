@@ -656,3 +656,10 @@ final class BackupLocalDataPurgeTests: XCTestCase {
         XCTAssertEqual(completed, 1)
     }
 }
+
+extension BackupLocalDataPurge {
+    /// Claims and runs an armed sign-out purge in one step; whether it ran and succeeded.
+    static func purgeIfSignOutRequested(defaults: UserDefaults, roots: [URL]) -> Bool {
+        claimSignOutPurge(defaults: defaults, roots: roots)?.perform(defaults: defaults).succeeded == true
+    }
+}
