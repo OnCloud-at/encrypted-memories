@@ -1,6 +1,6 @@
 # Smart Search
 
-Smart Search builds an encrypted, on-device index for private discovery across the photo library. It also finds and groups the people in your photos on this device.
+Smart Search builds an encrypted, on-device index for private discovery across the photo library. With Face Recognition on, it also finds and groups the people in your photos on this device.
 
 ## Turn on Smart Search
 
@@ -25,7 +25,9 @@ Descriptive searches, for example beaches or dogs, use the chosen search model. 
 
 ## People
 
-With Smart Search on, open **People** in Collections on iPhone and iPad or in the sidebar on the Mac. People appear as the app checks your photos. The overview shows people found in at least three photos, plus people you have named.
+To use People, turn on **Face Recognition** in the Smart Search settings, or on the People page of the tour. It starts off, also after an update, and needs Smart Search to be on. Turning Face Recognition off keeps the names and corrections you added. Turning Smart Search off deletes them from this device.
+
+Then open **People** in Collections on iPhone and iPad or in the sidebar on the Mac. People appear as the app checks your photos. The overview shows people found in at least three photos, plus people you have named.
 
 - Open a person to add a name and a birthday, or choose a contact. If the birthday includes a year, photo info can show how old the person was when the photo was taken.
 - Search by name. Select the suggestion with the person's picture to narrow the results, or add other search words.
@@ -38,7 +40,7 @@ With Smart Search on, open **People** in Collections on iPhone and iPad or in th
 - **iPhone and iPad:** The app continues the index and the search suggestions in the background only while the device charges and the system gives the app time.
 - **Mac:** The app continues them while it runs, also behind other apps.
 
-On iPhone and iPad, a search model download in the background waits for Wi-Fi. While the app is open, it can also use mobile data. The face model waits for a connection without mobile data, Personal Hotspot, or Low Data Mode.
+While the app is open, search and face model downloads can use mobile data. In the background on iPhone and iPad, they wait for Wi-Fi. The face model downloads only with Face Recognition on.
 
 ## Search suggestions
 
