@@ -323,6 +323,11 @@ struct MainView: View {
                             Task { await addDroppedPhotos(uids, to: album) }
                         }
                     )
+                    .safeAreaInset(edge: .bottom) {
+                        if offersPeopleCard, people.directory?.visible.isEmpty == false {
+                            IntroductionCard(card: .people) { selection = .people }.padding(8)
+                        }
+                    }
                     // A person can drag the sidebar's edge within the limits. The system clamps the drag; the app
                     // remembers the width. The width modifier must stay outermost, or the limits do not apply.
                     .onGeometryChange(for: CGFloat.self) {
@@ -890,6 +895,19 @@ struct MainView: View {
         .endSelectionOnPageChange(browsing: showsTemporalBrowser, person: searchPerson?.rawValue, perform: endSelection)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: temporalMode)
         .ignoresSafeArea(.container, edges: .top)
+        .safeAreaInset(edge: .bottom) {
+            // The empty library has its own button, and a status banner takes the card's place.
+            if viewerModel == nil, showsUnfilteredLibrary, !selectionMode, !libraryBannerIsPresented,
+                IntroductionLaunch.card(offersBackup: { offersBackup }, hasPeople: { false }) == .backup,
+                case .loaded = timelineModel.gridState
+            {
+                IntroductionCard(card: .backup) {
+                    model.selectedSettingsTab = .backup
+                    openSettings()
+                }
+                .padding()
+            }
+        }
         .overlay {
             OnThisDayRevealHighlightView(highlight: onThisDayPlacement.highlight)
         }
@@ -1114,11 +1132,23 @@ struct MainView: View {
         .accessibilityLabel(title)
     }
 
-    private var uploadRefreshBanner: some View {
-        let connectivityState = LibraryConnectivityBannerState.resolve(
+    private var connectivityBannerState: LibraryConnectivityBannerState {
+        .resolve(
             isOnline: networkMonitor.isOnline,
             didRecentlyRestoreConnection: networkMonitor.didRecentlyRestoreConnection
         )
+    }
+
+    private var libraryBannerIsPresented: Bool {
+        LibraryActivityBannerPresentation.isPresented(
+            connectivity: connectivityBannerState, hasRefreshMessage: libraryRefresh.message != nil,
+            showsRefreshActivity: timelineModel.showsRefreshActivity,
+            hasThumbnailWork: backgroundLibraryActivityActive,
+            showsLibrary: viewerModel == nil && selection.hasTimeline)
+    }
+
+    private var uploadRefreshBanner: some View {
+        let connectivityState = connectivityBannerState
         let hasUploadMessage = libraryRefresh.message != nil
         let message: String
         let visualState: LibraryActivityBannerState
@@ -1139,11 +1169,7 @@ struct MainView: View {
             }
         }
         return LibraryActivityBannerOverlay(
-            isPresented: LibraryActivityBannerPresentation.isPresented(
-                connectivity: connectivityState, hasRefreshMessage: hasUploadMessage,
-                showsRefreshActivity: timelineModel.showsRefreshActivity,
-                hasThumbnailWork: backgroundLibraryActivityActive,
-                showsLibrary: viewerModel == nil && selection.hasTimeline),
+            isPresented: libraryBannerIsPresented,
             message: message,
             state: visualState
         )
@@ -1408,13 +1434,24 @@ struct MainView: View {
         return model.pendingGrid?.displayedFavorites(favorites) ?? favorites
     }
 
-    private var backupIsOff: Bool {
-        model.photoBackupController?.isEnabled != true && model.backupController?.folders.isEmpty == true
+    /// Nil while it is unknown whether anything is backed up.
+    private var backupIsOff: Bool? {
+        guard let photos = model.photoBackupController else { return nil }
+        return photos.isEnabled ? false : model.backupController?.hasNoFolders
+    }
+
+    /// Backup can be turned on. Nil while it is unknown.
+    private var offersBackup: Bool? { backupIsOff.map { $0 && model.backupController?.isAvailable == true } }
+
+    /// The card is in the sidebar, so it needs the overview only while the sidebar shows next to a loaded library.
+    private var offersPeopleCard: Bool {
+        columnVisibility != .detailOnly && timelineModel.initialLibraryLoadState.isContentReady
+            && IntroductionLaunch.card(offersBackup: { offersBackup }, hasPeople: { true }) == .people
     }
 
     private var emptyLibraryBackupAction: LibraryEmptyBackupAction? {
         model.backupController.map { backup in
-            LibraryEmptyBackupAction(isAvailable: backup.isAvailable, isEnabled: !backupIsOff) {
+            LibraryEmptyBackupAction(isAvailable: backup.isAvailable, isEnabled: backupIsOff != true) {
                 model.selectedSettingsTab = .backup
                 openSettings()
             }
@@ -2488,7 +2525,11 @@ struct MainView: View {
     /// Leave an open collection if the device no longer offers it.
     private func smartCollectionLifecycle<Content: View>(_ view: Content) -> some View {
         view
-            .followPeople(people, route: selection, search: model.smartSearch) {
+            // The card reads the same overview as the People screen.
+            .followPeople(
+                people, route: offersPeopleCard && selection.personID == nil ? .people : selection,
+                search: model.smartSearch
+            ) {
                 if selection.personID != nil { selection = .people }
             }
             .personSheets(people, thumbnail: portrait, picker: PersonContactPicker.present)

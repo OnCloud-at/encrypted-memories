@@ -2560,6 +2560,27 @@
         "de": { "stringUnit": { "state": "translated", "value": "%@ ausschalten?" } }
       }
     },
+    "people.tip_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "New: People" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Neu: Personen" } }
+      }
+    },
+    "people.tip_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The app now recognizes people in your photos. This happens on your devices." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die App erkennt jetzt Menschen in deinen Fotos. Das geschieht auf deinen Geräten." } }
+      }
+    },
+    "people.view": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "View" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ansehen" } }
+      }
+    },
     "people.image_menu": {
       "extractionState": "manual",
       "localizations": {
@@ -8921,6 +8942,20 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Photos and videos from your Proton Drive photo library." } },
         "de": { "stringUnit": { "state": "translated", "value": "Fotos und Videos aus deiner Mediathek in Proton Drive." } }
+      }
+    },
+    "intro.backup_hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Backs up your photos and videos to Proton Drive, encrypted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sichert deine Fotos und Videos verschlüsselt in Proton Drive." } }
+      }
+    },
+    "intro.backup_hint_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Backup is off" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Backup ist aus" } }
       }
     },
     "intro.backup": {

@@ -26,8 +26,14 @@ enum IntroductionLaunch {
                         if arguments.contains("-EncryptedMemoriesIntroductionReset") {
                             defaults.removePersistentDomain(forName: "introduction-fixture")
                         }
-                        return Introductions(
+                        let history = Introductions(
                             release: ReleaseIntroduction.number, defaults: defaults, existingLibrary: { !firstSignIn })
+                        // An installation that has seen the new page and signed in two days ago.
+                        if arguments.contains("-EncryptedMemoriesIntroductionReturning") {
+                            history.signedIn(at: .now.addingTimeInterval(-172_800))
+                            history.releaseAppeared()
+                        }
+                        return history
                     }
                 #endif
                 if NSClassFromString("XCTestCase") != nil
@@ -56,6 +62,12 @@ enum IntroductionLaunch {
         #else
             MacAppProtection.shared.gate.admits(.app)
         #endif
+    }
+
+    /// A card stays away under the lock and after a link or widget, like the other introductions.
+    static func card(offersBackup: () -> Bool?, hasPeople: () -> Bool) -> Introductions.Card? {
+        guard admitted, !AppRoutes.inbox.hasExternalArrival else { return nil }
+        return history?.card(now: .now, offersBackup: offersBackup, hasPeople: hasPeople)
     }
 
     static var releaseTakesPriority: Bool { history?.releaseTakesPriority == true }
@@ -94,6 +106,53 @@ struct PhotoBackupAccessNote: View {
         #else
             UIApplication.openSettingsURLString
         #endif
+    }
+}
+
+/// One short card inside the content. Closing it and using its button both finish it.
+struct IntroductionCard: View {
+    let card: Introductions.Card
+    let action: () -> Void
+
+    var body: some View {
+        // Scrolls only when the largest text sizes leave no room for the whole card.
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
+        }
+        .frame(maxWidth: 420)
+        .background(.ultraThickMaterial, in: .rect(cornerRadius: 26))
+        .clipShape(.rect(cornerRadius: 26))
+    }
+
+    private var content: some View {
+        let backup = card == .backup
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(
+                    L10n.string(backup ? "intro.backup_hint_title" : "people.tip_title"),
+                    systemImage: backup ? "arrow.up.circle" : "person.2"
+                )
+                .font(.headline)
+                Spacer()
+                Button(L10n.string("action.dismiss"), systemImage: "xmark") { IntroductionLaunch.history?.finish(card) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+            }
+            Text(L10n.string(backup ? "intro.backup_hint" : "people.tip_message"))
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                IntroductionLaunch.history?.finish(card)
+                action()
+            } label: {
+                Text(L10n.string(backup ? "empty.set_up_backup" : "people.view"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("introduction.card.\(card.rawValue)")
+        }
+        .padding()
     }
 }
 

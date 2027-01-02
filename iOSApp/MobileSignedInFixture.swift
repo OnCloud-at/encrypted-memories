@@ -204,7 +204,9 @@ import os
                 installPausedBackupFixture()
             } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesRunningBackupFixture") {
                 installRunningBackupFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionFirstSignIn") {
+            } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionFirstSignIn")
+                || ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionReturning")
+            {
                 _ = installBackupFixture(named: "introduction-backup", install: { _ in true })
             }
             let drawsPeople = ProcessInfo.processInfo.arguments.contains(FixturePortrait.argument)

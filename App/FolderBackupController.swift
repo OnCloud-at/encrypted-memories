@@ -14,6 +14,11 @@ final class FolderBackupController {
     /// can reach it across launches. The core decides the list from the bookmark resolutions of this host.
     private(set) var registry = WatchedFolderRegistry(savedBookmarks: nil, resolve: { _ in .unresolved })
     var folders: [WatchedFolder] { registry.folders }
+    /// Whether no folder is backed up; nil while the saved list cannot be read. A new installation has none.
+    var hasNoFolders: Bool? {
+        registry.isKnown || UserDefaults.standard.object(forKey: Self.foldersDefaultsKey) == nil
+            ? folders.isEmpty : nil
+    }
     /// The user-facing state surface shared by both platform settings views. Raw runner progress stays internal.
     private(set) var status = BackupStatus()
     private(set) var isSyncing = false
