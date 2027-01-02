@@ -4,6 +4,7 @@ import PhotosCore
 /// What the viewer knows about the originals of edited photos, and which version it shows. Platform-neutral.
 public struct EditedPhotoOriginalState: Equatable, Sendable {
     private var originals: [PhotoUID: PhotoItem] = [:]
+    private var showOnly: Set<PhotoUID> = []
     private var showingOriginalOf: PhotoUID?
 
     public init() {}
@@ -12,6 +13,8 @@ public struct EditedPhotoOriginalState: Equatable, Sendable {
 
     /// The original that the viewer found for `base`, which a revert to original needs.
     public func original(of base: PhotoUID) -> PhotoItem? { originals[base] }
+
+    public func canRevert(_ base: PhotoUID) -> Bool { originals[base] != nil && !showOnly.contains(base) }
 
     public func isShowingOriginal(of base: PhotoUID) -> Bool {
         showingOriginalOf == base && originals[base] != nil
@@ -24,8 +27,10 @@ public struct EditedPhotoOriginalState: Equatable, Sendable {
     }
 
     /// A found original stays for the viewer's lifetime, so the control appears at most once and never goes away.
-    public mutating func record(_ original: PhotoItem, of base: PhotoUID) {
-        if originals[base] == nil { originals[base] = original }
+    public mutating func record(_ original: PhotoItem, of base: PhotoUID, revertible: Bool = true) {
+        guard originals[base] == nil else { return }
+        originals[base] = original
+        if !revertible { showOnly.insert(base) }
     }
 
     /// Switches the page of `base` between the edited version and the original.
@@ -61,7 +66,7 @@ public final class EditedPhotoOriginalLookup {
     private let admits: @Sendable () -> Bool
     private let changes: Changes
     private var answered: Set<PhotoUID> = []
-    private var waitingForProvider: (item: PhotoItem, found: @MainActor (PhotoItem, PhotoItem) -> Void)?
+    private var waitingForProvider: (item: PhotoItem, found: @MainActor (PhotoItem, PhotoItem, Bool) -> Void)?
     private(set) var pending: Task<Void, Never>?
 
     public init(
@@ -95,11 +100,12 @@ public final class EditedPhotoOriginalLookup {
         }
     }
 
-    /// Call whenever the settled page changes. `found` receives the page's item and its original. Without a provider,
+    /// Call whenever the settled page changes. `found` receives the page's item, its original and whether the item can
+    /// revert to it. Without a provider,
     /// for example while the library still loads, the photo waits for `providerAvailable(_:)`.
     public func settled(
         on item: PhotoItem?, provider: (any EditedPhotoOriginalProviding)?,
-        found: @escaping @MainActor (PhotoItem, PhotoItem) -> Void
+        found: @escaping @MainActor (PhotoItem, PhotoItem, Bool) -> Void
     ) {
         cancel()
         guard let item, item.mayHaveEditedOriginal, !answered.contains(item.uid) else { return }
@@ -118,7 +124,7 @@ public final class EditedPhotoOriginalLookup {
             // An answer stays an answer when the person paged on during the call: the original is recorded by photo,
             // so it shows when the photo returns, and the photo is not asked again.
             self.answered.insert(item.uid)
-            if let original { found(item, original) }
+            if let original { found(item, original, await provider.canRevert(toOriginalOf: item)) }
         }
     }
 

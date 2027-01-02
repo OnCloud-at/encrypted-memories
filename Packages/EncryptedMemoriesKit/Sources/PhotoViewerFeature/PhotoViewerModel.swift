@@ -355,11 +355,11 @@ public final class PhotoViewerModel {
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }
     public var isShowingOriginal: Bool { editedOriginal.isShowingOriginal(of: baseCurrent.uid) }
 
-    /// The page is an edited photo whose original this viewer found, in the own library, with a backend that reverts,
+    /// The page is an edited photo that can revert to the original this viewer found, in the own library, with a backend,
     /// and no confirmation, run or failure is open.
     public var canRevertToOriginal: Bool {
         revert.canStart(
-            canShowOriginal: canShowOriginal, mutationAction: mutationAction,
+            canRevert: editedOriginal.canRevert(baseCurrent.uid), mutationAction: mutationAction,
             hasReverter: editedPhotoReverter != nil)
     }
 
@@ -673,8 +673,8 @@ public final class PhotoViewerModel {
         let item = baseCurrent
         editedOriginal.pageChanged(to: item.uid)
         revert.pageChanged()
-        editedOriginalLookup.settled(on: item, provider: editedOriginalProvider) { [weak self] base, original in
-            self?.editedOriginal.record(original, of: base.uid)
+        editedOriginalLookup.settled(on: item, provider: editedOriginalProvider) { [weak self] base, original, can in
+            self?.editedOriginal.record(original, of: base.uid, revertible: can)
         }
         if !keepingSeries {
             burstSelection.seedKnownGroup(

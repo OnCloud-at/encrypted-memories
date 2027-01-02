@@ -1076,7 +1076,7 @@ struct MobilePhotoViewer: View {
     private var offersRevertToOriginal: Bool {
         guard let base = currentBaseItem else { return false }
         return EditedPhotoRevertController.isAvailable(
-            canShowOriginal: editedOriginal.canShowOriginal(of: base.uid),
+            canRevert: editedOriginal.canRevert(base.uid),
             mutationAction: viewerMutationAction,
             hasReverter: libraryModel.editedPhotoReverter != nil)
     }
@@ -1298,8 +1298,8 @@ struct MobilePhotoViewer: View {
 
     /// Asks for the original of the settled page, once it stayed for the dwell; see `EditedPhotoOriginalLookup`.
     private func lookUpEditedOriginal() {
-        editedOriginalLookup.settled(on: currentBaseItem, provider: editedOriginalProvider) { base, original in
-            editedOriginal.record(original, of: base.uid)
+        editedOriginalLookup.settled(on: currentBaseItem, provider: editedOriginalProvider) { base, original, can in
+            editedOriginal.record(original, of: base.uid, revertible: can)
         }
     }
 

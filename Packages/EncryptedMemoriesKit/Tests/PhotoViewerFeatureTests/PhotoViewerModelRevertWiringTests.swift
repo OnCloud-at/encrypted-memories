@@ -22,6 +22,7 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
 
     private func makeModel(
         mutationAction: ViewerMutationAction?, reverter: (any EditedPhotoReverting)?, provesOriginal: Bool = true,
+        revertible: Bool = true,
         albums: (any PhotoAlbumMembershipProviding)? = nil,
         onReverted: (@MainActor @Sendable (PhotoItem) async -> Void)? = nil,
         onRevertFailedAfterClose: (@MainActor () -> Void)? = nil
@@ -36,7 +37,8 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
                 cache: ThumbnailCache(namespace: "revert-wiring-\(UUID().uuidString)", rootDirectory: root),
                 loader: MetadataEmptyThumbnailLoader()),
             media: MetadataFailingMediaProvider(), albumMembershipProvider: albums,
-            editedOriginalProvider: StaticOriginals(answer: provesOriginal ? original : nil),
+            editedOriginalProvider: StaticOriginals(
+                answer: provesOriginal ? original : nil, revertible: revertible),
             editedPhotoReverter: reverter, mutationAction: mutationAction, onReverted: onReverted,
             onRevertFailedAfterClose: onRevertFailedAfterClose, editedOriginalLookup: lookup)
         model.start()
@@ -72,6 +74,10 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
         own.stop()
         own.loadAlbumMemberships(for: main.uid)
         XCTAssertFalse(own.isLoadingAlbumMemberships)
+
+        let showOnly = await makeModel(mutationAction: .moveToTrash, reverter: reverter, revertible: false)
+        XCTAssertTrue(showOnly.canShowOriginal, "the original still shows")
+        XCTAssertFalse(showOnly.canRevertToOriginal, "a revert that must fail is not offered")
 
         for action: ViewerMutationAction? in [.restore, .saveToLibrary, nil] {
             let model = await makeModel(mutationAction: action, reverter: reverter)
@@ -200,7 +206,9 @@ private actor ViewerAlbums: PhotoAlbumMembershipProviding {
 
 private struct StaticOriginals: EditedPhotoOriginalProviding {
     let answer: PhotoItem?
+    var revertible = true
     func editedOriginal(of item: PhotoItem) async throws -> PhotoItem? { answer }
+    func canRevert(toOriginalOf item: PhotoItem) async -> Bool { revertible }
 }
 
 private actor SpyReverter: EditedPhotoReverting {

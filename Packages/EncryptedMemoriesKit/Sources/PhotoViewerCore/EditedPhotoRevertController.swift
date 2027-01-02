@@ -29,20 +29,20 @@ public final class EditedPhotoRevertController {
     public var isConfirming: Bool { phase == .confirming }
     public var showsFailure: Bool { phase == .failed }
 
-    /// The command shows only for a photo with a proven original, in the own library, with a backend that reverts.
+    /// The command shows only for a photo that can revert to its proven original, in the own library, with a backend that reverts.
     /// The own library is the context where the viewer's mutation is "Move to Trash": the Trash and a shared album
     /// have other mutations and never offer the revert.
     public nonisolated static func isAvailable(
-        canShowOriginal: Bool, mutationAction: ViewerMutationAction?, hasReverter: Bool
+        canRevert: Bool, mutationAction: ViewerMutationAction?, hasReverter: Bool
     ) -> Bool {
-        canShowOriginal && mutationAction == .moveToTrash && hasReverter
+        canRevert && mutationAction == .moveToTrash && hasReverter
     }
 
     /// True when the command may start a revert now: it is available, and no confirmation, run or failure is open.
-    public func canStart(canShowOriginal: Bool, mutationAction: ViewerMutationAction?, hasReverter: Bool) -> Bool {
+    public func canStart(canRevert: Bool, mutationAction: ViewerMutationAction?, hasReverter: Bool) -> Bool {
         phase == .idle
             && Self.isAvailable(
-                canShowOriginal: canShowOriginal, mutationAction: mutationAction, hasReverter: hasReverter)
+                canRevert: canRevert, mutationAction: mutationAction, hasReverter: hasReverter)
     }
 
     /// Opens the confirmation. Nothing is written until `confirm`.

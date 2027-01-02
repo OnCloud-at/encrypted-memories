@@ -640,6 +640,10 @@ extension DriveSessionStubSuite {
             #expect(DriveSDKBridge.selectedOriginal(main: "main", files: files) == nil)
             files["a"] = nil
             #expect(DriveSDKBridge.selectedOriginal(main: "main", files: files) == "b")
+            // The video of a Live Photo turned off before an edit: the original shows, and no revert is offered.
+            files["video"] = .init(name: "one.mov")
+            let offer = DriveSDKBridge.offeredOriginal(main: "main", related: ["b", "edit", "video"], files: files)
+            #expect(offer?.linkID == "b" && offer?.revertible == false)
         }
 
         @Test func linkVisibilityReadsTheStateAndTheMainPhoto() async throws {

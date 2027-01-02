@@ -6,6 +6,12 @@ public protocol EditedPhotoOriginalProviding: Sendable {
     /// The original as a viewer item, or nil when the photo has no proven original. The viewer asks only for items
     /// that `mayHaveEditedOriginal`; a backend answers nil for any other item.
     func editedOriginal(of item: PhotoItem) async throws -> PhotoItem?
+    /// False when `item` shows its original but a revert to it would refuse. Answered with `editedOriginal`.
+    func canRevert(toOriginalOf item: PhotoItem) async -> Bool
+}
+
+extension EditedPhotoOriginalProviding {
+    public func canRevert(toOriginalOf item: PhotoItem) async -> Bool { true }
 }
 
 extension PhotoItem {
