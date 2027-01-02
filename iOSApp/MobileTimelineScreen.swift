@@ -595,6 +595,7 @@ struct MobileTimelineScreen: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsSearchLanding)
+        .safeAreaInset(edge: .bottom) { backupCard }
         // Paint status over the resolved content bounds so flexible overlays remain centered.
         .overlay { overlay }
         .overlay { OnThisDayRevealHighlightView(highlight: onThisDayPlacement.highlight) }
@@ -604,6 +605,18 @@ struct MobileTimelineScreen: View {
             // Wait until UIKit has committed the new safe-area insets for a rotation before sizing the frost.
             await Task.yield()
             topFrostHeight = mobileTopBarFrostHeight(in: sceneContext)
+        }
+    }
+
+    /// A status banner takes the card's place while it shows.
+    @ViewBuilder private var backupCard: some View {
+        if surface == .library, !hasProjectionCriteria, !selection.isSelecting, model.loadState.isContentReady,
+            !model.isCompletelyEmpty, !libraryBannerIsPresented,
+            IntroductionLaunch.card(offersBackup: { model.offersBackup }, hasPeople: { false })
+                == .backup
+        {
+            IntroductionCard(card: .backup) { showEmptyLibraryBackupSettings = true }
+                .padding()
         }
     }
 

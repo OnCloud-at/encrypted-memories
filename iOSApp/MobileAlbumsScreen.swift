@@ -36,9 +36,16 @@ struct MobileCollectionsScreen: View {
     var body: some View {
         let catalog = CollectionsCatalog(
             albums: model.albumActions, search: model.smartSearch?.snapshot, duplicates: model.duplicates)
+        // Behind a pushed page the card does not show, so nothing is read for it.
+        let offersPeople =
+            path.isEmpty
+            && IntroductionLaunch.card(offersBackup: { model.offersBackup }, hasPeople: { true }) == .people
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    if offersPeople, people.directory?.visible.isEmpty == false {
+                        IntroductionCard(card: .people) { open(.people) }
+                    }
                     ForEach(catalog.sections, id: \.self) { section in
                         VStack(alignment: .leading, spacing: 10) {
                             if let title = section.title { header(title, of: section) }
@@ -117,7 +124,8 @@ struct MobileCollectionsScreen: View {
             }
         }
         .personSheets(people, thumbnail: model.peopleThumbnail, picker: PersonContactPicker.present)
-        .followPeople(people, route: path.last, search: model.smartSearch) {
+        // The card reads the same overview as the People screen.
+        .followPeople(people, route: path.last ?? (offersPeople ? .people : nil), search: model.smartSearch) {
             if path.last?.personID != nil { path.removeLast() }
         }
     }

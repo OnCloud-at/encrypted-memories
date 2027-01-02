@@ -110,4 +110,46 @@ import Testing
             #expect(reopened.offer(session: .usable, external: false, libraryReady: true) == nil)
         }
     }
+
+    @Test func oneCardAtATimeStaysUntilItIsFinished() throws {
+        try withInstallation { defaults in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .gmt
+            let nextDay = midnight.addingTimeInterval(86_400)
+            @MainActor func card(
+                _ history: Introductions, off: Bool?, people: Bool, at now: Date
+            ) -> Introductions.Card? {
+                history.card(now: now, calendar: calendar, offersBackup: { off }, hasPeople: { people })
+            }
+            let history = Introductions(release: 1, defaults: defaults, existingLibrary: { true })
+            #expect(card(history, off: true, people: true, at: nextDay) == nil, "nobody signed in")
+            history.signedIn(at: midnight)
+            #expect(card(history, off: true, people: true, at: midnight.addingTimeInterval(86_399)) == .people)
+            #expect(card(history, off: true, people: true, at: nextDay) == .backup, "backup comes first")
+            #expect(card(history, off: nil, people: true, at: nextDay) == nil, "no card while backup is unknown")
+            #expect(card(history, off: false, people: true, at: nextDay) == .people)
+
+            history.finish(.backup)
+            let reopened = Introductions(release: 1, defaults: defaults, existingLibrary: { true })
+            #expect(card(reopened, off: true, people: true, at: nextDay) == .people)
+            reopened.finish(.people)
+            // A later release records its page without forgetting the finished cards.
+            let next = Introductions(release: 2, defaults: defaults, existingLibrary: { true })
+            next.releaseAppeared()
+            let last = Introductions(release: 2, defaults: defaults, existingLibrary: { true })
+            var reads = 0
+            #expect(
+                last.card(
+                    now: nextDay, calendar: calendar,
+                    offersBackup: {
+                        reads += 1
+                        return true
+                    },
+                    hasPeople: {
+                        reads += 1
+                        return true
+                    }) == nil)
+            #expect(reads == 0, "a finished card reads nothing")
+        }
+    }
 }

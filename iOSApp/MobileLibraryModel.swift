@@ -391,6 +391,8 @@ final class MobileLibraryModel {
     private(set) var albumActions: AlbumActionCoordinator?
     /// Account-scoped Photos-library backup controller shared with macOS.
     private(set) var photoBackup: PhotoLibraryBackupController?
+    /// Backup can be turned on. Nil while it is unknown.
+    var offersBackup: Bool? { photoBackup.map { !$0.isEnabled && $0.isAvailable } }
     /// The pending grid of this account and its lists, shared with macOS. `PendingGridConnection` describes each one.
     @ObservationIgnored private let pendingGridConnection = PendingGridConnection()
     var pendingGrid: PendingGridSession? { pendingGridConnection.session }

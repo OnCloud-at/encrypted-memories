@@ -12,7 +12,9 @@ import PhotosCore
             let recognizesFaces: Bool
             func load() -> MLSmartSearchPersistentState? {
                 .init(
-                    isEnabled: !ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionUpdate"),
+                    // The update offers Smart Search. A fixture with people has it on already.
+                    isEnabled: recognizesFaces
+                        || !ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionUpdate"),
                     faceRecognitionEnabled: recognizesFaces)
             }
             func save(_ state: MLSmartSearchPersistentState) {}

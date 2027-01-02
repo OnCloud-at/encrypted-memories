@@ -115,6 +115,37 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertFalse(next.waitForExistence(timeout: 5))
     }
 
+    func testEachCardStaysUntilItIsUsed() {
+        let returning = [
+            "-EncryptedMemoriesIntroductionUpdate", "-EncryptedMemoriesIntroductionReturning",
+            "-EncryptedMemoriesPeopleFixture",
+        ]
+        app = UITestApplication.launchEnglishFixture(returning + ["-EncryptedMemoriesIntroductionReset"])
+        XCTAssertTrue(app.buttons["introduction.card.backup"].waitForHostedExistence(), "no backup card")
+        app.terminate()
+
+        app = UITestApplication.launchEnglishFixture(returning)
+        let backup = app.buttons["introduction.card.backup"]
+        XCTAssertTrue(backup.waitForHostedExistence(), "the card left before it was used")
+        attachScreen(named: "Backup card")
+        backup.tap()
+        XCTAssertTrue(app.navigationBars["Backup"].waitForHostedExistence(), "no way to the backup settings")
+        app.terminate()
+
+        app = UITestApplication.launchEnglishFixture(returning)
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        XCTAssertFalse(app.buttons["introduction.card.backup"].exists, "the used card came back")
+        app.tab(titled: "Collections").tap()
+        let people = app.buttons["introduction.card.people"]
+        XCTAssertTrue(people.waitForHostedExistence(), "no People card")
+        attachScreen(named: "People card")
+        people.tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "people.person").firstMatch.waitForHostedExistence())
+        app.tab(titled: "Collections").tap()
+        XCTAssertTrue(app.buttons["people.entry"].waitForHostedExistence(), "Collections is not visible again")
+        XCTAssertFalse(people.exists, "the used card stays")
+    }
+
     func testLibraryShowsThePhotosOfTheAccount() {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library grid shows no photo")
