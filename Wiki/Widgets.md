@@ -24,8 +24,6 @@ The switch explains what it does:
 
 > Widgets show photos from your library, also while the app is locked. Small copies are stored on this device outside the end-to-end encryption. They are deleted when you turn this off.
 
-While App Lock is on, it also says: "Widgets show their photos even while the app is locked."
-
 The switch applies to this device only and belongs to the account that turned it on.
 
 ## Turn widgets off

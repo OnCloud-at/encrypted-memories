@@ -57,7 +57,7 @@ Financial support helps cover Apple membership, test devices, infrastructure, an
 - Privacy settings: location is removed from shared and exported copies, the app preview is blurred in the App Switcher on iPhone and iPad, and backups do not use cellular data unless you allow it. Map and Places has its own switch.
 - MapKit browsing with encrypted location metadata and adaptive clustering.
 - Encrypted thumbnail, preview, original, and offline caches.
-- Optional on-device Smart Search using Core ML. Model artifacts and the local search index stay on the device, and photos and search queries are not sent to a search service. Initial indexing can temporarily make the device warmer. Its duration varies with the number of photos and the device's performance, so large libraries can take longer to finish. People groups faces on your device. Open People to name, correct, or hide a person, or search for a person by name. See [Smart Search](https://github.com/OnCloud-at/encrypted-memories/wiki/Smart-Search#people).
+- Optional on-device Smart Search using Core ML. Model artifacts and the local search index stay on the device, and photos and search queries are not sent to a search service. Initial indexing can temporarily make the device warmer. Its duration varies with the number of photos and the device's performance, so large libraries can take longer to finish. People groups faces on your device once you turn on Face Recognition in the Smart Search settings. It is off by default. Open People to name, correct, or hide a person, or search for a person by name. See [Smart Search](https://github.com/OnCloud-at/encrypted-memories/wiki/Smart-Search#people).
 - Shared network request governance for foreground interactions and background work.
 
 ## Platform Status
@@ -116,7 +116,7 @@ These defaults apply whenever no choice is saved, including existing installatio
 **Network**
 
 - The app connects to Proton for sign-in and for Proton Drive.
-- While Smart Search is off, the app downloads the signed model catalog from `models.oncloud.at` only when the Smart Search settings are open. With Smart Search on, it also checks the catalog on launch and periodically, and downloads the search and face models it needs. These requests contain no photos, search text, face data, or names. Search and face recognition run on the device.
+- While Smart Search is off, the app downloads the signed model catalog from `models.oncloud.at` only when the Smart Search settings are open. With Smart Search on, it also checks the catalog on launch and periodically, and downloads the search model it needs. It downloads the face model only with Face Recognition on as well. These requests contain no photos, search text, face data, or names. Search and face recognition run on the device.
 - Map tiles and place names come from Apple Maps. Place names in the viewer and on the map send the photo's coordinates. Search suggestions send a location rounded to about 1 km. Turn off Map and Places in Settings > Privacy to stop these requests. The Map tab (iPhone and iPad) and the Map item (Mac) disappear. Location data stays encrypted on the device.
 - There is no analytics, crash reporting, or tracking. The Proton Drive SDK's telemetry callback discards all events.
 

@@ -25,7 +25,7 @@ Each collection opens the same shared timeline, filtered to its photos. Use the 
 
 ## People
 
-Open **People** in Collections on iPhone and iPad, or next to **Favorites** in the Mac sidebar. It groups photos of the same person on this device. See [[People in Smart Search|Smart-Search#people]].
+Open **People** in Collections on iPhone and iPad, or next to **Favorites** in the Mac sidebar. It groups photos of the same person on this device. It needs **Face Recognition**, which you turn on in the Smart Search settings. See [[People in Smart Search|Smart-Search#people]].
 
 ## Smart Collections
 

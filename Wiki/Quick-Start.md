@@ -34,7 +34,7 @@ The layout differs, but the library, albums, viewer, map, backup, cache, and sea
 - Open [[Duplicates|Duplicates]] to merge identical copies or compare similar photos.
 - Enable [[Backup and Photo Library Sync|Backup-and-Album-Sync]] if you want to back up the Apple Photos library.
 - Use [[Album Sync|Album-Sync]] if you want to mirror selected Apple Photos albums.
-- Open [[Smart Search|Smart-Search]] to search your library on this device and find photos of people by name.
+- Open [[Smart Search|Smart-Search]] to search your library on this device and, with Face Recognition on, find photos of people by name.
 
 ## 5. Check the privacy defaults
 
