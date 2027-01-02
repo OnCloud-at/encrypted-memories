@@ -129,7 +129,8 @@ import UploadCore
         let defaults = try #require(UserDefaults(suiteName: uid))
         defer { defaults.removePersistentDomain(forName: uid) }
         BackupLocalDataPurge.requestPurgeOnSignOut(defaults: defaults)
-        #expect(BackupLocalDataPurge.purgeIfSignOutRequested(defaults: defaults, roots: [directory]))
+        let claim = BackupLocalDataPurge.claimSignOutPurge(defaults: defaults, roots: [directory])
+        #expect(claim?.perform(defaults: defaults).succeeded == true)
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
