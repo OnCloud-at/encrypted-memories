@@ -613,7 +613,7 @@ private final class OmissionNoteRecorder: BackupResourceResolving, @unchecked Se
     }
 }
 
-/// Wraps a resolver and reports a file claim filter, as the resolver of the macOS folder backup does.
+/// Remembers whether a claim filter was read before; only the first read belongs to the look-ahead.
 private final class ClaimFilterReads: @unchecked Sendable {
     private let lock = NSLock()
     private var hasRead = false
@@ -626,6 +626,7 @@ private final class ClaimFilterReads: @unchecked Sendable {
     }
 }
 
+/// Wraps a resolver and reports a file claim filter, as the resolver of the macOS folder backup does.
 private final class FileFilteringResolver: BackupResourceResolving, @unchecked Sendable {
     private let inner: any BackupResourceResolving
     private let filter: @Sendable () -> BackupFileClaimFilter?

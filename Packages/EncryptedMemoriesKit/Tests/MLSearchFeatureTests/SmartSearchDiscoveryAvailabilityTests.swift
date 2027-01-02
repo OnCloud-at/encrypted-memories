@@ -178,7 +178,9 @@ import TimelineCore
         let model = SmartSearchDiscoveryModel { _, _ in nil }
         let one = await refresh(model, revision: 1)
         let favoritesRow = try #require(
-            model.displayableSuggestions(content: one, snapshot: nil).first { $0.matchingUIDs == Self.favorites() })
+            model.textSuggestions(content: one, snapshot: nil, limit: .max).first {
+                $0.matchingUIDs == Self.favorites()
+            })
 
         // No favorites remain, so the settled refresh has no favorites row.
         let two = await refresh(model, revision: 2, favorites: [])
@@ -191,7 +193,7 @@ import TimelineCore
         let model = SmartSearchDiscoveryModel { _, _ in nil }
         let before = await refresh(model, revision: 1)
         let favoritesRow = try #require(
-            model.displayableSuggestions(content: before, snapshot: nil).first {
+            model.textSuggestions(content: before, snapshot: nil, limit: .max).first {
                 $0.matchingUIDs == Self.favorites()
             })
 
@@ -375,7 +377,7 @@ import TimelineCore
             return
         }
         #expect(selected.kind == .place)
-        #expect(!model.displayableSuggestions(content: one, snapshot: nil).contains { $0.id == selected.id })
+        #expect(!model.textSuggestions(content: one, snapshot: nil, limit: .max).contains { $0.id == selected.id })
         #expect(model.resolvableSuggestions(content: Self.content(2), snapshot: nil).isEmpty)
 
         await refresh(model, revision: 1, coordinates: coordinates, itemCount: 24)

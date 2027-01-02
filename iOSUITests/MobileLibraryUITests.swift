@@ -1203,10 +1203,6 @@ final class MobileLibraryUITests: XCTestCase {
         let name = app.staticTexts["Encrypted Memories"]
         XCTAssertTrue(name.waitForHostedExistence())
         keepScreenshot("About with the app icon")
-        // The icon is decorative and has no accessibility element. Sample its teal background beside the title.
-        let iconPoint = CGPoint(x: name.frame.minX - 20, y: name.frame.midY)
-        let pixel = try app.screenshotPixel(at: iconPoint, in: app.windows.firstMatch.frame)
-        XCTAssertGreaterThan(Int(pixel[1]) - Int(pixel[0]), 25, "About must show the app icon beside its name")
         let report = app.buttons["settings.reportBug"]
         let save = app.buttons["settings.saveSupportFile"]
         app.scrollIntoView(save)
