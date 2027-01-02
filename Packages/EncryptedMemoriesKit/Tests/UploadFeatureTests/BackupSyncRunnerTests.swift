@@ -613,7 +613,7 @@ private final class OmissionNoteRecorder: BackupResourceResolving, @unchecked Se
     }
 }
 
-/// Tells a claim filter apart between its first read and every later one.
+/// Remembers whether a claim filter was read before; only the first read belongs to the look-ahead.
 private final class ClaimFilterReads: @unchecked Sendable {
     private let lock = NSLock()
     private var hasRead = false
