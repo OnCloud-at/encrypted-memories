@@ -2921,7 +2921,7 @@ public actor MLSmartSearchLifecycle {
         let previousUIDs: [PhotoUID]?
         if let baseline = semanticReconciliationBaseline,
             baseline.descriptor == descriptor,
-            inventoriesShareOrderedEpoch(baseline.inventory, current)
+            baseline.inventory.isAuthoritative, current.follows(baseline.inventory)
         {
             previousUIDs = baseline.inventory.uids
         } else {
@@ -2937,23 +2937,6 @@ public actor MLSmartSearchLifecycle {
         else { return false }
         semanticReconciliationBaseline = (descriptor, current)
         return true
-    }
-
-    private func inventoriesShareOrderedEpoch(
-        _ previous: MLAssetInventorySnapshot,
-        _ current: MLAssetInventorySnapshot
-    ) -> Bool {
-        guard previous.isAuthoritative,
-            previous.sourceEpoch == current.sourceEpoch
-        else { return false }
-        switch (previous.sourceRevision, current.sourceRevision) {
-        case (.none, .none):
-            return true
-        case (.some(let previous), .some(let current)):
-            return current >= previous
-        default:
-            return false
-        }
     }
 
     private func refreshCoverageFromStoreCount(descriptor: MLModelDescriptor) {

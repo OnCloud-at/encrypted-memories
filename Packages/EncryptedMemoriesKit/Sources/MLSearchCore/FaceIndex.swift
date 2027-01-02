@@ -317,11 +317,18 @@ public actor FaceIndex {
         guard store != nil else { return retryAt == nil ? .nothing : .rest(retry) }
         var removalRest: Duration?
         if cleanedLibrary?.generation != library || cleanedLibrary?.inventory != inventory {
-            if let removal, removal.library == library, removal.inventory == inventory,
+            // After a walk without refusals, photos that only arrived cannot leave a departed one behind.
+            if let cleaned = cleanedLibrary, inventory.follows(cleaned.inventory),
+                Set(inventory.uidsForFaces).isSuperset(of: cleaned.inventory.uidsForFaces)
+            {
+                cleanedLibrary = (library, inventory)
+            } else if let removal, removal.library == library, removal.inventory == inventory,
                 let resumeAt = removal.resumeAt, now < resumeAt
             {
                 removalRest = now.duration(to: resumeAt)
             } else {
+                // Decided once: another skip needs a new clean walk.
+                cleanedLibrary = nil
                 if removal == nil, now < nextSweep { return .rest(now.duration(to: nextSweep)) }
                 return .removal
             }
@@ -386,6 +393,8 @@ public actor FaceIndex {
         do {
             if removal?.library != library || removal?.inventory != inventory {
                 removal = Removal(library: library, inventory: inventory, libraryUIDs: Set(inventory.uidsForFaces))
+                // Only a completed walk without refusals proves the store clean again.
+                cleanedLibrary = nil
             }
             if removal?.resumeAt != nil {
                 removal?.resumeAt = nil
