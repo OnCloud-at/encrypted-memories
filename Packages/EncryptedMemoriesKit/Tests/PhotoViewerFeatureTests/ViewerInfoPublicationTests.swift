@@ -39,7 +39,7 @@ struct ViewerInfoPublicationTests {
         #expect(failure.canRetry)
     }
 
-    @Test func aReturnForTheOldFailureDoesNotRestartAManualRetry() throws {
+    @Test func aReturnForTheOldFailureDoesNotRestartAManualRetry() async throws {
         let connection = ConnectionLossWait(state: LibraryRuntimeState())
         let oldFailure = try #require(
             ConnectionLossWait.PublishedFailure(uid: Self.uid, after: connection.restorationToken(for: Self.uid)))
@@ -47,11 +47,11 @@ struct ViewerInfoPublicationTests {
             ConnectionLossWait.PublishedFailure(uid: Self.uid, after: connection.restorationToken(for: Self.uid)))
         var reloads = 0
 
-        oldFailure.retry(ifStillShown: nil) { reloads += 1 }
-        oldFailure.retry(ifStillShown: replacement) { reloads += 1 }
+        await oldFailure.retry(ifStillShown: nil) { reloads += 1 }
+        await oldFailure.retry(ifStillShown: replacement) { reloads += 1 }
         #expect(reloads == 0, "A waiting reconnect cannot restart the manual request it predated")
 
-        replacement.retry(ifStillShown: replacement) { reloads += 1 }
+        await replacement.retry(ifStillShown: replacement) { reloads += 1 }
         #expect(reloads == 1)
     }
 
@@ -74,7 +74,7 @@ struct ViewerInfoPublicationTests {
         }
         let entered = await metadata.waitUntilEntered()
         #expect(entered)
-        prefetched.retry(ifStillShown: nil) { log.append("Reload") }
+        await prefetched.retry(ifStillShown: nil) { log.append("Reload") }
         await metadata.open()
         await first.value
 

@@ -86,6 +86,11 @@ struct MobileCollectionsScreen: View {
                 await loadAlbums(afterChange: model.albumChangeToken, appearing: appearing)
             }
             .onDisappear { observingAlbums = false }
+            .reloadsAlbumsOnConnectionReturn(model.albumActions)
+            .retryOnConnectionReturn(
+                after: model.albumActions?.sharedReconnect, current: { model.albumActions?.sharedReconnect },
+                retry: { await model.albumActions?.refreshSharedAlbums() }
+            )
             .refreshable { await loadAlbums() }
             // Without an album, this screen offers what is left to do; the page with all albums has nothing.
             .onChange(of: model.albumActions?.albums.isEmpty == true) { _, isEmpty in

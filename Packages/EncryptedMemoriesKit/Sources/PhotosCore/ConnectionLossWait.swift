@@ -15,26 +15,27 @@ public struct ConnectionLossWait: Sendable {
         fileprivate let returns: UInt64
     }
 
-    /// One failure as published by a viewer. Reads sharing a restoration counter still have distinct failures.
+    /// One published failure. Reads sharing a restoration counter still have distinct failures.
     public struct PublishedFailure: Equatable, Sendable {
-        public let uid: PhotoUID
+        /// The photo of the failed read; nil for a list.
+        public let uid: PhotoUID?
         public let after: RestorationToken
         private let publication = UUID()
 
-        public init?(uid: PhotoUID, after: RestorationToken?) {
+        public init?(uid: PhotoUID? = nil, after: RestorationToken?) {
             guard let after else { return nil }
             self.uid = uid
             self.after = after
         }
 
-        public init?(uid: PhotoUID, after token: RestorationToken?, error: any Error, source: (any Sendable)?) {
+        public init?(uid: PhotoUID? = nil, after token: RestorationToken?, error: any Error, source: (any Sendable)?) {
             guard let token, ConnectionLossWait.readFailureCause(error, source: source) == .network else { return nil }
             self.init(uid: uid, after: token)
         }
 
-        @MainActor public func retry(ifStillShown current: Self?, action: () -> Void) {
+        @MainActor public func retry(ifStillShown current: Self?, action: @MainActor () async -> Void) async {
             guard self == current else { return }
-            action()
+            await action()
         }
     }
 
@@ -61,7 +62,11 @@ public struct ConnectionLossWait: Sendable {
 
     /// Captured before a visible remote read so even a return before its error is handled can wake it.
     public func restorationToken(for uid: PhotoUID) -> RestorationToken? {
-        guard !uid.isLocalPending else { return nil }
+        uid.isLocalPending ? nil : restorationToken()
+    }
+
+    /// For a read that belongs to no single photo.
+    public func restorationToken() -> RestorationToken {
         let snapshot = state.snapshot()
         return RestorationToken(session: snapshot.generation, returns: snapshot.restoredConnections)
     }

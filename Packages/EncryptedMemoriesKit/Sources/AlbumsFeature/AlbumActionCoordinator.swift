@@ -58,6 +58,9 @@ public final class AlbumActionCoordinator {
     public var loadFailure: AlbumFailurePresentation? { isLoading ? nil : owned.failure }
     public var sharedLoadFailure: AlbumFailurePresentation? { isLoadingShared ? nil : shared.failure }
     public var loadErrorMessage: String? { loadFailure?.message }
+    /// Set while the last read of a list failed because the connection was lost.
+    public var reconnect: ConnectionLossWait.PublishedFailure? { owned.reconnect }
+    public var sharedReconnect: ConnectionLossWait.PublishedFailure? { shared.reconnect }
     public var sharedLoadErrorMessage: String? { sharedLoadFailure?.message }
     public var actionFailure: AlbumActionFailure?
 
@@ -309,7 +312,9 @@ private final class AlbumList<Album: Sendable> {
 
     var isLoading = false
     var hasLoaded = false
-    var failure: AlbumFailurePresentation?
+    /// A new failure state drops the armed retry; only a failed read arms one.
+    var failure: AlbumFailurePresentation? { didSet { reconnect = nil } }
+    var reconnect: ConnectionLossWait.PublishedFailure?
 
     private enum Resolution {
         case replace
@@ -372,6 +377,7 @@ private final class AlbumList<Album: Sendable> {
         if let token { lastKnownReadToken = token }
         let coveredToken = lastKnownReadToken
         isLoading = true
+        let restoration = ConnectionLossWait.shared.restorationToken()
         do {
             let loaded = try await read()
             guard started == generation else { return false }
@@ -382,11 +388,13 @@ private final class AlbumList<Album: Sendable> {
         } catch {
             guard started == generation else { return false }
             invalidateProof()
+            let armed = ConnectionLossWait.PublishedFailure(after: restoration, error: error, source: nil)
             guard let error = AlbumFailurePresentation.read(error) else {
                 finish(replacing ? .finished(fresh: false) : .replace)
                 return false
             }
             failure = error
+            reconnect = armed
         }
         hasLoaded = true
         finish(.finished(fresh: failure == nil, coveredToken: coveredToken))
