@@ -6,28 +6,16 @@ final class AppFeaturePolicyTests: XCTestCase {
     func testSmartSearchRemainsAvailableWithoutNeuralEngine() {
         let device = AppDeviceCapabilities(available: [], physicalMemoryBytes: 8 << 30)
         XCTAssertEqual(
-            AppFeaturePolicy.production.availability(of: .smartSearch, device: device, tier: .free),
+            AppFeaturePolicy.production.availability(of: .smartSearch, device: device),
             .available
         )
     }
 
-    func testUnsupportedCapabilityHidesSpecializedFeatureBeforeTierEvaluation() {
+    func testUnsupportedCapabilityHidesSpecializedFeature() {
         let device = AppDeviceCapabilities(available: [], physicalMemoryBytes: 8 << 30)
         XCTAssertEqual(
-            AppFeaturePolicy.production.availability(of: .peopleRecognition, device: device, tier: .premium),
+            AppFeaturePolicy.production.availability(of: .peopleRecognition, device: device),
             .unavailable
-        )
-    }
-
-    func testProductTierLocksSupportedPremiumFeature() {
-        let device = AppDeviceCapabilities(available: [.neuralEngine], physicalMemoryBytes: 8 << 30)
-        XCTAssertEqual(
-            AppFeaturePolicy.production.availability(of: .peopleRecognition, device: device, tier: .free),
-            .locked
-        )
-        XCTAssertEqual(
-            AppFeaturePolicy.production.availability(of: .peopleRecognition, device: device, tier: .premium),
-            .available
         )
     }
 }

@@ -39,7 +39,6 @@ public enum AppleSmartSearchBootstrap {
     /// Capability probe for Smart Search on Apple platforms. The feature ships with Apple Vision
     /// (no model download required); the optional semantic model runs on CPU/GPU/Neural Engine.
     public static func featureAvailability(
-        tier: AppProductTier = .free,
         policy: AppFeaturePolicy = .production
     ) -> AppFeatureAvailability {
         #if ENCRYPTED_MEMORIES_UPGRADE_TEST
@@ -53,7 +52,7 @@ public enum AppleSmartSearchBootstrap {
             available: hasNeuralEngine ? [.neuralEngine] : [],
             physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory
         )
-        return policy.availability(of: .smartSearch, device: capabilities, tier: tier)
+        return policy.availability(of: .smartSearch, device: capabilities)
     }
 
     public static func makeLifecycle(
