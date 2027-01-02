@@ -6996,8 +6996,8 @@
     "settings.privacy_map_explanation": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Photo locations are sent to Apple for the map and place names. Turning this off stops it." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Für Karte und Ortsnamen werden Aufnahmeorte an Apple gesendet. Ausschalten beendet das." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Photo locations are sent to Apple for the map and place names. Turning this off stops that and hides both." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Für Karte und Ortsnamen werden Aufnahmeorte an Apple gesendet. Ausschalten beendet das und blendet beides aus." } }
       }
     },
     "settings.privacy_app_lock_require_method %@": {
