@@ -55,12 +55,7 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
         self.access = access
         self.runtimeState = runtimeState
         self.automaticWork = automaticWork
-        let configuration = session.configuration
-        if automaticWork != nil {
-            configuration.allowsConstrainedNetworkAccess = false
-            configuration.allowsExpensiveNetworkAccess = false
-        }
-        self.downloadClient = RangeDownloadClient(configuration: configuration, automaticWork: automaticWork)
+        self.downloadClient = RangeDownloadClient(configuration: session.configuration, automaticWork: automaticWork)
     }
 
     /// The configuration of the session that performs the downloads.
@@ -139,15 +134,16 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
 
             case 200 where offset == 0:
                 let received = Self.fileSize(at: temporaryURL)
-                guard received > 0, received == expectedByteCount else {
-                    throw received > expectedByteCount
-                        ? MLArtifactTransportError.responseTooLarge
-                        : MLArtifactTransportError.responseTooSmall
-                }
                 if let contentLength = Self.contentLength(http.value(forHTTPHeaderField: "Content-Length")),
                     contentLength != received
                 {
                     throw MLArtifactTransportError.responseTooSmall
+                }
+                guard received > 0 else { throw MLArtifactTransportError.responseTooSmall }
+                // A complete file of another size fails verification, like a wrong checksum.
+                guard received == expectedByteCount else {
+                    throw MLModelInstallError.sizeMismatch(
+                        artifact: url.lastPathComponent, expected: expectedByteCount, actual: received)
                 }
                 try? fm.removeItem(at: destination)
                 try fm.moveItem(at: temporaryURL, to: destination)

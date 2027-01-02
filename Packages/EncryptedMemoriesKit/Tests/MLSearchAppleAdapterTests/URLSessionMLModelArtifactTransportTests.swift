@@ -8,7 +8,7 @@ import Testing
 @Suite(.serialized) struct URLSessionMLModelArtifactTransportTests {
     @Test func responseEndpointValidationRejectsEveryChangedComponent() {
         let automatic = URLSessionMLModelArtifactTransport(automaticWork: { true }).downloadConfiguration
-        #expect(!automatic.allowsExpensiveNetworkAccess && !automatic.allowsConstrainedNetworkAccess)
+        #expect(automatic.allowsExpensiveNetworkAccess && automatic.allowsConstrainedNetworkAccess)
         let expected = URL(string: "https://models.oncloud.at/models/test/weights.bin")!
         #expect(MLModelRequestIdentity.isExactEndpoint(expected, expected: expected))
         for changed in [
@@ -343,11 +343,8 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: destination.path))
     }
 
-    @Test func emptyOrShortHTTP200ResponseThrowsWithoutRetrying() async throws {
-        for (payload, expectedError) in [
-            (Data(), MLArtifactTransportError.responseTooSmall),
-            (Data(repeating: 0xAB, count: 37), MLArtifactTransportError.responseTooSmall),
-        ] {
+    @Test func emptyOrWrongSizeHTTP200ResponseThrowsWithoutRetrying() async throws {
+        func rejects<Failure: Error & Equatable>(_ payload: Data, _ expectedError: Failure) async throws {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("model-short-200-\(UUID().uuidString)", isDirectory: true)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -369,6 +366,13 @@ import Testing
             }
             #expect(RangeProtocol.requests.count == 1)
             #expect(!FileManager.default.fileExists(atPath: destination.path))
+        }
+        try await rejects(Data(), MLArtifactTransportError.responseTooSmall)
+        // A complete file of another size fails verification, like a wrong checksum.
+        for size in [37, 300] {
+            try await rejects(
+                Data(repeating: 0xAB, count: size),
+                MLModelInstallError.sizeMismatch(artifact: "weights.bin", expected: 251, actual: Int64(size)))
         }
     }
 

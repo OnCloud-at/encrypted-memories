@@ -1604,17 +1604,31 @@ import Vision
         #expect(pending.transport.downloadCount == 0)
 
         let gate = AppleSmartSearchWorkGate(visibleMediaDemandActive: { false }, runtimeState: runtime)
-        for path in [LibraryNetworkState(isConstrained: true), .init(isExpensive: true), .undetermined] {
+        // In the background a download still waits for an unrestricted network.
+        runtime.update {
+            $0.executionOpportunity = .backgroundPermitted
+            $0.backgroundTurns = [.searchIndex]
+        }
+        for path in [
+            LibraryNetworkState(isConstrained: true, usedInterfaces: [.wifi]),
+            .init(isExpensive: true, usedInterfaces: [.wifi]),
+        ] {
             runtime.update { $0.network = path }
-            #expect(gate.permitsIndexing())
+            #expect(gate.permitsIndexing() && !gate.permitsAutomaticDownload())
             await pending.lifecycle.noteConditionsChanged()
             #expect(pending.transport.downloadCount == 0)
         }
+        runtime.update {
+            $0.executionOpportunity = .foregroundActive
+            $0.network = .undetermined
+        }
+        await pending.lifecycle.noteConditionsChanged()
+        #expect(pending.transport.downloadCount == 0)
         let wakes = AsyncStream<Void>.makeStream()
         let observer = gate.setIndexingWake(
             updates: {
                 // The path changes between reading the baseline and subscribing to the current value.
-                runtime.update { $0.network = .init() }
+                runtime.update { $0.network = .init(isConstrained: true, isExpensive: true) }
                 return AsyncStream {
                     $0.yield(runtime.snapshot())
                     $0.finish()
@@ -1627,6 +1641,85 @@ import Vision
         #expect(await pending.lifecycle.performBackgroundCatchUp() == .complete)
         #expect(try await pending.lifecycle.searchUIDs("receipt", scope: .semantic) == [uid("asset")])
         await pending.lifecycle.shutdown()
+    }
+
+    @Test func aDownloadStoppedByLeavingTheAppResumesOnMobileData() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "mobile-model", payload: payload)
+        let runtime = LibraryRuntimeState()
+        runtime.update { $0.network = .init(isConstrained: true, isExpensive: true) }
+        // The transport ends a range that the app may no longer load with a cancellation.
+        let transport = ScriptedTransport(payloads: [url: payload], failFirst: [url: 1], failure: CancellationError())
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry]), payloads: [:], assets: [uid("asset")], transportOverride: transport,
+            runtime: runtime)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        #expect(await harness.lifecycle.currentSnapshot().phase == .notInstalled(downloadable: true))
+        await harness.lifecycle.setIndexingExecutionAllowed(false)
+        await harness.lifecycle.setIndexingExecutionAllowed(true)
+        #expect(transport.downloadCount == 2)
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func aRevisionThatFailsVerificationIsFetchedOnce() async throws {
+        let payload = Data("model".utf8)
+        let (first, firstURL) = downloadableEntry(id: "checked-model", payload: payload, revision: "rev1")
+        let (second, secondURL) = downloadableEntry(id: "checked-model", payload: payload, revision: "rev2")
+        let (third, thirdURL) = downloadableEntry(id: "checked-model", payload: payload, revision: "rev3")
+        let damaged = Data("damaged".utf8)
+        let catalogProvider = RecordingCatalogProvider(.init(entries: [first]))
+        let harness = try makeHarness(
+            catalog: .init(entries: [first]), payloads: [firstURL: damaged, secondURL: payload, thirdURL: damaged],
+            assets: [uid("asset")], catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        /// Two catalog fetches and a return to the app.
+        func comeBack() async {
+            await harness.lifecycle.noteConditionsChanged()
+            await harness.lifecycle.noteConditionsChanged()
+            await harness.lifecycle.setIndexingExecutionAllowed(false)
+            await harness.lifecycle.setIndexingExecutionAllowed(true)
+        }
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: first.id)
+        await comeBack()
+        #expect(harness.transport.downloadCount == 1)
+
+        await catalogProvider.replace(.init(entries: [second]))
+        await harness.lifecycle.noteConditionsChanged()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(try harness.stateStore.load()?.activatedRevision == "rev2")
+
+        await catalogProvider.replace(.init(entries: [third]))
+        await comeBack()
+        #expect(harness.transport.downloadCount == 3)
+        #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .semantic) == [uid("asset")])
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func aDamagedDownloadKeepsItsRetryAfterTheConnectionReturns() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "damaged-model", payload: payload)
+        let runtime = LibraryRuntimeState()
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry]), payloads: [url: Data("damaged".utf8)], assets: [uid("asset")],
+            runtime: runtime)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        // The first wake also takes the catalog fetch that is due.
+        await harness.lifecycle.noteConditionsChanged()
+        let published = await harness.lifecycle.snapshots()
+        for reachable in [false, true] {
+            runtime.update { $0.network = .init(isReachable: reachable) }
+            await harness.lifecycle.noteConditionsChanged()
+        }
+        #expect(harness.transport.downloadCount == 1)
+        await harness.lifecycle.shutdown()
+        var offered: [Bool] = []
+        for await snapshot in published { offered.append(snapshot.canRetry) }
+        #expect(offered.prefix(3) == [true, false, true], "Offline, then the retry is back")
     }
 
     private func faceEntry(payload: Data, revision: String = "rev1") -> (MLModelCatalogEntry, URL) {
@@ -1946,8 +2039,9 @@ import Vision
                         if visit == 1 { input.reject(payload) }
                         if visit == 2 {
                             #expect(input.rejected == payload)
-                            // A repair after the read must survive settlement of the older rejection.
-                            #expect(inputs.withLock { $0?.arrived(photo) } == true)
+                            // A repair after the read must survive settlement of the older rejection. A read that
+                            // keeps the old signal refuses the new one; ending here fails below instead of waiting.
+                            guard inputs.withLock({ $0?.arrived(photo) }) == true else { return }
                         }
                         if visit < 3 { throw FacePreviewFailure.undecodable }
                     })
@@ -1970,16 +2064,12 @@ import Vision
         await harness.lifecycle.releaseMemory()
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         harness.governor.set(false)
-        #expect(index.access.previews.arrived(photo))
+        try #require(index.access.previews.arrived(photo), "Without its signal the retry below never comes")
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(readings.withLock { $0 } == [photo, other])
-        let snapshots = await harness.lifecycle.snapshots()
         harness.governor.set(true)
-        // Only the ordinary wake. There is no timer, second library catch-up or catalog refresh.
-        await harness.lifecycle.kick()
-        for await state in snapshots {
-            if case .waiting(let progress) = state.indexingState, progress.deferredWorkUnits == 1 { break }
-        }
+        // The loop is already waiting, so this is one kick() and a wait for its pass. No timer or catalog refresh.
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(readings.withLock { $0 } == [photo, other, photo, photo])
         #expect(try await index.read { try $0.analyzedPhotos() } == [photo])
         #expect(try await harness.lifecycle.peopleDirectory().progress == 0.5)
@@ -4676,9 +4766,6 @@ import Vision
         let offline = MLSmartSearchPresentation(snapshot: await next.lifecycle.currentSnapshot())
         #expect(!offline.canRetry && offline.statusText == L10n.string("library.title_offline"))
         runtime.update { $0.network = .init(isExpensive: true) }
-        await next.lifecycle.noteConditionsChanged()
-        #expect(next.transport.downloadCount == 2)
-        runtime.update { $0.network = .init() }
         await next.lifecycle.noteConditionsChanged()
         #expect(try next.stateStore.load()?.activatedDescriptor == replacement.descriptor)
         await next.lifecycle.shutdown()

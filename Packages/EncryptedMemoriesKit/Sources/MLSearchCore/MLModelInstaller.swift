@@ -32,7 +32,7 @@ public enum MLModelInstallError: Error, Equatable {
     case cancelled
 
     static func isCancellation(_ error: any Error) -> Bool {
-        error is CancellationError || error as? Self == .cancelled
+        error as? Self == .cancelled || FailureCancellation.isCancellation(error)
     }
 }
 

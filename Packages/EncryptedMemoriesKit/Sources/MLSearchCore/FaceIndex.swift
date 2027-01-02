@@ -456,7 +456,7 @@ public actor FaceIndex {
                 if pause == .foreground { download?.needsForeground = true }
                 return
             }
-            let cancelled = MLModelInstallError.isCancellation(error) || FailureCancellation.isCancellation(error)
+            let cancelled = MLModelInstallError.isCancellation(error)
             if cancelled && (!admitted() || !permitsDownload()) { return }
             if case .insufficientStorage(let required, _) = error as? MLModelInstallError {
                 budget.storage = (required, nil)

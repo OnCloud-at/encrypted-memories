@@ -1,6 +1,9 @@
-extension LibraryNetworkState {
+extension LibraryRuntimeSnapshot {
+    /// Whether a model may download now without a tap. While the app is open, mobile data and Low Data Mode do not
+    /// hold it. The background waits for an unrestricted network.
     package var permitsAutomaticModelTransfer: Bool {
-        isDetermined && isReachable && !isConstrained && !isExpensive
+        network.isDetermined && network.isReachable
+            && (executionOpportunity.permitsForegroundLibraryStep || !network.isConstrained && !network.isExpensive)
     }
 }
 
@@ -81,7 +84,7 @@ extension LibraryResourcePolicy {
             return isInForeground
                 || (snapshot.executionOpportunity == .backgroundPermitted
                     && snapshot.backgroundTurns.contains(.searchIndex) && mayAnalyze(snapshot)
-                    && network.permitsAutomaticModelTransfer && network.usedInterfaces.contains(.wifi))
+                    && snapshot.permitsAutomaticModelTransfer && network.usedInterfaces.contains(.wifi))
                 ? base : 0
 
         case .searchSuggestions:

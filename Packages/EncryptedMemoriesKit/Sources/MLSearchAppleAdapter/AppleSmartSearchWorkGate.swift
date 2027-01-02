@@ -83,10 +83,10 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
             wakePolicy = SmartSearchGateWakePolicy(permits: permits(initial))
             let stream = updates()
             let observation = Task { [weak self] in
-                var couldTransfer = initial.network.permitsAutomaticModelTransfer
+                var couldTransfer = initial.permitsAutomaticModelTransfer
                 for await snapshot in stream {
                     guard let self else { return }
-                    let canTransfer = snapshot.network.permitsAutomaticModelTransfer
+                    let canTransfer = snapshot.permitsAutomaticModelTransfer
                     let wake = self.wakeForRuntimeChange(snapshot, transferOpened: !couldTransfer && canTransfer)
                     couldTransfer = canTransfer
                     wake?()
@@ -110,7 +110,7 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
             let current = runtimeState.snapshot()
             let openNow = permits(current)
             let indexingOpened = wakePolicy?.runtimeChanged(permits: permitted, gateIsOpenNow: openNow) == true
-            let downloadReady = transferOpened && openNow && current.network.permitsAutomaticModelTransfer
+            let downloadReady = transferOpened && openNow && current.permitsAutomaticModelTransfer
             return indexingOpened || downloadReady ? indexingWake : nil
         }
     }
@@ -132,7 +132,7 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
 
     func permitsAutomaticDownload() -> Bool {
         let current = runtimeState.snapshot()
-        return current.network.permitsAutomaticModelTransfer
+        return current.permitsAutomaticModelTransfer
             && LibraryResourcePolicy.lanes(for: .modelDownload, current) > 0
     }
 
