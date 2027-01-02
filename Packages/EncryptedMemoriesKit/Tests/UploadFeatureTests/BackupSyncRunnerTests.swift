@@ -70,6 +70,34 @@ final class HeldBackupSleepClock: BackupSchedulerClock, @unchecked Sendable {
     }
 }
 
+/// The first scheduler wait passes at once. The second releases the held upload and lasts until the runner cancels it,
+/// so the number of waits does not depend on how fast that upload is.
+private final class ReleaseUploadOnSecondWaitClock: BackupSchedulerClock, @unchecked Sendable {
+    private let clock: BackupTestClock
+    private let uploader: HeldTransferUploader
+    private let lock = NSLock()
+    private var _waits: [TimeInterval] = []
+
+    init(clock: BackupTestClock, uploader: HeldTransferUploader) {
+        self.clock = clock
+        self.uploader = uploader
+    }
+
+    var waits: [TimeInterval] { lock.withLock { _waits } }
+
+    func sleep(for seconds: TimeInterval) async throws {
+        let count = lock.withLock {
+            _waits.append(seconds)
+            return _waits.count
+        }
+        if count == 1 { return try await clock.sleep(for: seconds) }
+        uploader.releaseAll()
+        let (cancelled, continuation) = AsyncStream.makeStream(of: Never.self)
+        for await _ in cancelled {}
+        continuation.finish()
+    }
+}
+
 /// Records the tags that backup adds to existing photos; can fail every call.
 final class SpyTagAdder: PhotoTagAdding, @unchecked Sendable {
     private let lock = NSLock()
@@ -2090,14 +2118,18 @@ final class BackupSyncRunnerTests: XCTestCase {
 
     /// A Photos request that never moves holds the one heavy-work permit only until its no-progress bound: then the
     /// other photo gets the permit and uploads, and the stalled photo waits five minutes, then longer, without an
-    /// attempt (#1674). Whether the pass claims the stalled photo again depends on whether the other upload still runs
-    /// when it parks, so the test checks every wait instead of a fixed count.
+    /// attempt (#1674). The other upload still runs during the first wait, so the pass claims the stalled photo once
+    /// more, and ends after the second stall.
     func testAStalledPhotosRequestFreesTheOnePermitAndWaitsFiveMinutesWithoutAnAttempt() async throws {
         let stalledEntry = seedEntry("edited.heic", ageSeconds: 600)
         let other = seedEntry("other.jpg")
         let stalling = StallingPhotoKitResolver(inner: resolver, stalled: stalledEntry.source.identifier)
         let coordinator = LibraryResourceCoordinator(runtimeState: LibraryRuntimeState())
-        let runner = makeRunner(resolver: stalling, retry: BackupRetryPolicy(), resourceCoordinator: coordinator)
+        let transfers = HeldTransferUploader(held: ["other.jpg"])
+        let scheduler = ReleaseUploadOnSecondWaitClock(clock: clock, uploader: transfers)
+        let runner = makeRunner(
+            uploader: transfers, resolver: stalling, retry: BackupRetryPolicy(), resourceCoordinator: coordinator,
+            schedulerClock: scheduler)
         let started = ContinuousClock.now
         let progress = await runner.runUntilDrained(mode: .eligibleOnly)
 
@@ -2105,19 +2137,16 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(progress.uploaded, 1)
         XCTAssertEqual(state(of: other), .completed, "the other photo gets the permit and uploads")
         XCTAssertEqual(stalling.peakConcurrentResolves, 1, "one heavy-work permit: the resolves never overlap")
-        let stalls = stalling.stalledResolveCount
-        XCTAssertTrue((1...3).contains(stalls), "\(stalls) stalls")
-        // Each further claim of the stalled photo follows one wait of at least five minutes, and no shorter wait runs.
-        XCTAssertEqual(clock.sleeps.filter { $0 >= 300 }.count, stalls - 1, "sleeps \(clock.sleeps)")
-        XCTAssertTrue(clock.sleeps.allSatisfy { $0 >= 300 }, "sleeps \(clock.sleeps)")
-        XCTAssertEqual(stalling.cancellations.values, Array(repeating: 77, count: stalls), "each bound cancelled")
+        XCTAssertEqual(stalling.stalledResolveCount, 2)
+        XCTAssertEqual(scheduler.waits, [300, 600], "the next claim follows a wait of five minutes, then longer")
+        XCTAssertEqual(stalling.cancellations.values, [77, 77], "each bound cancelled")
         let row = try XCTUnwrap(queueStore.entry(for: stalledEntry.source, revision: stalledEntry.revision))
         XCTAssertEqual(row.state, .discovered, "the photo waits; nothing uploads without its resource")
         XCTAssertEqual(row.attempts, 0, "a stalled request does not use up an attempt")
         let issue = try XCTUnwrap(BackupIssueRecord.decode(row.lastError))
         XCTAssertEqual(issue.detail, BackupItemOutcome.sourceUnavailableDetail, "the same reason as every iCloud wait")
-        XCTAssertEqual(issue.automaticRetryAttempt, stalls)
-        XCTAssertEqual(issue.nextAttemptAt, clock.now.addingTimeInterval([300, 600, 900][stalls - 1]))
+        XCTAssertEqual(issue.automaticRetryAttempt, 2)
+        XCTAssertEqual(issue.nextAttemptAt, clock.now.addingTimeInterval(600))
     }
 
     /// Each further stall of the same photo doubles its wait up to the longest regular retry wait, so one stalled photo
