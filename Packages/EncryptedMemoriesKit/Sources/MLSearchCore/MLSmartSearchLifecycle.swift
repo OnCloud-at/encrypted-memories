@@ -247,6 +247,8 @@ public actor MLSmartSearchLifecycle {
     private var recommendedStartTask: Task<Void, Never>?
     /// The model whose download runs now, so choosing another first model can stop it.
     private var hostedDownloads: [UUID: (generation: UInt64, owner: Task<MLModelInstallRecord, Error>)] = [:]
+    /// Revisions whose download failed verification. Only a tap fetches one of them again.
+    private var rejectedDownloads: [MLModelInstaller.InstallDestinationKey: MLSmartSearchFailure] = [:]
 
     private var indexTask: Task<Void, Never>?
     private var indexTaskID: UUID?
@@ -1301,13 +1303,13 @@ public actor MLSmartSearchLifecycle {
     }
 
     public func observeConnectionInSettings() async {
-        var path = deps.runtime.snapshot().network
-        for await update in deps.runtime.updates() where update.network != path {
-            let previous = path
-            path = update.network
+        var last = deps.runtime.snapshot()
+        for await update in deps.runtime.updates() where update.network != last.network {
+            let previous = last
+            last = update
             guard !Task.isCancelled else { return }
-            if !previous.isReachable && path.isReachable
-                || !previous.permitsAutomaticModelTransfer && path.permitsAutomaticModelTransfer
+            if !previous.network.isReachable && update.network.isReachable
+                || !previous.permitsAutomaticModelTransfer && update.permitsAutomaticModelTransfer
             {
                 Task { await noteSettingsVisible() }
             } else if case .failed = phase {
@@ -1340,9 +1342,12 @@ public actor MLSmartSearchLifecycle {
             failure.isRetryable || failure.kind == .storage
         {
             emit()
-            guard canPrepare(.automatic), !failure.needsNetwork || canTransfer(.automatic) else { return }
-            await resume(intent: .automatic)
-            return
+            // A file that failed verification waits for a tap. Only the catalog fetch below may replace it.
+            if failure.kind != .verification {
+                guard canPrepare(.automatic), !failure.needsNetwork || canTransfer(.automatic) else { return }
+                await resume(intent: .automatic)
+                return
+            }
         }
         if case .notInstalled(downloadable: true) = phase, case .model(let id) = operation,
             persistent.isEnabled, activationTasks.isEmpty, hostedDownloads.isEmpty, canPrepare(.automatic)
@@ -1916,8 +1921,8 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func canTransfer(_ intent: LibraryWorkIntent) -> Bool {
-        let path = deps.runtime.snapshot().network
-        return path.isReachable && (intent == .userInitiated || path.permitsAutomaticModelTransfer)
+        let runtime = deps.runtime.snapshot()
+        return runtime.network.isReachable && (intent == .userInitiated || runtime.permitsAutomaticModelTransfer)
     }
 
     private func activateSelectedModel(intent: LibraryWorkIntent, localOnly: Bool = false) async {
@@ -2115,6 +2120,13 @@ public actor MLSmartSearchLifecycle {
             settle(.notInstalled(downloadable: false), preserving: previousModel)
             return nil
         }
+        let destination = MLModelInstaller.InstallDestinationKey(
+            modelID: entry.id, revision: entry.downloadPlan?.revision ?? "")
+        if intent == .userInitiated { rejectedDownloads[destination] = nil }
+        if let failure = rejectedDownloads[destination] {
+            settle(.failed(failure), preserving: previousModel)
+            return nil
+        }
         guard canPrepare(intent), canTransfer(intent) else {
             if !deps.runtime.snapshot().network.isReachable {
                 phase = .failed(.init(kind: .download, isRetryable: true, debugDescription: "offline"))
@@ -2156,7 +2168,9 @@ public actor MLSmartSearchLifecycle {
             if MLModelInstallError.isCancellation(error) {
                 outcome = .notInstalled(downloadable: entry.isDownloadable)
             } else {
-                outcome = .failed(Self.installFailure(error))
+                let failure = Self.installFailure(error)
+                if failure.kind == .verification { rejectedDownloads[destination] = failure }
+                outcome = .failed(failure)
             }
             settle(outcome, preserving: previousModel)
             return nil
