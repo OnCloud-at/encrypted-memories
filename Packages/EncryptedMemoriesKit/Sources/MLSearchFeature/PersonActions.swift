@@ -39,7 +39,7 @@ public struct PersonTitle: View {
                 }
             }
             .accessibilityLabel(model.title)
-            .accessibilityValue(L10n.string("albums.photo_count \(person.photoCount)"))
+            .accessibilityValue(L10n.photoCount(person.photoCount))
             .accessibilityIdentifier("people.edit")
         }
     }
