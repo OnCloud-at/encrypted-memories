@@ -762,25 +762,8 @@ public struct MLDerivedArtifactIdentity: Codable, Equatable, Hashable, Sendable 
         ].map(Self.lengthPrefixed).joined(separator: "|") + "|"
     }
 
-    public func belongsToSameStage(as other: MLDerivedArtifactIdentity) -> Bool {
-        pipelineID == other.pipelineID && stageID == other.stageID
-    }
-
     private static func lengthPrefixed(_ value: String) -> String {
         "\(value.utf8.count):\(value)"
-    }
-}
-
-public enum MLDerivedArtifactInvalidationPolicy {
-    /// Retires an old epoch only when a current identity exists for the same pipeline stage.
-    /// Unrelated pipelines and temporarily unavailable optional stages are left untouched.
-    public static func staleArtifacts(
-        existing: Set<MLDerivedArtifactIdentity>,
-        current: Set<MLDerivedArtifactIdentity>
-    ) -> Set<MLDerivedArtifactIdentity> {
-        existing.filter { old in
-            current.contains { new in old.belongsToSameStage(as: new) && old != new }
-        }
     }
 }
 

@@ -240,7 +240,8 @@
 
         private func area(_ name: String, parent: ProtectedScope? = nil) -> ProtectedScope {
             ProtectedScope(
-                id: ProtectedScopeID("test.\(name)"), parent: parent, policy: .standardChild,
+                id: ProtectedScopeID("test.\(name)"), parent: parent,
+                policy: ProtectedScopePolicy(relocksOnLeave: true),
                 enablement: ProtectedScopeEnablement(key: "test.\(name).enabled", defaultValue: true))
         }
 

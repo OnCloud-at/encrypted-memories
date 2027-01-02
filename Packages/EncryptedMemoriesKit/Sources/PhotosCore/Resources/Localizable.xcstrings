@@ -650,40 +650,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Erstes Backup abgeschlossen" } }
       }
     },
-    "backup.waiting_for_library_check": {
-      "comment": "Reserved for the corresponding error presentation; not used until its behavior is released.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Backup is waiting for the library check."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Backup wartet auf die Mediathekprüfung."
-          }
-        }
-      }
-    },
-    "backup.waiting_for_ios": {
-      "comment": "Reserved for the corresponding error presentation; not used until its behavior is released.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for iOS to allow background backup."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Warten auf die iOS-Freigabe für Hintergrund-Backups."
-          }
-        }
-      }
-    },
     "backup.background_unavailable_action": {
       "comment": "The line under the backup status when iOS did not permit background backup or Background App Refresh is off: check Background App Refresh in Settings or keep the app open.",
       "localizations": {
@@ -769,23 +735,6 @@
         }
       }
     },
-    "error.proton_change_not_allowed": {
-      "comment": "Reserved for the corresponding error presentation; not used until its behavior is released.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton does not allow this change."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton erlaubt diese Änderung nicht."
-          }
-        }
-      }
-    },
     "upload.file_upload_failed": {
       "localizations": {
         "en": {
@@ -821,23 +770,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Die Datei wurde hochgeladen, aber das Album konnte nicht aktualisiert werden."
-          }
-        }
-      }
-    },
-    "mlsearch.model_unusable": {
-      "comment": "Reserved for the corresponding error presentation; not used until its behavior is released.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This search model cannot be used."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieses Suchmodell kann nicht verwendet werden."
           }
         }
       }
@@ -1271,12 +1203,6 @@
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "In Mediathek sichern" } },
         "en": { "stringUnit": { "state": "translated", "value": "Save to Library" } }
-      }
-    },
-    "library.saving_to_library": {
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Wird in deiner Mediathek gesichert …" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Saving to your library…" } }
       }
     },
     "library.save_to_library_done_one": {
@@ -2385,24 +2311,6 @@
         }
       }
     },
-    "backup.error_source_missing": {
-      "extractionState": "manual",
-      "comment": "Backup queue row error: the local source file disappeared before it could be backed up.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The file no longer exists on this device"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Datei ist auf diesem Gerät nicht mehr vorhanden"
-          }
-        }
-      }
-    },
     "backup.state_skipped_remote_deletion": {
       "extractionState": "manual",
       "comment": "Backup queue row note: Proton proved the identical photo existed and is now trashed or deleted, so it is deliberately not re-uploaded.",
@@ -2534,22 +2442,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Smart Search" } },
         "de": { "stringUnit": { "state": "translated", "value": "Intelligente Suche" } }
-      }
-    },
-    "mlsearch.status_label": {
-      "extractionState": "manual",
-      "comment": "Label of the status row in Smart Search settings.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Status" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Status" } }
-      }
-    },
-    "mlsearch.model_size_label": {
-      "extractionState": "manual",
-      "comment": "Label of the installed model size row.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Model size" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Modellgröße" } }
       }
     },
     "mlsearch.disable_confirm_title %@": {

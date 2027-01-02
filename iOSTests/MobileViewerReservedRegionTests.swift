@@ -34,6 +34,8 @@ final class MobileViewerReservedRegionTests: XCTestCase {
         let viewer = try session.viewer
         let viewport = try session.photoViewport()
         let strip = try session.filmstrip()
+        // A side inset before the injections is the vertical bar of iPhone Duo. The media extends under it (#2109).
+        let bar = viewer.view.safeAreaInsets
         for insets in [
             UIEdgeInsets(top: 0, left: 80, bottom: 0, right: 0),
             UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 80),
@@ -51,10 +53,12 @@ final class MobileViewerReservedRegionTests: XCTestCase {
             let filmstrip = strip.convert(strip.bounds, to: session.window)
             XCTAssertGreaterThan(media.width, 0)
             XCTAssertGreaterThan(media.height, 0)
-            for (name, frame) in [("media", media), ("filmstrip", filmstrip)] {
-                XCTAssertGreaterThanOrEqual(frame.minX, safe.minX - 1, name)
-                XCTAssertLessThanOrEqual(frame.maxX, safe.maxX + 1, name)
-            }
+            let mediaMinX = bar.left > 0 ? session.window.bounds.minX : safe.minX
+            let mediaMaxX = bar.right > 0 ? session.window.bounds.maxX : safe.maxX
+            XCTAssertGreaterThanOrEqual(media.minX, mediaMinX - 1)
+            XCTAssertLessThanOrEqual(media.maxX, mediaMaxX + 1)
+            XCTAssertGreaterThanOrEqual(filmstrip.minX, safe.minX - 1)
+            XCTAssertLessThanOrEqual(filmstrip.maxX, safe.maxX + 1)
             XCTAssertGreaterThanOrEqual(filmstrip.minY, safe.minY - 1)
             XCTAssertLessThanOrEqual(filmstrip.maxY, safe.maxY + 1)
             // The bars lie over the media, so the media keeps the full height whatever the bars take.

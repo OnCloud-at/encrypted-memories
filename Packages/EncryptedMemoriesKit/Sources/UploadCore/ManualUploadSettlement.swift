@@ -297,20 +297,15 @@ public final class UploadManualSettlementStore: UploadManualSettlementStoreProto
                 connection.markFailed()
                 return false
             }
-            var statement: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
+                let statement = SQLiteStoreConnection.prepare(
                     db,
                     """
                     INSERT INTO manual_upload_settlement(queue_item_id, stage, payload, updated_at)
                     VALUES(?,?,?,?)
                     ON CONFLICT(queue_item_id) DO UPDATE SET
                       stage=excluded.stage, payload=excluded.payload, updated_at=excluded.updated_at;
-                    """,
-                    -1,
-                    &statement,
-                    nil
-                ) == SQLITE_OK
+                    """)
             else {
                 connection.markFailed(resultCode: sqlite3_extended_errcode(db))
                 return false
@@ -341,15 +336,9 @@ public final class UploadManualSettlementStore: UploadManualSettlementStoreProto
                 return .unknown
             }
             guard !connection.operationFailed else { return .unknown }
-            var statement: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
-                    db,
-                    "SELECT payload FROM manual_upload_settlement WHERE queue_item_id=?;",
-                    -1,
-                    &statement,
-                    nil
-                ) == SQLITE_OK
+                let statement = SQLiteStoreConnection.prepare(
+                    db, "SELECT payload FROM manual_upload_settlement WHERE queue_item_id=?;")
             else {
                 connection.markFailed(resultCode: sqlite3_extended_errcode(db))
                 return .unknown
@@ -389,15 +378,9 @@ public final class UploadManualSettlementStore: UploadManualSettlementStoreProto
                 return false
             }
             guard !connection.operationFailed else { return false }
-            var statement: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
-                    db,
-                    "DELETE FROM manual_upload_settlement WHERE queue_item_id=?;",
-                    -1,
-                    &statement,
-                    nil
-                ) == SQLITE_OK
+                let statement = SQLiteStoreConnection.prepare(
+                    db, "DELETE FROM manual_upload_settlement WHERE queue_item_id=?;")
             else {
                 connection.markFailed(resultCode: sqlite3_extended_errcode(db))
                 return false
@@ -423,15 +406,9 @@ public final class UploadManualSettlementStore: UploadManualSettlementStoreProto
                 throw SQLiteStoreUnknownReadError()
             }
             guard !connection.operationFailed else { throw SQLiteStoreUnknownReadError() }
-            var statement: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
-                    db,
-                    "SELECT payload FROM manual_upload_settlement ORDER BY updated_at ASC;",
-                    -1,
-                    &statement,
-                    nil
-                ) == SQLITE_OK
+                let statement = SQLiteStoreConnection.prepare(
+                    db, "SELECT payload FROM manual_upload_settlement ORDER BY updated_at ASC;")
             else {
                 connection.markFailed(resultCode: sqlite3_extended_errcode(db))
                 throw SQLiteStoreUnknownReadError()

@@ -210,7 +210,7 @@ import TimelineCore
         }
         let before = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: favorites)
         let selected = try #require(
-            scheduler.discovery.displayableSuggestions(content: before, snapshot: nil).first {
+            scheduler.discovery.textSuggestions(content: before, snapshot: nil, limit: .max).first {
                 $0.kind == .favorites && $0.matchingUIDs == favorites
             })
 
@@ -225,7 +225,7 @@ import TimelineCore
             timelineRevision: revision, favoriteUIDs: changedFavorites, coordinates: [], smartSearch: nil)
         let after = SmartSearchContentIdentity(timelineRevision: revision, favoriteUIDs: changedFavorites)
         #expect(
-            !scheduler.discovery.displayableSuggestions(content: after, snapshot: nil).contains {
+            !scheduler.discovery.textSuggestions(content: after, snapshot: nil, limit: .max).contains {
                 $0.id == selected.id
             }, "the invalidated row stays hidden")
         #expect(scheduler.discovery.rebind(selected, content: after, snapshot: nil) == .pending)
@@ -278,7 +278,7 @@ import TimelineCore
         }
         let before = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: favorites)
         let selected = try #require(
-            scheduler.discovery.displayableSuggestions(content: before, snapshot: initial).first {
+            scheduler.discovery.textSuggestions(content: before, snapshot: initial, limit: .max).first {
                 $0.kind == .favorites
             })
 
@@ -298,7 +298,7 @@ import TimelineCore
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(
-            !scheduler.discovery.displayableSuggestions(content: after, snapshot: missingModel).isEmpty,
+            !scheduler.discovery.textSuggestions(content: after, snapshot: missingModel, limit: .max).isEmpty,
             "the metadata-only pass keeps the remaining valid rows")
         #expect(scheduler.discovery.rebind(selected, content: after, snapshot: missingModel) == .drop)
     }

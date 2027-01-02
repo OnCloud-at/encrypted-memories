@@ -110,8 +110,7 @@ public final class UploadBackupStateManifestStore: UploadBackupStateStore, @unch
     @discardableResult
     public func upsert(_ record: UploadBackupAssetRecord) -> Bool {
         connection.withLock {
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, Self.upsertSQL, -1, &stmt, nil) == SQLITE_OK else { return false }
+            guard let stmt = SQLiteStoreConnection.prepare(db, Self.upsertSQL) else { return false }
             defer { sqlite3_finalize(stmt) }
             do {
                 try bind(record, to: stmt)
@@ -128,13 +127,10 @@ public final class UploadBackupStateManifestStore: UploadBackupStateStore, @unch
             let kept = revisions.map(\.rawValue).sorted()
             let placeholders = Array(repeating: "?", count: kept.count).joined(separator: ",")
             let keepClause = kept.isEmpty ? "" : " AND revision_us NOT IN (\(placeholders))"
-            var stmt: OpaquePointer?
             guard
-                sqlite3_prepare_v2(
+                let stmt = SQLiteStoreConnection.prepare(
                     db,
-                    "DELETE FROM backup_asset_state WHERE source_kind=? AND source_id=? AND resource=?\(keepClause);",
-                    -1, &stmt, nil
-                ) == SQLITE_OK
+                    "DELETE FROM backup_asset_state WHERE source_kind=? AND source_id=? AND resource=?\(keepClause);")
             else { return false }
             defer { sqlite3_finalize(stmt) }
             // A key that does not bind removes nothing; that is no successful removal (#1194).
@@ -150,11 +146,7 @@ public final class UploadBackupStateManifestStore: UploadBackupStateStore, @unch
     public func upsertBatch(_ records: [UploadBackupAssetRecord]) -> Bool {
         guard !records.isEmpty else { return true }
         return connection.withLock {
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, Self.upsertSQL, -1, &stmt, nil) == SQLITE_OK else {
-                sqlite3_finalize(stmt)
-                return false
-            }
+            guard let stmt = SQLiteStoreConnection.prepare(db, Self.upsertSQL) else { return false }
             defer { sqlite3_finalize(stmt) }
             return SQLiteTransaction.immediate(db) {
                 for record in records {
